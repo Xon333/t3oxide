@@ -1,7 +1,7 @@
 // Bounded thread navigation, derived only from T3's authoritative lineage.
-import { childRunLive, clip, identifier, LIMIT, requireThat, shellRuntime } from './core.mjs';
+import { childRunLive, clip, identifier, isActiveRunStatus, LIMIT, navigationPinned, requireThat, shellRuntime } from './core.mjs';
 import { lineage, providerIdentity } from './models.mjs';
-import { inboxMetadata, meaningfulActivity, navigationPinned } from './native.mjs';
+import { inboxMetadata, meaningfulActivity } from './native.mjs';
 
 export function threadType(thread) {
   const l = lineage(thread.lineage);
@@ -11,9 +11,6 @@ export function threadType(thread) {
   return l.parentThreadId === null ? 'main' : 'unknown';
 }
 
-export function nativeWorking(t, childRequest=false) {
-  return shellRuntime(t,childRequest).working;
-}
 function childRequestParents(threads) {
   const byID=new Map(threads.map(t=>[t.id,t])), pending=new Set();
   for (const t of threads) {
@@ -49,7 +46,7 @@ export function threadList(shell, query = '', options = {}) {
   requireThat(Number.isSafeInteger(requestedLimit) && requestedLimit > 0 && requestedLimit <= LIMIT.threads, 'Invalid conversation limit.');
   const rootLimit = scoped ? Number.MAX_SAFE_INTEGER : LIMIT.threads;
   const rowLimit = scoped ? Number.MAX_SAFE_INTEGER : LIMIT.threads;
-  const working = t => ['preparing', 'queued', 'starting', 'running', 'waiting'].includes(t.activityRunStatus ?? t.status) || shellRuntime(t).backgroundHolding;
+  const working = t => isActiveRunStatus(t.activityRunStatus ?? t.status) || shellRuntime(t).backgroundHolding;
   const available = shell.threads.filter(t => !t.deletedAt && !t.archivedAt && (!scoped || options.navigationPinsOnly===true ||
     lifecycle === 'all' || lifecycle === 'active' && t.settledOverride !== 'settled' ||
     ['completed','failed'].includes(lifecycle) && (t.activityRunStatus ?? t.status) === lifecycle));
@@ -65,8 +62,9 @@ export function threadList(shell, query = '', options = {}) {
     }
   }
   const eligible = available.filter(t => !scoped || options.navigationPinsOnly===true || options.includeChildren === true || threadType(t) !== 'subagent' ||
-    ((q || lifecycle !== 'active' || working(t)) && (q || filter === 'subagents' || open.has(lineage(t.lineage)?.parentThreadId))))
-    .sort((a, b) => meaningfulActivity(b).at.localeCompare(meaningfulActivity(a).at) || String(a.id).localeCompare(String(b.id)));
+    ((q || lifecycle !== 'active' || working(t)) && (q || filter === 'subagents' || open.has(lineage(t.lineage)?.parentThreadId))));
+  const activity = new Map(eligible.map(t => [t, meaningfulActivity(t)]));
+  eligible.sort((a, b) => activity.get(b).at.localeCompare(activity.get(a).at) || String(a.id).localeCompare(String(b.id)));
   const all = new Map(), children = new Map();
   const positions = new Map(eligible.map((t,i) => [t.id,i]));
   for (const t of eligible) {
@@ -137,13 +135,18 @@ export function threadList(shell, query = '', options = {}) {
   let bytes = 0;
   const rows = [];
   const page = scoped ? nodes.slice(cursor, cursor + requestedLimit) : nodes;
+  const loadedCounts = new Map();
+  if (scoped) for (const {t} of page) {
+    const parent = lineage(t.lineage)?.parentThreadId;
+    loadedCounts.set(parent, (loadedCounts.get(parent) ?? 0) + 1);
+  }
   more ||= scoped && cursor + page.length < nodes.length;
   for (const {t, depth} of page) {
     const l = lineage(t.lineage), parent = all.get(l?.parentThreadId);
     const runtime = shellRuntime(t,pendingChildRequests.has(t.id));
     const {status,...state} = runtime;
     const inbox = inboxMetadata(t,{...state,pendingChildRequest:pendingChildRequests.has(t.id),
-      nativeStatus:clip(t.status,64).text,activityStatus:clip(t.activityRunStatus,64).text});
+      nativeStatus:clip(t.status,64).text,activityStatus:clip(t.activityRunStatus,64).text}, activity.get(t));
     const instanceId = t.providerInstanceId == null && t.modelSelection?.instanceId == null ? '' : identifier(t.providerInstanceId ?? t.modelSelection.instanceId,'provider instance');
     const row = { id: t.id, title: clip(t.title,512).text,
       ...(typeof t.updatedAt==='string' ? {updatedAt:clip(t.updatedAt,64).text} : {}),
@@ -157,7 +160,7 @@ export function threadList(shell, query = '', options = {}) {
       lineage: l, threadType: threadType(t), parentTitle: clip(parent?.title ?? '',512).text,
       childCount: scoped ? (q || lifecycle !== 'active' ? knownCounts : childCounts).get(t.id) ?? 0 : (children.get(t.id) ?? []).length,
       ...(scoped ? {workingChildCount: childCounts.get(t.id) ?? 0, knownChildCount: knownCounts.get(t.id) ?? 0,
-        loadedChildCount: page.filter(n => lineage(n.t.lineage)?.parentThreadId === t.id).length} : {}), depth,
+        loadedChildCount: loadedCounts.get(t.id) ?? 0} : {}), depth,
       expanded: open.has(t.id), contextOnly: q !== '' && !found.has(t.id) };
     const cost = Buffer.byteLength(JSON.stringify(row));
     if (bytes+cost > 288*1024) { more = true; break; }

@@ -1,9 +1,8 @@
 // Independently authored bounded client projection over verified T3 protocol-2
 // handlers. Native T3 owns projects, worktrees, runs, queues and visibility.
-import { LIMIT, NAVIGATION_PIN_TAG, navigationPinned, clip, hash, identifier, requireThat, shellRuntime, text } from './core.mjs';
+import { LIMIT, NAVIGATION_PIN_TAG, navigationPinned, clip, hash, identifier, isActiveRunStatus, isLiveRunStatus, requireThat, shellRuntime, text } from './core.mjs';
 import { catalog, selection, sameSelection, validateChoice, providerIdentity } from './models.mjs';
 
-const ACTIVE = new Set(['preparing', 'starting', 'running', 'waiting']);
 const optionalID = value => value == null ? '' : identifier(value);
 const safePath = value => typeof value === 'string' && value.startsWith('/') &&
   Buffer.byteLength(value) <= 4096 && !/[\x00-\x1f\x7f]/u.test(value);
@@ -51,8 +50,6 @@ export function projectFileDefaults(contents) {
   }
   return data.defaultThreadEnvMode===undefined?{}:{defaultThreadEnvMode:data.defaultThreadEnvMode};
 }
-
-export { NAVIGATION_PIN_TAG, navigationPinned };
 
 // This release's public MIT protocol-2 contract includes thread.tag.set but
 // its descriptor has no tag capability bit. Unknown releases stay readable.
@@ -108,7 +105,7 @@ export function meaningfulActivity(t) {
   const latest = t.latestVisibleMessage;
   // The pinned shell may omit messages entirely. While a run is active its
   // message text can be streaming, so only detail can admit a mid-run reply.
-  if (latest?.role === 'assistant' && !ACTIVE.has(t.activityRunStatus ?? t.status) && latest.id)
+  if (latest?.role === 'assistant' && !isLiveRunStatus(t.activityRunStatus ?? t.status) && latest.id)
     events.push({kind:'reply',at:stamp(latest.updatedAt),identity:{messageId:optionalID(latest.id),content:hash(latest.text ?? '')}});
   events.sort((a,b) => Date.parse(b.at || '1970-01-01') - Date.parse(a.at || '1970-01-01') ||
     ({request:4,failure:3,reply:2,completion:1}[b.kind] - {request:4,failure:3,reply:2,completion:1}[a.kind]));
@@ -119,13 +116,13 @@ export function meaningfulActivity(t) {
   return {at:dates[0] ?? '',generation:current ? hash({threadId:t.id,kind:current.kind,...current.identity}) : null,
     kind:current?.kind ?? null};
 }
-export function inboxMetadata(t, extra = {}) {
+export function inboxMetadata(t, extra = {}, activity) {
   // Unknown older shells stay readable but cannot offer a revision-bound action.
   if (typeof t.updatedAt !== 'string' || !Number.isFinite(Date.parse(t.updatedAt))) return undefined;
   const latest = t.latestVisibleMessage;
   const message = latest && ['user','assistant','system'].includes(latest.role)
     ? {role:latest.role, ...clip(latest.text, 1024), updatedAt:clip(latest.updatedAt,64).text} : null;
-  const activity = meaningfulActivity(t);
+  activity ??= meaningfulActivity(t);
   return {nativeRevision:nativeRevision(t), updatedAt:t.updatedAt,
     activityAt:activity.at, activityGeneration:activity.generation, activityKind:activity.kind,
     settled:t.settledOverride === 'settled', snoozedUntil:clip(t.snoozedUntil,64).text,
@@ -136,7 +133,7 @@ export function inboxMetadata(t, extra = {}) {
     latestRunRequestedAt:clip(t.latestRunRequestedAt,64).text,
     latestRunStartedAt:clip(t.latestRunStartedAt,64).text,
     ...extra, runId:optionalID(t.activeRunId ?? t.latestRunId), activeRunId:optionalID(t.activeRunId),
-    pendingReview:shellRuntime(t).pendingReview,
+    pendingReview:extra.pendingReview ?? shellRuntime(t).pendingReview,
     queuedCount:Number.isSafeInteger(t.queuedRunCount) && t.queuedRunCount >= 0 ? t.queuedRunCount : -1,
     // The shell offers one pending-request summary, not a complete count/form.
     pendingRequestCount:t.pendingRuntimeRequest ? 1 : 0,
@@ -299,7 +296,7 @@ export function threadActionCommand(a, p, shellThread) {
   requireThat(actions.has(a.action), 'Unsupported native thread action.');
   if (['settle','snooze'].includes(a.action)) {
     requireThat(!p.runtimeRequests.some(r=>r.status==='pending'), 'Answer the formal T3 request before hiding this thread.', 'blocked');
-    requireThat(!p.runs.some(r=>ACTIVE.has(r.status) || r.status==='queued'), 'Active or queued work cannot be marked reviewed or snoozed here.', 'blocked');
+    requireThat(!p.runs.some(r=>isActiveRunStatus(r.status)), 'Active or queued work cannot be marked reviewed or snoozed here.', 'blocked');
   }
   if (['navigation-pin','navigation-unpin'].includes(a.action)) return {type:'thread.tag.set',
     commandId:identifier(a.id),threadId:identifier(a.threadId),tag:NAVIGATION_PIN_TAG,tagged:a.action==='navigation-pin'};

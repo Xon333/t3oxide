@@ -2,9 +2,13 @@
 import { createHash } from 'node:crypto';
 
 // Native status is execution evidence; a retained run/provider identity alone is not.
-const ACTIVE = new Set(['preparing','queued','starting','running','waiting']);
 const EXECUTING = new Set(['preparing','starting','running']);
+const LIVE = new Set([...EXECUTING,'waiting']);
+const ACTIVE = new Set([...LIVE,'queued']);
 const KNOWN = new Set([...ACTIVE,'idle','completed','failed','cancelled','interrupted','rolled_back']);
+
+export const isActiveRunStatus = status => ACTIVE.has(status);
+export const isLiveRunStatus = status => LIVE.has(status);
 
 // Native commands/monitors may be persistent servers. Only an explicit wait
 // or a native subagent/background task holds the owner's completion.
@@ -48,9 +52,7 @@ export function shellRuntime(t, childRequest = false) {
 }
 
 export function childRunLive(t) {
-  return t.activityRunStatus === undefined
-    ? EXECUTING.has(t.status) || t.status === 'waiting'
-    : EXECUTING.has(t.activityRunStatus) || t.activityRunStatus === 'waiting';
+  return isLiveRunStatus(t.activityRunStatus === undefined ? t.status : t.activityRunStatus);
 }
 
 // T3-owned navigation intent is independent of native shelf disposition.
