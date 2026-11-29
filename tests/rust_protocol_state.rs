@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use t3oxide::{
     config::Environment,
     projection::Projection,
-    state::State,
+    state::{PendingLane, State},
     wire::{Connection, new_id},
 };
 
@@ -147,7 +147,7 @@ fn lost_ack_survives_restart_and_recovers_with_one_native_effect() {
         .set_draft("test-native", "thread-review", "One exact human message 🦀")
         .unwrap();
     state
-        .save_pending("test-native", false, record.clone())
+        .save_pending("test-native", PendingLane::Ordinary, record.clone())
         .unwrap();
     let error = connection
         .request_with_timeout(
@@ -162,7 +162,12 @@ fn lost_ack_survives_restart_and_recovers_with_one_native_effect() {
     drop(connection);
     drop(state);
     let reopened = State::open(&state_path).unwrap();
-    assert_eq!(reopened.pending("test-native", false).unwrap(), record);
+    assert_eq!(
+        reopened
+            .pending("test-native", PendingLane::Ordinary)
+            .unwrap(),
+        record
+    );
     let second = fixture.connect();
     let accepted = second
         .request("send", record.clone(), Some(&operation_id))
@@ -171,13 +176,17 @@ fn lost_ack_survives_restart_and_recovers_with_one_native_effect() {
     reopened
         .acknowledge(
             "test-native",
-            false,
+            PendingLane::Ordinary,
             &operation_id,
             "thread-review",
             "One exact human message 🦀",
         )
         .unwrap();
-    assert!(reopened.pending("test-native", false).is_none());
+    assert!(
+        reopened
+            .pending("test-native", PendingLane::Ordinary)
+            .is_none()
+    );
     assert_eq!(reopened.draft("test-native", "thread-review"), "");
     second.close();
     drop(second);

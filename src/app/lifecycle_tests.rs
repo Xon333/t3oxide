@@ -241,7 +241,7 @@ fn settle_aliases_dispatch_exact_native_revision_and_refresh_visibility() {
             panic!("disposition must use the durable native operation lane");
         };
         assert_eq!(context.profile, 0);
-        assert_eq!(op, "thread-action");
+        assert_eq!(*op, Mutation::ThreadAction);
         assert_eq!(fields["threadId"], "thread-review");
         assert_eq!(fields["action"], action);
         assert_eq!(fields["expectedRevision"], revision);
@@ -558,10 +558,14 @@ fn uncertain_settlement_retains_original_id_and_reconciles_only_explicitly() {
         Background::Mutation { result: Err(_), .. }
     ));
     fixture.app.handle(event).unwrap();
-    let original = fixture.app.state.pending("native-0", false).unwrap();
+    let original = fixture
+        .app
+        .state
+        .pending("native-0", PendingLane::Ordinary)
+        .unwrap();
     fixture.load_pages();
     assert_eq!(
-        fixture.app.state.pending("native-0", false),
+        fixture.app.state.pending("native-0", PendingLane::Ordinary),
         Some(original.clone())
     );
     let native: Value =
@@ -605,7 +609,11 @@ fn acknowledged_send_preserves_newer_identical_human_draft() {
     fixture.app.flush_draft().unwrap();
     let submitted = fixture.app.draft_version;
     fixture.app.command("send").unwrap();
-    let original = fixture.app.state.pending("native-0", false).unwrap();
+    let original = fixture
+        .app
+        .state
+        .pending("native-0", PendingLane::Ordinary)
+        .unwrap();
     assert_eq!(
         original["message"],
         "Exact human text\n日本語 · no orchestration suffix"
@@ -636,7 +644,13 @@ fn acknowledged_send_preserves_newer_identical_human_draft() {
         fixture.app.state.draft("native-0", "thread-a"),
         "Exact human text\n日本語 · no orchestration suffix"
     );
-    assert!(fixture.app.state.pending("native-0", false).is_none());
+    assert!(
+        fixture
+            .app
+            .state
+            .pending("native-0", PendingLane::Ordinary)
+            .is_none()
+    );
     let disk: Value = serde_json::from_slice(
         &fs::read(fixture.directory.path().join("rust-state.json")).unwrap(),
     )
@@ -1204,7 +1218,11 @@ fn returning_slt_focus_to_prompt_settles_displayed_source_without_editing() {
         }
         backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
     }
-    let pending = fixture.app.state.pending("native-0", false).unwrap();
+    let pending = fixture
+        .app
+        .state
+        .pending("native-0", PendingLane::Ordinary)
+        .unwrap();
     assert_eq!(pending["threadId"], "thread-review");
     assert_eq!(fixture.app.active.as_ref().unwrap().thread, "thread-review");
     assert_eq!(fixture.app.text(), "");
@@ -1578,7 +1596,7 @@ fn stale_action_metadata_preserves_ack_and_disables_only_its_exact_source() {
         json!({"status":"fresh","environmentId":"native-1","threadId":"thread-review","row":before}),
     ] {
         fixture.app.mutation_done(MutationContext{profile:0,generation:fixture.app.generation,draft_version:None},
-            "authentic-ack","thread-action",&json!({"threadId":"thread-review","action":"navigation-pin"}),
+            "authentic-ack",Mutation::ThreadAction,&json!({"threadId":"thread-review","action":"navigation-pin"}),
             json!({"sequence":42,"threadId":"thread-review","action":"navigation-pin","metadata":metadata})).unwrap();
         assert!(fixture.app.notice.contains("accepted by T3"));
         assert!(fixture.app.notice.contains("stale"));
@@ -1821,7 +1839,7 @@ fn terminal_default_ignores_retained_context_and_preserves_uncertain_identity() 
         fixture
             .app
             .state
-            .save_pending("native-0", false, original.clone())
+            .save_pending("native-0", PendingLane::Ordinary, original.clone())
             .unwrap();
         let before = fixture.app.state.snapshot();
         for command in [
@@ -1857,7 +1875,10 @@ fn terminal_default_ignores_retained_context_and_preserves_uncertain_identity() 
         fixture.app.populate_surface(&mut surface);
         surface.attention_mode = true;
         fixture.app.populate_surface(&mut surface);
-        assert_eq!(fixture.app.state.pending("native-0", false), Some(original));
+        assert_eq!(
+            fixture.app.state.pending("native-0", PendingLane::Ordinary),
+            Some(original)
+        );
         assert_eq!(fixture.app.state.snapshot()["drafts"], before["drafts"]);
         assert_eq!(
             path.exists(),
@@ -1914,7 +1935,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     fixture
         .app
         .state
-        .save_pending("native-0", false, pending.clone())
+        .save_pending("native-0", PendingLane::Ordinary, pending.clone())
         .unwrap();
     let native_before = fs::read(&fixture.native_states[0]).unwrap();
     let native_mode = fs::metadata(&fixture.native_states[0])
@@ -2098,7 +2119,10 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     );
     assert_eq!(fixture.app.text(), draft);
     assert_eq!(fixture.app.state.draft("native-0", "thread-review"), other);
-    assert_eq!(fixture.app.state.pending("native-0", false), Some(pending));
+    assert_eq!(
+        fixture.app.state.pending("native-0", PendingLane::Ordinary),
+        Some(pending)
+    );
     assert_eq!(fs::read(&fixture.native_states[0]).unwrap(), native_before);
     assert_eq!(
         fs::metadata(&fixture.native_states[0])
@@ -2247,7 +2271,13 @@ fn focused_transcript_keys_and_wheel_preserve_editor_and_modal_ownership() {
     );
     assert_eq!(fixture.app.text(), draft);
     assert_eq!(fixture.app.active.as_ref().unwrap().thread, "thread-review");
-    assert!(fixture.app.state.pending("native-0", false).is_none());
+    assert!(
+        fixture
+            .app
+            .state
+            .pending("native-0", PendingLane::Ordinary)
+            .is_none()
+    );
 }
 
 #[test]
@@ -2484,7 +2514,7 @@ fn stop_dispatches_to_the_reviewed_run_when_an_unrelated_form_cannot_save() {
     assert!(matches!(
         &event,
         Background::Mutation { op, fields, result: Ok(_), .. }
-            if op == "stop" && fields["threadId"] == "thread-a" && fields["runId"] == "run-thread-a"
+            if *op == Mutation::Stop && fields["threadId"] == "thread-a" && fields["runId"] == "run-thread-a"
     ));
     fixture.app.handle(event).unwrap();
     assert!(fixture.app.state.pending_records().is_empty());

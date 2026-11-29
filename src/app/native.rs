@@ -590,7 +590,7 @@ impl App {
             fields.as_object_mut().unwrap().remove("workspaceMode");
         }
         self.bind_launch_submission(&l, &mut fields)?;
-        self.mutate(l.profile, "launch-project", fields, None)
+        self.mutate(l.profile, Mutation::LaunchProject, fields, None)
     }
     pub(super) fn pin_destination(&mut self) -> Result<()> {
         let l = self
@@ -876,7 +876,7 @@ impl App {
                 if edit.selection == edit.original {
                     self.notice = "Model unchanged".into();
                 } else {
-                    self.mutate(active.profile,"select-model",json!({"threadId":active.thread,"modelSelection":edit.selection,"expectedModelSelection":edit.original}),None)?;
+                    self.mutate(active.profile,Mutation::SelectModel,json!({"threadId":active.thread,"modelSelection":edit.selection,"expectedModelSelection":edit.original}),None)?;
                 }
             }
         }
@@ -1111,7 +1111,7 @@ impl App {
         }
         let a = self.active.as_ref().unwrap();
         let fields = json!({"threadId":a.thread,"requestId":edit.request["id"],"revision":edit.request["revision"],"answers":edit.answers});
-        self.mutate(a.profile, "answer", fields, None)?;
+        self.mutate(a.profile, Mutation::Answer, fields, None)?;
         self.request_edit = None;
         Ok(())
     }
