@@ -354,6 +354,39 @@ impl State {
             Ok(())
         })
     }
+
+    /// Advance the exact form slot and preserve fields from newer clients.
+    pub(crate) fn save_launch_form(&self, key: &str, fields: Value) -> Result<()> {
+        let Value::Object(mut fields) = fields else {
+            bail!("Launch form must be an object");
+        };
+        self.update(|state| {
+            if !state["rustLaunchForms"].is_object() {
+                state["rustLaunchForms"] = json!({});
+            }
+            let form = object_mut(state, "rustLaunchForms")?
+                .entry(key)
+                .or_insert_with(|| json!({}));
+            ensure!(
+                !form["batchBinding"].is_object(),
+                "Saved task forms are retained for readback and recovery only"
+            );
+            let revision = form["revision"]
+                .as_u64()
+                .unwrap_or(0)
+                .checked_add(1)
+                .context("Launch form revision exhausted")?;
+            let form = form
+                .as_object_mut()
+                .context("Saved launch form is invalid")?;
+            for key in ["importedLaunchKey", "importedLaunchDigest"] {
+                form.remove(key);
+            }
+            fields.insert("revision".into(), json!(revision));
+            form.extend(fields);
+            Ok(())
+        })
+    }
     pub fn clear_draft_if_equal(&self, environment: &str, thread: &str, text: &str) -> Result<()> {
         self.update(|value| {
             let drafts = object_mut(value, "drafts")?;

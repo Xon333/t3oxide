@@ -864,3 +864,43 @@ fn successful_same_id_recovery_preserves_identical_new_draft_with_or_without_cac
         assert!(persisted["pending"].get("native-test").is_none());
     }
 }
+
+#[test]
+fn editing_a_saved_launch_keeps_unknown_fields_and_advances_its_revision() {
+    let mut fixture = Fixture::new();
+    let project = json!({"id":"project-a"});
+    let key = fixture.app.launch_form_key(0, &project);
+    let opaque = json!({"alternateSource":["opaque", 1], "flag":true});
+    fixture
+        .app
+        .state
+        .update(|value| {
+            value["rustLaunchForms"][&key] = json!({
+                "projectId":"project-a",
+                "title":"Original launch",
+                "message":"Original text",
+                "revision":41,
+                "futureField":opaque,
+            });
+            Ok(())
+        })
+        .unwrap();
+
+    fixture
+        .app
+        .choose_project_result(0, project, NewPurpose::Launch)
+        .unwrap();
+    fixture.until(|app| {
+        app.launch
+            .as_ref()
+            .is_some_and(|launch| launch.defaults["revision"].is_string())
+    });
+    fixture.app.launch.as_mut().unwrap().message = "Edited text".into();
+    fixture.app.save_launch().unwrap();
+
+    let saved = fixture.app.state.snapshot();
+    let form = &saved["rustLaunchForms"][&key];
+    assert_eq!(form["message"], "Edited text");
+    assert_eq!(form["revision"], 43);
+    assert_eq!(form["futureField"], opaque);
+}

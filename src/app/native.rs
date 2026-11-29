@@ -361,30 +361,18 @@ impl App {
 
     pub(super) fn save_launch(&self) -> Result<()> {
         if let Some(l) = &self.launch {
-            let key = l.form_key.clone();
+            let key = &l.form_key;
             if l.title.is_empty()
                 && l.message.is_empty()
                 && l.workspace.is_none()
                 && l.selection == l.defaults["modelSelection"]
-                && self.state.snapshot()["rustLaunchForms"].get(&key).is_none()
+                && self.state.snapshot()["rustLaunchForms"].get(key).is_none()
             {
                 return Ok(());
             }
             let mut saved = json!({"projectId":l.project["id"],"title":l.title,"message":l.message,"selection":l.selection,"workspace":l.workspace,"defaultsRevision":l.defaults["revision"]});
             self.write_import_binding(l, &mut saved);
-            self.state.update(|v| {
-                if !v["rustLaunchForms"].is_object() {
-                    v["rustLaunchForms"] = json!({});
-                }
-                let revision = v["rustLaunchForms"][&key]["revision"].as_u64().unwrap_or(0);
-                saved["revision"] = json!(
-                    revision
-                        .checked_add(1)
-                        .context("Launch form revision exhausted")?
-                );
-                v["rustLaunchForms"][&key] = saved;
-                Ok(())
-            })?;
+            self.state.save_launch_form(key, saved)?;
         }
         Ok(())
     }
