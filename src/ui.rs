@@ -40,13 +40,29 @@ pub struct View {
     pub pending: usize,
 }
 
+/// Stable source shared by conversation tabs and actual human requests.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Source {
+    pub profile: usize,
+    pub thread: String,
+    pub environment: String,
+    pub environment_label: String,
+    pub project_id: String,
+    pub project: String,
+}
+
+impl Source {
+    pub(crate) fn project_key(&self) -> String {
+        format!("{}\0{}", self.environment, self.project_id)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ThreadView {
     pub key: String,
     pub title: String,
-    pub subtitle: String,
+    pub source: Source,
     pub status: String,
-    pub depth: usize,
     pub pinned: bool,
     pub section: String,
 }

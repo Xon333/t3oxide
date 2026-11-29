@@ -853,7 +853,7 @@ impl App {
             None => Some((profile, thread.clone(), None)),
         };
         if let Some(old) = self.active.take() {
-            let key = format!("{}\0{}", old.profile, old.thread);
+            let key = domain::thread_key(old.profile, &old.thread);
             self.return_positions
                 .insert(key, (self.transcript_scroll, self.follow));
             if let Some(c) = old.connection {
@@ -885,7 +885,7 @@ impl App {
             cache.insert(key, (version, saved.clone()));
             (saved, version)
         };
-        let key = format!("{profile}\0{thread}");
+        let key = domain::thread_key(profile, &thread);
         let restored = self.return_positions.remove(&key);
         self.composer = saved;
         self.transcript_scroll = 0;
@@ -1556,23 +1556,17 @@ impl App {
         let rows = self
             .visible
             .iter()
-            .map(|(i, depth)| {
+            .map(|(i, _)| {
                 let t = &self.threads[*i];
                 ui::ThreadView {
                     key: t.key(),
                     title: t.title.clone(),
-                    subtitle: format!(
-                        "{} / {}{}",
-                        self.environments[t.profile].label,
-                        t.project,
-                        if t.kind() == "fork" { " · fork" } else { "" }
-                    ),
+                    source: self.row_source(t),
                     status: if t.status != "failed" && t.attention() {
                         "needs_input".into()
                     } else {
                         t.status.clone()
                     },
-                    depth: *depth,
                     pinned: t.pinned(),
                     section: self.open_section(t).into(),
                 }
@@ -1586,9 +1580,11 @@ impl App {
                     s.items
                         .iter()
                         .map(|r| ui::MessageView {
-                            key: format!(
-                                "{}\0{}\0{}\0{}",
-                                a.profile, a.thread, a.generation, r.key
+                            key: workspace::transcript_key(
+                                a.profile,
+                                &a.thread,
+                                a.generation,
+                                &r.key,
                             ),
                             role: match r.kind.as_str() {
                                 "user_message" => "You",

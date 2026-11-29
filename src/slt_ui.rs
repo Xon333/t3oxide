@@ -4,31 +4,17 @@
 mod navigation;
 
 use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES};
-use crate::{domain, reports, ui};
+use crate::{
+    domain, reports,
+    ui::{self, Source},
+};
 use serde_json::Value;
 use slt::{
     Border, ButtonVariant, Color, Context, KeyCode, KeyModifiers, ListState, ScrollState,
     SpinnerState, TextareaState, WidgetColors, palette::tailwind,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
-
-/// Stable source shared by conversation tabs and actual human requests.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Source {
-    pub profile: usize,
-    pub thread: String,
-    pub environment: String,
-    pub environment_label: String,
-    pub project_id: String,
-    pub project: String,
-}
-
-impl Source {
-    fn project_key(&self) -> String {
-        format!("{}\0{}", self.environment, self.project_id)
-    }
-}
 
 /// One conversation per tab. Draft ownership remains with the controller/state store.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,8 +41,7 @@ pub struct AttentionItem {
 /// UI intent. Only the controller may dispatch or acknowledge native operations.
 #[derive(Clone, Debug)]
 pub enum Action {
-    Highlight(usize),
-    Open(usize),
+    Highlight(Source),
     OpenSource(Source),
     SelectTab(String),
     CloseTab(String),
@@ -81,7 +66,6 @@ pub struct SurfaceState {
     pub tabs: Vec<Tab>,
     pub active_key: String,
     pub source: Option<Source>,
-    pub thread_sources: BTreeMap<String, Source>,
     pub projects: Vec<Source>,
     pub questions: Vec<AttentionItem>,
     pub attention_mode: bool,
@@ -306,12 +290,9 @@ pub fn draw(
             cycle_panes(ctx, state, reverse);
         }
         if width < 65
-            && actions.iter().any(|action| {
-                matches!(
-                    action,
-                    Action::Open(_) | Action::OpenSource(_) | Action::SelectTab(_)
-                )
-            })
+            && actions
+                .iter()
+                .any(|action| matches!(action, Action::OpenSource(_) | Action::SelectTab(_)))
         {
             state.navigator_visible = None;
         }

@@ -2632,3 +2632,47 @@ fn native_diff_reading_position_round_trips_only_for_matching_source_hashes() {
     backend.assert_contains("Review line 01");
     assert_eq!(fixture.app.dialog.as_ref().unwrap().scroll, 0);
 }
+
+#[test]
+fn navigator_action_keeps_its_painted_source_after_rows_reorder() {
+    let mut fixture = Fixture::new(0);
+    fixture.load_pages();
+    let source = fixture
+        .app
+        .view()
+        .rows
+        .into_iter()
+        .find(|row| row.source.profile == 1 && row.source.thread == "thread-review")
+        .unwrap()
+        .source;
+    fixture.app.visible.reverse();
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    fixture
+        .app
+        .surface_action(
+            crate::slt_ui::Action::Highlight(source.clone()),
+            &mut surface,
+        )
+        .unwrap();
+    let selected = fixture.app.selected_thread().unwrap();
+    assert_eq!(selected.profile, 1);
+    assert_eq!(selected.id, "thread-review");
+
+    let mut wrong_environment = source.clone();
+    wrong_environment.environment = "native-0".into();
+    assert!(
+        fixture
+            .app
+            .surface_action(
+                crate::slt_ui::Action::OpenSource(wrong_environment),
+                &mut surface
+            )
+            .is_err()
+    );
+    assert!(fixture.app.active.is_none());
+    fixture
+        .app
+        .surface_action(crate::slt_ui::Action::OpenSource(source), &mut surface)
+        .unwrap();
+    assert_eq!(fixture.app.active.as_ref().unwrap().profile, 1);
+}

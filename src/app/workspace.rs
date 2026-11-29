@@ -28,11 +28,12 @@ impl ViewSource {
         Ok(())
     }
     pub(super) fn display_key(&self, row: &str) -> String {
-        format!(
-            "{}\0{}\0{}\0{row}",
-            self.profile, self.thread, self.generation
-        )
+        transcript_key(self.profile, &self.thread, self.generation, row)
     }
+}
+
+pub(super) fn transcript_key(profile: usize, thread: &str, generation: u64, row: &str) -> String {
+    format!("{profile}\0{thread}\0{generation}\0{row}")
 }
 
 #[derive(Clone, Debug)]

@@ -301,48 +301,57 @@ impl App {
         Ok(())
     }
 
-    fn source(&self, profile: usize, thread: &str) -> slt_ui::Source {
-        let row = self
+    pub(super) fn row_source(&self, row: &Thread) -> ui::Source {
+        let env = &self.environments[row.profile];
+        ui::Source {
+            profile: row.profile,
+            thread: row.id.clone(),
+            environment: env.environment_id.clone(),
+            environment_label: env.label.clone(),
+            project_id: row.project_id.clone(),
+            project: row.project.clone(),
+        }
+    }
+
+    fn source(&self, profile: usize, thread: &str) -> ui::Source {
+        if let Some(row) = self
             .threads
             .iter()
-            .find(|row| row.profile == profile && row.id == thread);
-        let project_id = row
-            .map(|row| row.project_id.clone())
-            .or_else(|| {
-                self.active
-                    .as_ref()
-                    .filter(|active| active.profile == profile && active.thread == thread)
-                    .and_then(|active| active.projection.snapshot())
-                    .filter(|snapshot| snapshot.thread_id() == thread)
-                    .map(|snapshot| string(&snapshot.metadata, "projectId"))
-                    .filter(|id| domain::valid_id(id))
-            })
+            .find(|row| row.profile == profile && row.id == thread)
+        {
+            return self.row_source(row);
+        }
+        let project_id = self
+            .active
+            .as_ref()
+            .filter(|active| active.profile == profile && active.thread == thread)
+            .and_then(|active| active.projection.snapshot())
+            .filter(|snapshot| snapshot.thread_id() == thread)
+            .map(|snapshot| string(&snapshot.metadata, "projectId"))
+            .filter(|id| domain::valid_id(id))
             .unwrap_or_default();
-        let project = row
-            .map(|row| row.project.clone())
-            .or_else(|| {
-                self.hosts[profile]
-                    .projects
-                    .iter()
-                    .find(|project| project["id"] == project_id)
-                    .map(|project| string(project, "title"))
-            })
+        let project = self.hosts[profile]
+            .projects
+            .iter()
+            .find(|project| project["id"] == project_id)
+            .map(|project| string(project, "title"))
             .unwrap_or_else(|| project_id.clone());
-        slt_ui::Source {
+        let env = &self.environments[profile];
+        ui::Source {
             profile,
             thread: thread.into(),
-            environment: self.environments[profile].environment_id.clone(),
-            environment_label: self.environments[profile].label.clone(),
+            environment: env.environment_id.clone(),
+            environment_label: env.label.clone(),
             project_id,
             project,
         }
     }
 
-    fn project_sources(&self) -> Vec<slt_ui::Source> {
+    fn project_sources(&self) -> Vec<ui::Source> {
         let mut projects = std::collections::BTreeMap::new();
         for (profile, host) in self.hosts.iter().enumerate() {
             for project in &host.projects {
-                let source = slt_ui::Source {
+                let source = ui::Source {
                     profile,
                     thread: String::new(),
                     environment: self.environments[profile].environment_id.clone(),
@@ -358,7 +367,7 @@ impl App {
                 projects
                     .entry((thread.profile, thread.project_id.clone()))
                     .or_insert_with(|| {
-                        let mut source = self.source(thread.profile, &thread.id);
+                        let mut source = self.row_source(thread);
                         source.thread.clear();
                         source
                     });
@@ -462,11 +471,6 @@ impl App {
             });
 
         surface.projects = self.project_sources();
-        surface.thread_sources = self
-            .threads
-            .iter()
-            .map(|row| (row.key(), self.source(row.profile, &row.id)))
-            .collect();
         surface.tabs = self
             .tabs
             .iter()
@@ -479,7 +483,7 @@ impl App {
                     .map(|row| row.title.clone())
                     .unwrap_or_else(|| thread.clone());
                 slt_ui::Tab {
-                    key: format!("{profile}\0{thread}"),
+                    key: domain::thread_key(*profile, thread),
                     title,
                     source,
                 }
@@ -492,7 +496,7 @@ impl App {
         surface.active_key = self
             .active
             .as_ref()
-            .map(|a| format!("{}\0{}", a.profile, a.thread))
+            .map(|a| domain::thread_key(a.profile, &a.thread))
             .unwrap_or_default();
         surface.questions = crate::attention::project_queue(&self.threads)
             .into_iter()
@@ -681,31 +685,36 @@ impl App {
         self.review_request(offer)
     }
 
+    fn verify_source(&self, source: &ui::Source) -> Result<()> {
+        ensure!(
+            self.environments
+                .get(source.profile)
+                .is_some_and(|env| env.environment_id == source.environment),
+            "Source environment changed"
+        );
+        Ok(())
+    }
+
     pub(super) fn surface_action(
         &mut self,
         action: Action,
         surface: &mut SurfaceState,
     ) -> Result<()> {
         match action {
-            Action::Highlight(index) => {
-                self.focus = Focus::Navigator;
-                self.selected = index.min(self.visible.len().saturating_sub(1));
-            }
-            Action::Open(index) => {
-                let (index, _) = *self
+            Action::Highlight(source) => {
+                self.verify_source(&source)?;
+                self.selected = self
                     .visible
-                    .get(index)
+                    .iter()
+                    .position(|(index, _)| {
+                        let row = &self.threads[*index];
+                        row.profile == source.profile && row.id == source.thread
+                    })
                     .context("Conversation list changed")?;
-                let row = &self.threads[index];
-                self.open(row.profile, row.id.clone())?;
+                self.focus = Focus::Navigator;
             }
             Action::OpenSource(source) => {
-                ensure!(
-                    self.environments
-                        .get(source.profile)
-                        .is_some_and(|env| env.environment_id == source.environment),
-                    "Source environment changed"
-                );
+                self.verify_source(&source)?;
                 surface.attention_mode = false;
                 self.open(source.profile, source.thread)?;
             }
@@ -713,7 +722,7 @@ impl App {
                 let (profile, thread) = self
                     .tabs
                     .iter()
-                    .find(|(p, id)| format!("{p}\0{id}") == key)
+                    .find(|(p, id)| domain::thread_key(*p, id) == key)
                     .cloned()
                     .context("Tab changed")?;
                 self.open(profile, thread)?;
@@ -724,7 +733,7 @@ impl App {
                 let position = self
                     .tabs
                     .iter()
-                    .position(|(p, id)| format!("{p}\0{id}") == key)
+                    .position(|(p, id)| domain::thread_key(*p, id) == key)
                     .context("Tab changed")?;
                 let removed = self.tabs.remove(position);
                 if self
@@ -789,12 +798,7 @@ impl App {
             }
             Action::Answer(item) => {
                 let source = item.source;
-                ensure!(
-                    self.environments
-                        .get(source.profile)
-                        .is_some_and(|env| env.environment_id == source.environment),
-                    "Source environment changed"
-                );
+                self.verify_source(&source)?;
                 let request = string(&item.request, "id");
                 ensure!(
                     domain::valid_id(&request),
@@ -818,12 +822,7 @@ impl App {
                 }
             }
             Action::InspectQuestion(item) => {
-                ensure!(
-                    self.environments
-                        .get(item.source.profile)
-                        .is_some_and(|env| env.environment_id == item.source.environment),
-                    "Source environment changed"
-                );
+                self.verify_source(&item.source)?;
                 surface.loading_question = Some(item.key);
                 if self.active.as_ref().is_none_or(|active| {
                     active.profile != item.source.profile || active.thread != item.source.thread

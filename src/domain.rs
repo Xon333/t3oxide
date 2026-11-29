@@ -31,6 +31,11 @@ pub fn plain(value: &str) -> String {
         .collect()
 }
 
+/// A conversation's widget key is local to the current profile set.
+pub(crate) fn thread_key(profile: usize, thread: &str) -> String {
+    format!("{profile}\0{thread}")
+}
+
 #[derive(Clone, Debug)]
 pub struct Thread {
     pub profile: usize,
@@ -78,7 +83,7 @@ impl Thread {
         })
     }
     pub fn key(&self) -> String {
-        format!("{}\0{}", self.profile, self.id)
+        thread_key(self.profile, &self.id)
     }
     pub fn inbox(&self) -> &Value {
         &self.raw["inbox"]
