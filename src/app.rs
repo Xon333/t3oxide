@@ -755,9 +755,9 @@ impl App {
         let navigation_pins_only = self.lane == "Pins";
         let task=self.metadata_pool.submit(move||{
             let result=(||->Result<Value>{let c=Connection::start(env)?;let result=(||{
-                let hello=c.hello()?;
+                c.hello()?;
                 let mut value=c.request("list",json!({"query":if search{query.clone()}else{String::new()},"serverSearch":search,"limit":200,"cursor":cursor,"lifecycle":"all","grouped":false,"includeChildren":true,"navigationPinsOnly":navigation_pins_only,"includeThreadId":include_thread}),None)?;
-                value["_clientInclusiveChildren"]=json!(flag(&hello["features"],"inclusiveThreadList"));value["_clientQuery"]=json!(if search{query}else{String::new()});Ok(value)
+                value["_clientQuery"]=json!(if search{query}else{String::new()});Ok(value)
             })();c.close();result})();
             let _=tx.send(Background::Page{profile,generation,append,result:result.map_err(|e|e.to_string())});
         });
@@ -975,12 +975,9 @@ impl App {
                 host.request = None;
                 match result.and_then(|v| {
                     let inventory = (|| -> Result<_> {
-                        let Some(projects) = v.get("projects") else {
-                            return Ok((None, true));
-                        };
-                        let projects = projects
+                        let projects = v["projects"]
                             .as_array()
-                            .context("Invalid native project inventory")?;
+                            .context("Host companion returned no valid project inventory; upgrade or repair the host companion")?;
                         ensure!(
                             projects.len() <= 200
                                 && serde_json::to_vec(projects)?.len() <= 50 * 1024,
@@ -1002,7 +999,7 @@ impl App {
                                 "Invalid or duplicate native project identity"
                             );
                         }
-                        Ok((Some(projects.clone()), more))
+                        Ok((projects.clone(), more))
                     })()
                     .map_err(|error| error.to_string())?;
                     let source_id = string(&v, "sourceThreadId");
@@ -1060,9 +1057,7 @@ impl App {
                             &self.environments[profile].environment_id,
                             &events,
                         )?;
-                        if let Some(projects) = projects {
-                            host.projects = projects;
-                        }
+                        host.projects = projects;
                         host.projects_more = projects_more;
                         host.error.clear();
                         let same_scope = host.page.search == page.search
@@ -1079,7 +1074,6 @@ impl App {
                                 }
                             }
                             host.page.observed_at = page.observed_at;
-                            host.page.inclusive_children = page.inclusive_children;
                             if host.page.threads.len() > 1600 {
                                 host.page.threads.truncate(1600);
                                 host.windowed = true;
@@ -1097,7 +1091,6 @@ impl App {
                             host.page.more = page.more;
                             host.page.next_cursor = page.next_cursor;
                             host.page.observed_at = page.observed_at;
-                            host.page.inclusive_children = page.inclusive_children;
                             if host.page.threads.len() > 1600 {
                                 host.page.threads.drain(..host.page.threads.len() - 1600);
                                 host.windowed = true;
@@ -1459,16 +1452,11 @@ impl App {
                         format!("unavailable ({})", h.error)
                     } else {
                         format!(
-                            "{}{}{}{}{}",
+                            "{}{}{}{}",
                             h.page.threads.len(),
                             if h.page.more { "+" } else { "" },
                             if h.windowed {
                                 " (loaded window; Refresh starts at newest)"
-                            } else {
-                                ""
-                            },
-                            if !h.page.inclusive_children {
-                                " · older companion: use server search for children"
                             } else {
                                 ""
                             },

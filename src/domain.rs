@@ -258,7 +258,6 @@ pub struct ThreadPage {
     pub next_cursor: Option<u64>,
     pub observed_at: String,
     pub search: bool,
-    pub inclusive_children: bool,
     pub query: String,
     pub navigation_pins_only: bool,
 }
@@ -292,7 +291,6 @@ impl ThreadPage {
             next_cursor: next,
             observed_at: string(&value, "observedAt"),
             search: flag(&value, "serverSearch"),
-            inclusive_children: value["_clientInclusiveChildren"].as_bool().unwrap_or(true),
             query: string(&value, "_clientQuery"),
             navigation_pins_only: flag(&value, "navigationPinsOnly"),
         })

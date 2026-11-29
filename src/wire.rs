@@ -113,7 +113,6 @@ struct Inner {
     closed: AtomicBool,
     verified: AtomicBool,
     writable: AtomicBool,
-    cancellation: AtomicBool,
     handles: AtomicUsize,
     fault: Mutex<Option<Fault>>,
     wake: Sender<()>,
@@ -178,7 +177,6 @@ impl Connection {
             closed: AtomicBool::new(false),
             verified: AtomicBool::new(false),
             writable: AtomicBool::new(false),
-            cancellation: AtomicBool::new(false),
             handles: AtomicUsize::new(1),
             fault: Mutex::new(None),
             wake,
@@ -407,10 +405,17 @@ impl Connection {
                 finish(&self.inner, fault.clone());
                 return Err(fault);
             }
-            self.inner.cancellation.store(
-                hello["features"]["readCancellation"] == true,
-                Ordering::Release,
-            );
+            if hello["features"]["readCancellation"] != true
+                || hello["features"]["inclusiveThreadList"] != true
+            {
+                let fault = Fault::new(
+                    "upgrade-required",
+                    "host companion upgrade required: install build 4d11b0cfabafe6c3 or later with inclusive thread lists and read cancellation",
+                    false,
+                );
+                finish(&self.inner, fault.clone());
+                return Err(fault);
+            }
             self.inner
                 .writable
                 .store(hello["writesEnabled"] == true, Ordering::Release);
@@ -421,7 +426,7 @@ impl Connection {
     }
 
     pub fn cancel_read(&self, id: &str) {
-        if !valid_id(id, 4096) || self.is_closed() {
+        if !valid_id(id, 4096) || self.is_closed() || !self.is_verified() {
             return;
         }
         let mut queues = self.inner.queues.lock().unwrap();
@@ -435,7 +440,7 @@ impl Connection {
             "read dismissed; no native mutation was cancelled",
             false,
         )));
-        if !self.inner.cancellation.load(Ordering::Acquire) || queues.regular_writes >= 16 {
+        if queues.regular_writes >= 16 {
             return;
         }
         let mut bytes = serde_json::to_vec(
@@ -776,7 +781,7 @@ for await (const line of readline.createInterface({input:process.stdin})) {
  const r=JSON.parse(line);
  if (r.op==='hello') {
    output({event:'status',data:{state:'connected',writesEnabled:true}});
-   output({id:r.id,result:{protocol:mode==='wrong-protocol'?99:1,orchestrationProtocol:2,environmentId:'native',writesEnabled:true,features:{readCancellation:true}}});
+   output({id:r.id,result:{protocol:mode==='wrong-protocol'?99:1,orchestrationProtocol:2,environmentId:'native',writesEnabled:true,features:{readCancellation:mode!=='old-no-cancel',inclusiveThreadList:mode!=='old-no-inclusive'}}});
  } else if(r.op==='send') {
    output({event:'status',data:{state:'held',id:r.id,message:r.message}});
    if (mode==='ack-exit') { output({id:r.id,result:{sequence:42,operationId:r.id}});process.exit(0); }
@@ -875,7 +880,27 @@ for await (const line of readline.createInterface({input:process.stdin})) {
         fs::remove_dir_all(directory).unwrap();
     }
     #[test]
-    fn read_timeout_sends_negotiated_cancellation_for_original_id() {
+    fn older_companion_is_rejected_before_dispatch_with_upgrade_message() {
+        for mode in ["old-no-cancel", "old-no-inclusive"] {
+            let (directory, env) = helper(mode);
+            let connection = Connection::start(env).unwrap();
+            let failure = connection.hello().unwrap_err();
+            assert_eq!(failure.code, "upgrade-required");
+            assert!(failure.message.contains("4d11b0cfabafe6c3"));
+            assert!(!connection.is_verified());
+            assert!(
+                !connection
+                    .request("send", json!({"threadId":"a"}), Some("durable"))
+                    .unwrap_err()
+                    .uncertain
+            );
+            connection.close();
+            fs::remove_dir_all(directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn read_timeout_cancels_original_id() {
         let (directory, env) = helper("cancel");
         let connection = Connection::start(env).unwrap();
         connection.hello().unwrap();

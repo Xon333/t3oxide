@@ -1150,7 +1150,7 @@ fn metadata_running_page_does_not_clear_observed_unopened_completion() {
         fixture.app.handle(Background::Page {profile:0,generation:host_generation,append:false,result:Ok(json!({"threads":[{
             "id":"thread-review","title":"Observed source","projectId":"project-a","status":status,
             "inbox":{"activityGeneration":generation,"activityAt":"2026-11-04T12:00:00Z","working":status=="running"}
-        }],"more":false}))}).unwrap();
+        }],"more":false,"projects":[],"projectsMore":false}))}).unwrap();
         if generation == Some(first.as_str()) {
             fixture
                 .app
@@ -1646,7 +1646,7 @@ fn duplicate_paged_summary_replaces_complete_marker_metadata_without_updated_at_
             profile: 0,
             generation,
             append: true,
-            result: Ok(json!({"threads":[fresh],"more":false})),
+            result: Ok(json!({"threads":[fresh],"more":false,"projects":[],"projectsMore":false})),
         })
         .unwrap();
     let active = fixture.app.active_summary().unwrap();
@@ -1760,7 +1760,7 @@ fn marker_invalidation_uses_the_latest_search_request_and_never_merges_other_que
         host.page.navigation_pins_only = false;
         host.page.threads = vec![Thread::parse(0, json!({"id":"old-result"})).unwrap()];
         let generation = host.generation;
-        let response = json!({"threads":[{"id":"new-result"}],"more":false,
+        let response = json!({"threads":[{"id":"new-result"}],"more":false,"projects":[],"projectsMore":false,
             "serverSearch":mismatch != "search", "_clientQuery":if mismatch == "query" {"new query"} else {"old query"},
             "navigationPinsOnly":mismatch == "pins"});
         fixture

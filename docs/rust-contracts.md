@@ -41,15 +41,16 @@ No breaking drift was found in the exercised existing operations. This review
 does not assert compatibility with every T3 method or future protocol revisions.
 The companion continues to reject an unknown orchestration version.
 
-## Additive navigation capability
+## Required companion features
 
-`hello.features.inclusiveThreadList` advertises support for
+The verified installer floor is `4d11b0cfabafe6c3`. `hello.features` must
+advertise both `readCancellation` and `inclusiveThreadList`. The latter supports
 `list {includeChildren:true, grouped:false, lifecycle:"all", limit:200}`.
 This returns native child summaries before pagination so Rust can search loaded
-children while their visual parent is collapsed. The new flag does not alter
-legacy listing defaults, fetch transcripts, mark conversations read, open a
-subscription or mutate T3. `more` and `nextCursor` remain authoritative; a bounded
-page must never be described as exhaustive history.
+children while their visual parent is collapsed. The list includes a bounded
+project inventory and a completeness flag. `more` and `nextCursor` describe
+the thread page. These requirements leave upstream capability and permission
+checks in place, including the Navigation Pin contract.
 
 ## Verification fixtures
 
