@@ -2,7 +2,8 @@
 """Focused SLT runtime checks through PTY bytes and the real adapter fixture.
 
 No installed T3 service, credentials, launcher or Rex configuration is accessed.
-Run with uv run --with pyte==0.8.2 python tests/slt_terminal.py --binary target/debug/t3oxide.
+Run with uv run --no-project --with-requirements tests/requirements-pty.txt
+python tests/slt_terminal.py --binary target/debug/t3oxide.
 """
 import argparse
 import base64

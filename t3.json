@@ -1,0 +1,19 @@
+{
+  "$schema": "https://t3.codes/schema/t3.json",
+  "scripts": [
+    {
+      "name": "Rust checks",
+      "command": "if command -v t3-check >/dev/null 2>&1; then t3-check -- bash -ec 'CARGO_TARGET_DIR=\"$TMPDIR/target\" scripts/check-rust.sh'; else scripts/check-rust.sh; fi",
+      "icon": "test",
+      "runOnWorktreeCreate": false,
+      "runOnSettle": false
+    },
+    {
+      "name": "Adapter and script checks",
+      "command": "if command -v t3-check >/dev/null 2>&1; then t3-check -- bash -ec 'PYTHONPYCACHEPREFIX=\"$TMPDIR/pycache\" scripts/check.sh'; else scripts/check.sh; fi",
+      "icon": "test",
+      "runOnWorktreeCreate": false,
+      "runOnSettle": false
+    }
+  ]
+}
