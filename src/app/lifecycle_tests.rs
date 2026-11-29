@@ -2634,6 +2634,109 @@ fn native_diff_reading_position_round_trips_only_for_matching_source_hashes() {
 }
 
 #[test]
+fn command_shortcuts_checkpoint_the_live_native_diff_position() {
+    use ::slt::{EventBuilder, KeyCode, KeyModifiers};
+
+    for (key, modifiers) in [
+        (KeyCode::Char('p'), KeyModifiers::CONTROL),
+        (KeyCode::F(1), KeyModifiers::NONE),
+        (KeyCode::Char('f'), KeyModifiers::CONTROL),
+    ] {
+        let mut fixture = Fixture::new(0);
+        fixture.open(0);
+        fixture.app.read_review(json!({
+            "threadId": "thread-a",
+            "projectId": "project-a",
+            "sources": [{"kind": "working-tree", "hash": "fixture-diff"}],
+            "diff": (1..=40).map(|line| format!("Review line {line:02}\n\n")).collect::<String>(),
+        })).unwrap();
+        let mut backend = ::slt::TestBackend::new(86, 18);
+        let mut surface = crate::slt_ui::SurfaceState::new();
+        for _ in 0..4 {
+            backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+        }
+        backend.run_with_events(
+            EventBuilder::new().key_code(KeyCode::PageDown).build(),
+            |ctx| {
+                fixture.draw_slt(ctx, &mut surface);
+            },
+        );
+        let offset = fixture.app.dialog.as_ref().unwrap().scroll;
+        assert!(offset > 0);
+        assert!(array(&fixture.app.state.snapshot(), "reviewPositions").is_empty());
+
+        backend.run_with_events(
+            EventBuilder::new().key_with(key, modifiers).build(),
+            |ctx| {
+                fixture.draw_slt(ctx, &mut surface);
+            },
+        );
+        assert!(!matches!(
+            fixture.app.dialog.as_ref().unwrap().kind,
+            DialogKind::Detail
+        ));
+        let saved = fixture.app.state.snapshot();
+        assert_eq!(saved["reviewPositions"][0]["offset"], offset);
+        assert_eq!(saved["reviewPositions"][0]["threadId"], "thread-a");
+    }
+}
+
+#[test]
+fn escape_closes_an_unchanged_legacy_launch_message_at_the_old_line_limit() {
+    let mut fixture = Fixture::new(0);
+    let project = json!({"id":"project-a"});
+    let key = fixture.app.launch_form_key(0, &project);
+    let message = "line\n".repeat(MAX_EDITOR_LINES);
+    fixture.app.launch = Some(Launch {
+        profile: 0,
+        form_key: key.clone(),
+        project,
+        defaults: Value::Null,
+        title: "Saved launch".into(),
+        message: message.clone(),
+        selection: Value::Null,
+        workspace: None,
+    });
+    fixture.app.save_launch().unwrap();
+    let saved = fixture.app.state.snapshot()["rustLaunchForms"][&key].clone();
+    fixture.app.edit_field(InputTarget::LaunchMessage).unwrap();
+
+    let mut backend = ::slt::TestBackend::new(86, 18);
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    backend.run_with_events(
+        ::slt::EventBuilder::new()
+            .key_code(::slt::KeyCode::Esc)
+            .build(),
+        |ctx| {
+            fixture.draw_slt(ctx, &mut surface);
+        },
+    );
+    assert!(fixture.app.dialog.is_none());
+    assert_eq!(fixture.app.state.snapshot()["rustLaunchForms"][&key], saved);
+
+    let changed = message.replacen("line", "edit", 1);
+    assert!(
+        fixture
+            .app
+            .preserve_form_edit(&InputTarget::LaunchMessage, &changed)
+            .is_err()
+    );
+    assert_eq!(fixture.app.state.snapshot()["rustLaunchForms"][&key], saved);
+    let within_limit = changed.strip_suffix('\n').unwrap();
+    fixture
+        .app
+        .preserve_form_edit(&InputTarget::LaunchMessage, within_limit)
+        .unwrap();
+    assert_eq!(
+        fixture.app.state.snapshot()["rustLaunchForms"][&key]["message"],
+        within_limit
+    );
+}
+
+#[test]
 fn navigator_action_keeps_its_painted_source_after_rows_reorder() {
     let mut fixture = Fixture::new(0);
     fixture.load_pages();

@@ -777,13 +777,14 @@ impl App {
             Action::Command(command) if command == "copy-draft" => {
                 self.clipboard_request = Some(self.text().to_owned());
             }
-            Action::Command(command) if command == "palette" => self.palette(),
             Action::Command(command) if command == "internal-tabs" => {
                 self.save_ui()?;
             }
             Action::Command(command) => {
                 if command == "quit" {
                     self.preserve_open_form()?;
+                } else {
+                    self.save_review_position()?;
                 }
                 if command == "reviewed" {
                     let settled = if self.focus == Focus::Navigator {

@@ -488,10 +488,20 @@ impl App {
         Ok(())
     }
     pub(super) fn preserve_form_edit(&mut self, target: &InputTarget, text: &str) -> Result<()> {
-        ensure!(
-            text.len() <= MAX_DRAFT_BYTES && text.split('\n').count() <= MAX_EDITOR_LINES,
-            "Input exceeds the editor limit"
-        );
+        if text.len() > MAX_DRAFT_BYTES || text.split('\n').count() > MAX_EDITOR_LINES {
+            // A legacy launch message may have one extra logical row. Its exact
+            // saved bytes need no write when the user leaves the editor.
+            ensure!(
+                matches!(target, InputTarget::LaunchMessage)
+                    && self.launch.as_ref().is_some_and(|launch| {
+                        self.state.snapshot()["rustLaunchForms"][&launch.form_key]["message"]
+                            .as_str()
+                            == Some(text)
+                    }),
+                "Input exceeds the editor limit"
+            );
+            return Ok(());
+        }
         match target {
             InputTarget::LaunchTitle => {
                 ensure!(text.len() <= 512, "Title exceeds 512 bytes");
