@@ -2,7 +2,8 @@
 """Focused SLT runtime checks through PTY bytes and the real adapter fixture.
 
 No installed T3 service, credentials, launcher or Rex configuration is accessed.
-Run with uv run --with pyte==0.8.2 python tests/slt_terminal.py --binary target/debug/t3oxide.
+Run with uv run --no-project --with-requirements tests/requirements-pty.txt
+python tests/slt_terminal.py --binary target/debug/t3oxide.
 """
 import argparse
 import base64
@@ -166,9 +167,9 @@ def run(binary, directory):
         terminal.paste("independent tab draft")
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get("fixture-env/thread-review") == "independent tab draft")
         click(terminal, "Active implementation")
-        terminal.wait("second line")
+        terminal.wait("second line▎")  # The painted caret confirms composer focus.
         # Enhanced Ctrl+Enter Press + Release: exactly one native send, no newline.
-        terminal.send(b"\x1b[13;5:1u\x1b[13;5:3u")
+        terminal.send(CTRL_ENTER)
         wait_file(terminal, paths["native"], lambda value: value["effects"] == 1)
         wait_file(terminal, paths["state"], lambda value: not value.get("pending"))
         sent = native_payloads(paths)

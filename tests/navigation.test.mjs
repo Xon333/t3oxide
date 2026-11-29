@@ -104,3 +104,24 @@ test('project inventory retains zero-thread projects with bounded completeness',
   assert.equal(bounded.projects.length,200);
   assert.equal(bounded.projectsMore,true);
 });
+
+test('thread paging computes the activity marker once per source before sorting', () => {
+  let observed = 0;
+  const count = 128;
+  const rows = Array.from({length: count}, (_, index) => {
+    const id = `thread-${index}`;
+    return {
+      ...thread(id, null, null, 'queued'),
+      get latestVisibleMessage() {
+        observed += 1;
+        return {id: `message-${id}`, role: 'assistant', text: 'Previous reply',
+          updatedAt: new Date(Date.UTC(2026, 9, 22, 12, count - index)).toISOString()};
+      },
+    };
+  });
+  const first = threadList(shell(rows), '', {lifecycle: 'all', limit: 3});
+  assert.deepEqual(ids(first), ['thread-0', 'thread-1', 'thread-2']);
+  assert.equal(first.nextCursor, 3);
+  assert.equal(first.threads[0].inbox.activityKind, 'reply');
+  assert.equal(observed, count + first.threads.length);
+});

@@ -241,7 +241,7 @@ fn settle_aliases_dispatch_exact_native_revision_and_refresh_visibility() {
             panic!("disposition must use the durable native operation lane");
         };
         assert_eq!(context.profile, 0);
-        assert_eq!(op, "thread-action");
+        assert_eq!(*op, Mutation::ThreadAction);
         assert_eq!(fields["threadId"], "thread-review");
         assert_eq!(fields["action"], action);
         assert_eq!(fields["expectedRevision"], revision);
@@ -456,8 +456,8 @@ fn explicit_verified_open_records_only_its_source_read_and_never_settles() {
 }
 
 #[test]
-fn settle_shortcut_targets_highlighted_source_without_detaching_the_draft() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+fn settle_action_targets_highlighted_source_without_detaching_the_draft() {
+    let mut surface = crate::slt_ui::SurfaceState::new();
     let mut fixture = Fixture::new(0);
     fixture.load_pages();
     fixture.open(0);
@@ -476,10 +476,10 @@ fn settle_shortcut_targets_highlighted_source_without_detaching_the_draft() {
         .unwrap();
     fixture
         .app
-        .input(Event::Key(KeyEvent::new(
-            KeyCode::Char('t'),
-            KeyModifiers::CONTROL,
-        )))
+        .surface_action(
+            crate::slt_ui::Action::Command("reviewed".into()),
+            &mut surface,
+        )
         .unwrap();
     let event = fixture.next_mutation();
     assert!(
@@ -508,10 +508,10 @@ fn settle_shortcut_targets_highlighted_source_without_detaching_the_draft() {
         .unwrap();
     fixture
         .app
-        .input(Event::Key(KeyEvent::new(
-            KeyCode::Char('t'),
-            KeyModifiers::CONTROL,
-        )))
+        .surface_action(
+            crate::slt_ui::Action::Command("reviewed".into()),
+            &mut surface,
+        )
         .unwrap();
     let event = fixture.next_mutation();
     assert!(
@@ -522,10 +522,10 @@ fn settle_shortcut_targets_highlighted_source_without_detaching_the_draft() {
     fixture.app.focus = Focus::Composer;
     fixture
         .app
-        .input(Event::Key(KeyEvent::new(
-            KeyCode::Char('t'),
-            KeyModifiers::CONTROL,
-        )))
+        .surface_action(
+            crate::slt_ui::Action::Command("reviewed".into()),
+            &mut surface,
+        )
         .unwrap();
     let event = fixture.next_mutation();
     assert!(
@@ -558,10 +558,14 @@ fn uncertain_settlement_retains_original_id_and_reconciles_only_explicitly() {
         Background::Mutation { result: Err(_), .. }
     ));
     fixture.app.handle(event).unwrap();
-    let original = fixture.app.state.pending("native-0", false).unwrap();
+    let original = fixture
+        .app
+        .state
+        .pending("native-0", PendingLane::Ordinary)
+        .unwrap();
     fixture.load_pages();
     assert_eq!(
-        fixture.app.state.pending("native-0", false),
+        fixture.app.state.pending("native-0", PendingLane::Ordinary),
         Some(original.clone())
     );
     let native: Value =
@@ -605,7 +609,11 @@ fn acknowledged_send_preserves_newer_identical_human_draft() {
     fixture.app.flush_draft().unwrap();
     let submitted = fixture.app.draft_version;
     fixture.app.command("send").unwrap();
-    let original = fixture.app.state.pending("native-0", false).unwrap();
+    let original = fixture
+        .app
+        .state
+        .pending("native-0", PendingLane::Ordinary)
+        .unwrap();
     assert_eq!(
         original["message"],
         "Exact human text\n日本語 · no orchestration suffix"
@@ -636,7 +644,13 @@ fn acknowledged_send_preserves_newer_identical_human_draft() {
         fixture.app.state.draft("native-0", "thread-a"),
         "Exact human text\n日本語 · no orchestration suffix"
     );
-    assert!(fixture.app.state.pending("native-0", false).is_none());
+    assert!(
+        fixture
+            .app
+            .state
+            .pending("native-0", PendingLane::Ordinary)
+            .is_none()
+    );
     let disk: Value = serde_json::from_slice(
         &fs::read(fixture.directory.path().join("rust-state.json")).unwrap(),
     )
@@ -865,12 +879,20 @@ fn changed_or_cancelled_request_preserves_fresh_unsaved_answer_on_its_original_s
 
         fixture.app.dispatch(Intent::QuestionBack).unwrap();
         fixture.app.edit_field(InputTarget::Question).unwrap();
-        fixture.app.modal_editor.select_all();
         let freshest = "Fresh résumé 🙂\n日本語  \n  unfinished ";
-        fixture
-            .app
-            .input(crossterm::event::Event::Paste(freshest.into()))
-            .unwrap();
+        let mut backend = ::slt::TestBackend::new(86, 31);
+        let mut surface = crate::slt_ui::SurfaceState::new();
+        for _ in 0..4 {
+            backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+        }
+        backend.run_with_events(
+            ::slt::EventBuilder::new()
+                .key_with(::slt::KeyCode::Char('a'), ::slt::KeyModifiers::CONTROL)
+                .paste(freshest)
+                .build(),
+            |ctx| fixture.draw_slt(ctx, &mut surface),
+        );
+        assert_eq!(fixture.app.modal_editor, freshest);
         assert!(
             fixture.app.form_save_at.is_some(),
             "answer edit must still await its debounce"
@@ -1196,7 +1218,11 @@ fn returning_slt_focus_to_prompt_settles_displayed_source_without_editing() {
         }
         backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
     }
-    let pending = fixture.app.state.pending("native-0", false).unwrap();
+    let pending = fixture
+        .app
+        .state
+        .pending("native-0", PendingLane::Ordinary)
+        .unwrap();
     assert_eq!(pending["threadId"], "thread-review");
     assert_eq!(fixture.app.active.as_ref().unwrap().thread, "thread-review");
     assert_eq!(fixture.app.text(), "");
@@ -1570,7 +1596,7 @@ fn stale_action_metadata_preserves_ack_and_disables_only_its_exact_source() {
         json!({"status":"fresh","environmentId":"native-1","threadId":"thread-review","row":before}),
     ] {
         fixture.app.mutation_done(MutationContext{profile:0,generation:fixture.app.generation,draft_version:None},
-            "authentic-ack","thread-action",&json!({"threadId":"thread-review","action":"navigation-pin"}),
+            "authentic-ack",Mutation::ThreadAction,&json!({"threadId":"thread-review","action":"navigation-pin"}),
             json!({"sequence":42,"threadId":"thread-review","action":"navigation-pin","metadata":metadata})).unwrap();
         assert!(fixture.app.notice.contains("accepted by T3"));
         assert!(fixture.app.notice.contains("stale"));
@@ -1813,7 +1839,7 @@ fn terminal_default_ignores_retained_context_and_preserves_uncertain_identity() 
         fixture
             .app
             .state
-            .save_pending("native-0", false, original.clone())
+            .save_pending("native-0", PendingLane::Ordinary, original.clone())
             .unwrap();
         let before = fixture.app.state.snapshot();
         for command in [
@@ -1849,7 +1875,10 @@ fn terminal_default_ignores_retained_context_and_preserves_uncertain_identity() 
         fixture.app.populate_surface(&mut surface);
         surface.attention_mode = true;
         fixture.app.populate_surface(&mut surface);
-        assert_eq!(fixture.app.state.pending("native-0", false), Some(original));
+        assert_eq!(
+            fixture.app.state.pending("native-0", PendingLane::Ordinary),
+            Some(original)
+        );
         assert_eq!(fixture.app.state.snapshot()["drafts"], before["drafts"]);
         assert_eq!(
             path.exists(),
@@ -1893,7 +1922,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     fs::write(config_path, config.to_string()).unwrap();
     fixture.open(0);
     let draft = "Tail 日本語 café e\u{301} 👩\u{200d}💻  \nold tail  \n";
-    fixture.app.composer = ui::editor(draft, &fixture.app.theme, "");
+    fixture.app.composer = draft.to_owned();
     fixture.app.flush_draft().unwrap();
     let other = "Other source 日本語  \n";
     fixture
@@ -1906,7 +1935,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     fixture
         .app
         .state
-        .save_pending("native-0", false, pending.clone())
+        .save_pending("native-0", PendingLane::Ordinary, pending.clone())
         .unwrap();
     let native_before = fs::read(&fixture.native_states[0]).unwrap();
     let native_mode = fs::metadata(&fixture.native_states[0])
@@ -1949,7 +1978,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     assert_eq!(saved["follow"], true);
     assert_eq!(saved["rowKey"], "thread-a/thread-a-answer");
     let durable_before = fixture.app.state.snapshot();
-    let caret = fixture.app.composer.cursor();
+    let caret = surface.composer_cursor();
     let painted_caret = backend.find_text("▎").unwrap();
     for (width, height) in [(140, 38), (70, 22)] {
         backend.run_with_events(
@@ -1977,7 +2006,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
             backend.assert_contains("Inspect Active implementation.");
         }
         backend.assert_contains("cargo test");
-        assert_eq!(fixture.app.composer.cursor(), caret);
+        assert_eq!(surface.composer_cursor(), caret);
         assert_eq!(fixture.app.text(), draft);
     }
     assert_eq!(backend.find_text("▎"), Some(painted_caret));
@@ -2045,7 +2074,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
         fixture.app.state.snapshot()["rustReadingPositions"][&identity],
         manual
     );
-    assert_eq!(fixture.app.composer.cursor(), caret);
+    assert_eq!(surface.composer_cursor(), caret);
     fixture = restart(fixture);
     fixture.open(0);
     surface = crate::slt_ui::SurfaceState::new();
@@ -2090,7 +2119,10 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     );
     assert_eq!(fixture.app.text(), draft);
     assert_eq!(fixture.app.state.draft("native-0", "thread-review"), other);
-    assert_eq!(fixture.app.state.pending("native-0", false), Some(pending));
+    assert_eq!(
+        fixture.app.state.pending("native-0", PendingLane::Ordinary),
+        Some(pending)
+    );
     assert_eq!(fs::read(&fixture.native_states[0]).unwrap(), native_before);
     assert_eq!(
         fs::metadata(&fixture.native_states[0])
@@ -2133,7 +2165,7 @@ fn focused_transcript_keys_and_wheel_preserve_editor_and_modal_ownership() {
         .apply_snapshot(snapshot, "thread-review")
         .unwrap();
     let draft = "Exact café 日本語 e\u{301} 👩\u{200d}💻 draft  \nsecond row  ";
-    fixture.app.composer = ui::editor(draft, &fixture.app.theme, "");
+    fixture.app.composer = draft.to_owned();
     let mut backend =
         crate::slt_ui::tests::ResizableBackend::new(86, 31).with_activation_boundaries();
     let mut surface = crate::slt_ui::SurfaceState::new();
@@ -2239,7 +2271,13 @@ fn focused_transcript_keys_and_wheel_preserve_editor_and_modal_ownership() {
     );
     assert_eq!(fixture.app.text(), draft);
     assert_eq!(fixture.app.active.as_ref().unwrap().thread, "thread-review");
-    assert!(fixture.app.state.pending("native-0", false).is_none());
+    assert!(
+        fixture
+            .app
+            .state
+            .pending("native-0", PendingLane::Ordinary)
+            .is_none()
+    );
 }
 
 #[test]
@@ -2252,7 +2290,7 @@ fn live_switcher_keeps_cancelled_draft_and_opens_equal_id_on_exact_environment()
         .replace_text("résumé 🙂\n  keep exactly  ".into());
     fixture.app.flush_draft().unwrap();
     fixture.app.switcher();
-    fixture.app.modal_editor = ui::editor("Fixture 1", &fixture.app.theme, "");
+    fixture.app.modal_editor = "Fixture 1".into();
     fixture.app.filter_switcher();
     let selected = fixture
         .app
@@ -2266,10 +2304,7 @@ fn live_switcher_keeps_cancelled_draft_and_opens_equal_id_on_exact_environment()
         .intent
         .clone();
     fixture.app.dispatch(Intent::Close).unwrap();
-    assert_eq!(
-        fixture.app.composer.lines().join("\n"),
-        "résumé 🙂\n  keep exactly  "
-    );
+    assert_eq!(fixture.app.composer, "résumé 🙂\n  keep exactly  ");
     fixture.app.switcher();
     fixture.app.dispatch(selected).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2403,7 +2438,7 @@ fn edited_zero_result_palette_accepts_only_the_new_model_match() {
     fixture.open(0);
     fixture.app.replace_text("Unsent original draft".into());
     fixture.app.palette();
-    fixture.app.modal_editor = ui::editor("modelz", &fixture.app.theme, "");
+    fixture.app.modal_editor = "modelz".into();
     fixture.app.filter_palette();
     assert!(fixture.app.dialog.as_ref().unwrap().choices.is_empty());
     let mut backend = ::slt::TestBackend::new(86, 31);
@@ -2447,4 +2482,356 @@ fn edited_zero_result_palette_accepts_only_the_new_model_match() {
             .as_ref()
             .is_none_or(|dialog| !matches!(dialog.kind, DialogKind::Palette))
     );
+}
+
+#[test]
+fn stop_dispatches_to_the_reviewed_run_when_an_unrelated_form_cannot_save() {
+    let mut fixture = Fixture::new(0);
+    fixture.open(0);
+    fixture.app.text_dialog(
+        "Retained launch",
+        "",
+        InputTarget::LaunchMessage,
+        "Keep the unsent text".into(),
+    );
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    let error = fixture
+        .app
+        .surface_action(crate::slt_ui::Action::Stop, &mut surface)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Stop requested; open form could not be saved")
+    );
+    assert_eq!(fixture.app.modal_editor, "Keep the unsent text");
+    assert_eq!(
+        fixture.app.dialog.as_ref().unwrap().title,
+        "Retained launch"
+    );
+
+    let event = fixture.next_mutation();
+    assert!(matches!(
+        &event,
+        Background::Mutation { op, fields, result: Ok(_), .. }
+            if *op == Mutation::Stop && fields["threadId"] == "thread-a" && fields["runId"] == "run-thread-a"
+    ));
+    fixture.app.handle(event).unwrap();
+    assert!(fixture.app.state.pending_records().is_empty());
+}
+
+#[test]
+fn superseded_preferences_remain_recoverable_without_overriding_slt_preferences() {
+    let fixture = Fixture::new(0);
+    fixture
+        .app
+        .state
+        .update(|saved| {
+            saved["rustUi"] = json!({"mode":"agentbox","theme":"cyan","futureSetting":"keep"});
+            Ok(())
+        })
+        .unwrap();
+    let reopened = App::new(
+        Args {
+            mode: "agentbox".into(),
+            ..Args::default()
+        },
+        fixture.app.environments.clone(),
+        fixture.app.state.clone(),
+    )
+    .unwrap();
+    assert_eq!(reopened.mode, Mode::Dev);
+    assert_eq!(reopened.lane, "Open");
+    assert_eq!(reopened.theme, "violet");
+    reopened.save_ui().unwrap();
+    assert_eq!(reopened.state.snapshot()["rustUi"]["futureSetting"], "keep");
+}
+
+#[test]
+fn stale_approval_click_cannot_activate_the_same_label_for_a_replaced_request() {
+    let mut fixture = Fixture::new(0);
+    let mut backend = crate::slt_ui::tests::ResizableBackend::new(86, 31);
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    let approval = |id, revision| {
+        Choice::new(
+            "Approve once",
+            "",
+            Intent::Approval(json!({"id": id, "revision": revision}), "accept".into()),
+        )
+    };
+    fixture.app.menu(
+        "Native approval",
+        "Run verification?",
+        vec![approval("original", "one")],
+    );
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    let (x, y) = backend.find_text("Approve once").unwrap();
+    fixture.app.dialog.as_mut().unwrap().choices[0] = approval("replacement", "two");
+    backend.run_with_events(::slt::EventBuilder::new().click(x, y).build(), |ctx| {
+        fixture.draw_slt(ctx, &mut surface)
+    });
+    assert!(fixture.app.dialog.is_some());
+    assert!(fixture.app.state.pending_records().is_empty());
+}
+
+#[test]
+fn native_diff_reading_position_round_trips_only_for_matching_source_hashes() {
+    let mut fixture = Fixture::new(0);
+    fixture.open(0);
+    let mut backend = crate::slt_ui::tests::ResizableBackend::new(86, 18);
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    let mut review = json!({
+        "threadId": "thread-a",
+        "projectId": "project-a",
+        "workspace": "fixture",
+        "branch": "main",
+        "sources": [{"kind": "working-tree", "hash": "first-diff"}],
+        "diff": (1..=40).map(|line| format!("Review line {line:02}\n\n")).collect::<String>(),
+    });
+    fixture.app.read_review(review.clone()).unwrap();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    backend.assert_contains("Review line 01");
+    let mut keys = ::slt::EventBuilder::new();
+    for _ in 0..3 {
+        keys = keys.key_code(::slt::KeyCode::PageDown);
+    }
+    backend.run_with_events(keys.build(), |ctx| fixture.draw_slt(ctx, &mut surface));
+    backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    assert!(!backend.text().contains("Review line 01"));
+    let scrolled = backend.text();
+
+    backend.run_with_events(
+        ::slt::EventBuilder::new()
+            .key_code(::slt::KeyCode::Esc)
+            .build(),
+        |ctx| fixture.draw_slt(ctx, &mut surface),
+    );
+    assert!(fixture.app.dialog.is_none());
+    let saved = fixture.app.state.snapshot()["reviewPositions"][0].clone();
+    assert_eq!(saved["offset"], 15);
+    assert_eq!(saved["environmentId"], "native-0");
+    assert_eq!(saved["threadId"], "thread-a");
+
+    backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    fixture.app.read_review(review.clone()).unwrap();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    assert_eq!(backend.text(), scrolled);
+    assert_eq!(fixture.app.dialog.as_ref().unwrap().scroll, 15);
+
+    review["sources"][0]["hash"] = json!("changed-diff");
+    fixture.app.read_review(review).unwrap();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    backend.assert_contains("Review line 01");
+    assert_eq!(fixture.app.dialog.as_ref().unwrap().scroll, 0);
+}
+
+#[test]
+fn command_shortcuts_checkpoint_the_live_native_diff_position() {
+    use ::slt::{EventBuilder, KeyCode, KeyModifiers};
+
+    for (key, modifiers) in [
+        (KeyCode::Char('p'), KeyModifiers::CONTROL),
+        (KeyCode::F(1), KeyModifiers::NONE),
+        (KeyCode::Char('f'), KeyModifiers::CONTROL),
+    ] {
+        let mut fixture = Fixture::new(0);
+        fixture.open(0);
+        fixture.app.read_review(json!({
+            "threadId": "thread-a",
+            "projectId": "project-a",
+            "sources": [{"kind": "working-tree", "hash": "fixture-diff"}],
+            "diff": (1..=40).map(|line| format!("Review line {line:02}\n\n")).collect::<String>(),
+        })).unwrap();
+        let mut backend = ::slt::TestBackend::new(86, 18);
+        let mut surface = crate::slt_ui::SurfaceState::new();
+        for _ in 0..4 {
+            backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+        }
+        backend.run_with_events(
+            EventBuilder::new().key_code(KeyCode::PageDown).build(),
+            |ctx| {
+                fixture.draw_slt(ctx, &mut surface);
+            },
+        );
+        let offset = fixture.app.dialog.as_ref().unwrap().scroll;
+        assert!(offset > 0);
+        assert!(array(&fixture.app.state.snapshot(), "reviewPositions").is_empty());
+
+        backend.run_with_events(
+            EventBuilder::new().key_with(key, modifiers).build(),
+            |ctx| {
+                fixture.draw_slt(ctx, &mut surface);
+            },
+        );
+        assert!(!matches!(
+            fixture.app.dialog.as_ref().unwrap().kind,
+            DialogKind::Detail
+        ));
+        let saved = fixture.app.state.snapshot();
+        assert_eq!(saved["reviewPositions"][0]["offset"], offset);
+        assert_eq!(saved["reviewPositions"][0]["threadId"], "thread-a");
+    }
+}
+
+#[test]
+fn refresh_keeps_native_diff_open_when_its_position_cannot_be_saved() {
+    use ::slt::{EventBuilder, KeyCode, KeyModifiers};
+
+    let mut fixture = Fixture::new(0);
+    fixture.open(0);
+    fixture.drain_pages();
+    fixture
+        .app
+        .read_review(json!({
+            "threadId": "thread-a",
+            "projectId": "project-a",
+            "sources": [{"kind": "working-tree", "hash": "fixture-diff"}],
+            "diff": (1..=40).map(|line| format!("Review line {line:02}\n\n")).collect::<String>(),
+        }))
+        .unwrap();
+    let mut backend = ::slt::TestBackend::new(86, 18);
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    backend.run_with_events(
+        EventBuilder::new().key_code(KeyCode::PageDown).build(),
+        |ctx| fixture.draw_slt(ctx, &mut surface),
+    );
+    let dialog = fixture.app.dialog.as_ref().unwrap();
+    let offset = dialog.scroll;
+    let detail = dialog.detail.clone();
+    assert!(offset > 0);
+
+    let state_path = fixture.app.state.path().to_owned();
+    let backup = state_path.with_extension("backup");
+    fs::rename(&state_path, &backup).unwrap();
+    fs::create_dir(&state_path).unwrap();
+    assert!(fixture.app.save_review_position().is_err());
+
+    let generation = fixture.app.hosts[0].generation;
+    backend.run_with_events(
+        EventBuilder::new()
+            .key_with(KeyCode::Char('r'), KeyModifiers::CONTROL)
+            .build(),
+        |ctx| fixture.draw_slt(ctx, &mut surface),
+    );
+    assert_eq!(fixture.app.hosts[0].generation, generation + 1);
+    assert!(fixture.app.hosts[0].loading);
+
+    fs::remove_dir(&state_path).unwrap();
+    fs::rename(&backup, &state_path).unwrap();
+    fixture.drain_pages();
+    let dialog = fixture.app.dialog.as_ref().unwrap();
+    assert!(matches!(dialog.kind, DialogKind::Detail));
+    assert_eq!(dialog.detail, detail);
+    assert_eq!(dialog.scroll, offset);
+    assert!(array(&fixture.app.state.snapshot(), "reviewPositions").is_empty());
+}
+
+#[test]
+fn escape_closes_an_unchanged_legacy_launch_message_at_the_old_line_limit() {
+    let mut fixture = Fixture::new(0);
+    let project = json!({"id":"project-a"});
+    let key = fixture.app.launch_form_key(0, &project);
+    let message = "line\n".repeat(MAX_EDITOR_LINES);
+    fixture.app.launch = Some(Launch {
+        profile: 0,
+        form_key: key.clone(),
+        project,
+        defaults: Value::Null,
+        title: "Saved launch".into(),
+        message: message.clone(),
+        selection: Value::Null,
+        workspace: None,
+    });
+    fixture.app.save_launch().unwrap();
+    let saved = fixture.app.state.snapshot()["rustLaunchForms"][&key].clone();
+    fixture.app.edit_field(InputTarget::LaunchMessage).unwrap();
+
+    let mut backend = ::slt::TestBackend::new(86, 18);
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    backend.run_with_events(
+        ::slt::EventBuilder::new()
+            .key_code(::slt::KeyCode::Esc)
+            .build(),
+        |ctx| {
+            fixture.draw_slt(ctx, &mut surface);
+        },
+    );
+    assert!(fixture.app.dialog.is_none());
+    assert_eq!(fixture.app.state.snapshot()["rustLaunchForms"][&key], saved);
+
+    let changed = message.replacen("line", "edit", 1);
+    assert!(
+        fixture
+            .app
+            .preserve_form_edit(&InputTarget::LaunchMessage, &changed)
+            .is_err()
+    );
+    assert_eq!(fixture.app.state.snapshot()["rustLaunchForms"][&key], saved);
+    let within_limit = changed.strip_suffix('\n').unwrap();
+    fixture
+        .app
+        .preserve_form_edit(&InputTarget::LaunchMessage, within_limit)
+        .unwrap();
+    assert_eq!(
+        fixture.app.state.snapshot()["rustLaunchForms"][&key]["message"],
+        within_limit
+    );
+}
+
+#[test]
+fn navigator_action_keeps_its_painted_source_after_rows_reorder() {
+    let mut fixture = Fixture::new(0);
+    fixture.load_pages();
+    let source = fixture
+        .app
+        .view()
+        .rows
+        .into_iter()
+        .find(|row| row.source.profile == 1 && row.source.thread == "thread-review")
+        .unwrap()
+        .source;
+    fixture.app.visible.reverse();
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    fixture
+        .app
+        .surface_action(
+            crate::slt_ui::Action::Highlight(source.clone()),
+            &mut surface,
+        )
+        .unwrap();
+    let selected = fixture.app.selected_thread().unwrap();
+    assert_eq!(selected.profile, 1);
+    assert_eq!(selected.id, "thread-review");
+
+    let mut wrong_environment = source.clone();
+    wrong_environment.environment = "native-0".into();
+    assert!(
+        fixture
+            .app
+            .surface_action(
+                crate::slt_ui::Action::OpenSource(wrong_environment),
+                &mut surface
+            )
+            .is_err()
+    );
+    assert!(fixture.app.active.is_none());
+    fixture
+        .app
+        .surface_action(crate::slt_ui::Action::OpenSource(source), &mut surface)
+        .unwrap();
+    assert_eq!(fixture.app.active.as_ref().unwrap().profile, 1);
 }

@@ -1,8 +1,9 @@
 //! Compact source-qualified conversation and native-question navigation.
 use super::{
-    Action, AttentionItem, Border, ButtonVariant, Context, KeyCode, ListState, ScrollState, Source,
+    Action, AttentionItem, Border, ButtonVariant, Context, KeyCode, ListState, ScrollState,
     SurfaceState, identity_color, quiet_button, reports, tailwind, ui,
 };
+use crate::ui::Source;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -34,18 +35,12 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
     let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
     let mut positions = BTreeMap::new();
     for (index, row) in view.rows.iter().enumerate() {
-        let source = state.thread_sources.get(&row.key);
-        let key = source.map_or_else(|| row.subtitle.clone(), Source::project_key);
-        let title = source
-            .map(|source| source.project.clone())
-            .filter(|name| !name.is_empty())
-            .or_else(|| {
-                row.subtitle
-                    .split_once(" / ")
-                    .map(|(_, project)| project.to_owned())
-            })
-            .filter(|name| !name.is_empty())
-            .unwrap_or_else(|| "Conversations".into());
+        let key = row.source.project_key();
+        let title = if row.source.project.is_empty() {
+            "Conversations".into()
+        } else {
+            row.source.project.clone()
+        };
         let position = *positions.entry(key.clone()).or_insert_with(|| {
             groups.push((key.clone(), title, Vec::new()));
             groups.len() - 1
@@ -136,14 +131,11 @@ pub(super) fn draw_navigator(
                     .as_ref()
                     .and_then(|key| state.navigation.keys.iter().position(|item| item == key))
                     .or_else(|| {
-                        view.rows
-                            .get(view.selected)
-                            .and_then(|row| state.thread_sources.get(&row.key))
-                            .and_then(|source| {
-                                state.navigation.keys.iter().position(|key| {
-                                    key == &format!("project:{}", source.project_key())
-                                })
+                        view.rows.get(view.selected).and_then(|row| {
+                            state.navigation.keys.iter().position(|key| {
+                                key == &format!("project:{}", row.source.project_key())
                             })
+                        })
                     });
             if let Some(index) = preserved {
                 state.navigation.list.set_selected_index(index);
@@ -222,17 +214,8 @@ pub(super) fn draw_navigator(
                     });
                     ctx.line(|ctx| {
                         ctx.text("  ");
-                        if let Some(source) = state.thread_sources.get(&row.key) {
-                            ctx.text(&source.environment_label)
-                                .fg(identity_color(&source.environment));
-                        } else {
-                            ctx.text(
-                                row.subtitle
-                                    .split_once(" / ")
-                                    .map_or(row.subtitle.as_str(), |(env, _)| env),
-                            )
-                            .dim();
-                        }
+                        ctx.text(&row.source.environment_label)
+                            .fg(identity_color(&row.source.environment));
                         let status = match row.status.as_str() {
                             "needs_input" | "needs-input" => "needs you",
                             "running" | "starting" | "preparing" => "running",
@@ -252,7 +235,7 @@ pub(super) fn draw_navigator(
             && let Entry::Thread(source_index) = entries[index]
         {
             state.navigation.observed_selection = Some(view.rows[source_index].key.clone());
-            actions.push(Action::Highlight(source_index));
+            actions.push(Action::Highlight(view.rows[source_index].source.clone()));
         }
         let activated = clicked.get().or_else(|| {
             (!layout_changed && response.focused && ctx.consume_key_code(KeyCode::Enter))
@@ -265,7 +248,9 @@ pub(super) fn draw_navigator(
                     toggle_project(&mut state.navigation, key);
                     ctx.request_frame();
                 }
-                Entry::Thread(source_index) => actions.push(Action::Open(*source_index)),
+                Entry::Thread(source_index) => {
+                    actions.push(Action::OpenSource(view.rows[*source_index].source.clone()));
+                }
             }
         }
         if view.rows.is_empty() {
@@ -533,36 +518,26 @@ mod tests {
     fn collapse_preserves_source_indices_and_distinct_environment_projects() {
         let mut state = SurfaceState::new();
         let view = ui::View {
-            rows: vec![
-                ui::ThreadView {
-                    key: "0\0first".into(),
-                    title: "First".into(),
-                    ..Default::default()
-                },
-                ui::ThreadView {
-                    key: "1\0same".into(),
-                    title: "Remote".into(),
-                    ..Default::default()
-                },
-                ui::ThreadView {
-                    key: "0\0second".into(),
-                    title: "Second".into(),
-                    ..Default::default()
-                },
-            ],
-            ..Default::default()
-        };
-        for (key, env) in [("0\0first", "a"), ("1\0same", "b"), ("0\0second", "a")] {
-            state.thread_sources.insert(
-                key.into(),
-                Source {
+            rows: [
+                ("0\0first", "a", "First"),
+                ("1\0same", "b", "Remote"),
+                ("0\0second", "a", "Second"),
+            ]
+            .into_iter()
+            .map(|(key, env, title)| ui::ThreadView {
+                key: key.into(),
+                title: title.into(),
+                source: Source {
                     environment: env.into(),
                     project_id: "same".into(),
                     project: "Project".into(),
                     ..Default::default()
                 },
-            );
-        }
+                ..Default::default()
+            })
+            .collect(),
+            ..Default::default()
+        };
         let before = entries(&view, &state);
         assert_eq!(
             before

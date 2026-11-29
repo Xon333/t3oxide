@@ -5,6 +5,7 @@ pub mod attention;
 pub mod cli;
 pub mod config;
 pub mod domain;
+mod operation;
 pub mod projection;
 pub mod reports;
 pub mod slt_ui;

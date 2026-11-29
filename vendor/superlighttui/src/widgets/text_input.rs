@@ -1687,6 +1687,8 @@ pub struct TextareaState {
     pub max_length: Option<usize>,
     /// When set, lines longer than this display-column width are soft-wrapped.
     pub wrap_width: Option<u32>,
+    text_limits: Option<(usize, usize)>,
+    limit_rejected: bool,
     /// First visible visual line (managed internally by `textarea()`).
     pub scroll_offset: usize,
     /// Undo/redo steps as delta records (#415); the count cap and byte
@@ -1725,6 +1727,8 @@ impl Clone for TextareaState {
             cursor_col: self.cursor_col,
             max_length: self.max_length,
             wrap_width: self.wrap_width,
+            text_limits: self.text_limits,
+            limit_rejected: false,
             scroll_offset: self.scroll_offset,
             history: self.history.clone(),
             last_was_char_insert: self.last_was_char_insert,
@@ -1748,6 +1752,8 @@ impl TextareaState {
             cursor_col: 0,
             max_length: None,
             wrap_width: None,
+            text_limits: None,
+            limit_rejected: false,
             scroll_offset: 0,
             history: TextareaHistory::new(DEFAULT_TEXTAREA_HISTORY_MAX),
             last_was_char_insert: false,
@@ -1779,6 +1785,39 @@ impl TextareaState {
             .map(|line| line.graphemes(true).count())
             .sum::<usize>()
             .saturating_add(self.lines.len().saturating_sub(1))
+    }
+
+    /// Reject interactive edits that would grow past these UTF-8 byte and logical line limits.
+    /// Existing text loaded with `set_value` can still be edited down to the limit.
+    #[must_use]
+    pub fn with_text_limits(mut self, bytes: usize, lines: usize) -> Self {
+        self.text_limits = Some((bytes, lines));
+        self
+    }
+
+    /// Report a limit rejection once so the caller can explain it to the user.
+    pub fn take_limit_rejection(&mut self) -> bool {
+        std::mem::take(&mut self.limit_rejected)
+    }
+
+    fn permits_replacement(&mut self, text: &str, replaced: &str) -> bool {
+        let Some((max_bytes, max_lines)) = self.text_limits else {
+            return true;
+        };
+        let count_breaks = |text: &str| text.bytes().filter(|byte| *byte == b'\n').count();
+        let current_lines = self.lines.len();
+        let next_lines = current_lines - count_breaks(replaced) + count_breaks(text);
+        let current_bytes =
+            self.lines.iter().map(String::len).sum::<usize>() + current_lines.saturating_sub(1);
+        let next_bytes = current_bytes - replaced.len() + text.len();
+        let permits = next_bytes <= max_bytes.max(current_bytes)
+            && next_lines <= max_lines.max(current_lines);
+        self.limit_rejected |= !permits;
+        permits
+    }
+
+    pub(crate) fn accepts_value(&mut self, text: &str) -> bool {
+        self.text_limits.is_none() || self.permits_replacement(text, &self.value())
     }
 
     /// Replace the content with the given text, splitting on newlines.
@@ -1925,6 +1964,11 @@ impl TextareaState {
     /// Insert `text`, replacing the selection. Replacement is one undo step
     /// (a single snapshot before the delete + insert).
     pub(crate) fn replace_selection_or_insert(&mut self, text: &str, typing: bool) -> bool {
+        if self.text_limits.is_some()
+            && !self.permits_replacement(text, &self.selected_text().unwrap_or_default())
+        {
+            return false;
+        }
         let Some(range) = self.selection() else {
             // An empty `anchor == cursor` selection (a plain click, or a drag
             // back to its start) must not grow over the inserted text.

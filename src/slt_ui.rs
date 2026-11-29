@@ -3,32 +3,18 @@
 
 mod navigation;
 
-use crate::{domain, reports, ui};
-use ratatui_textarea::TextArea;
+use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES};
+use crate::{
+    domain, reports,
+    ui::{self, Source},
+};
 use serde_json::Value;
 use slt::{
     Border, ButtonVariant, Color, Context, KeyCode, KeyModifiers, ListState, ScrollState,
     SpinnerState, TextareaState, WidgetColors, palette::tailwind,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
-
-/// Stable source shared by conversation tabs and actual human requests.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Source {
-    pub profile: usize,
-    pub thread: String,
-    pub environment: String,
-    pub environment_label: String,
-    pub project_id: String,
-    pub project: String,
-}
-
-impl Source {
-    fn project_key(&self) -> String {
-        format!("{}\0{}", self.environment, self.project_id)
-    }
-}
 
 /// One conversation per tab. Draft ownership remains with the controller/state store.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -55,8 +41,7 @@ pub struct AttentionItem {
 /// UI intent. Only the controller may dispatch or acknowledge native operations.
 #[derive(Clone, Debug)]
 pub enum Action {
-    Highlight(usize),
-    Open(usize),
+    Highlight(Source),
     OpenSource(Source),
     SelectTab(String),
     CloseTab(String),
@@ -68,6 +53,7 @@ pub enum Action {
     Stop,
     DraftChanged,
     ModalEditChanged,
+    EditorLimitReached,
     ModalChoice(usize),
     ModalSubmit,
     CloseModal,
@@ -80,7 +66,6 @@ pub struct SurfaceState {
     pub tabs: Vec<Tab>,
     pub active_key: String,
     pub source: Option<Source>,
-    pub thread_sources: BTreeMap<String, Source>,
     pub projects: Vec<Source>,
     pub questions: Vec<AttentionItem>,
     pub attention_mode: bool,
@@ -129,17 +114,32 @@ impl SurfaceState {
             internal_tabs: true,
             projects_global: true,
             transcript: ScrollState::new().stick_to_bottom(true),
+            composer: bounded_editor(),
+            modal_editor: bounded_editor(),
             ..Self::default()
         }
     }
+
+    pub(crate) fn modal_read_offset(&self) -> Option<usize> {
+        (self.modal_stamp.is_some() && self.modal_scroll.viewport_height() > 0)
+            .then_some(self.modal_scroll.offset)
+    }
+    #[cfg(test)]
+    pub(crate) fn composer_cursor(&self) -> (usize, usize) {
+        (self.composer.cursor_row, self.composer.cursor_col)
+    }
+}
+
+fn bounded_editor() -> TextareaState {
+    TextareaState::new().with_text_limits(MAX_DRAFT_BYTES, MAX_EDITOR_LINES)
 }
 
 /// Render a frame and return source-bound actions without dispatching native writes.
 pub fn draw(
     ctx: &mut Context,
     view: &ui::View,
-    composer: &mut TextArea<'static>,
-    modal_editor: &mut TextArea<'static>,
+    composer: &mut String,
+    modal_editor: &mut String,
     modal: Option<&ui::Modal>,
     state: &mut SurfaceState,
 ) -> Vec<Action> {
@@ -156,7 +156,7 @@ pub fn draw(
         state.composer = state
             .tab_editors
             .remove(&state.active_key)
-            .unwrap_or_default();
+            .unwrap_or_else(bounded_editor);
         state.composer_key = state.active_key.clone();
         state.transcript = ScrollState::new().stick_to_bottom(true);
         state.controller_scroll = None;
@@ -290,12 +290,9 @@ pub fn draw(
             cycle_panes(ctx, state, reverse);
         }
         if width < 65
-            && actions.iter().any(|action| {
-                matches!(
-                    action,
-                    Action::Open(_) | Action::OpenSource(_) | Action::SelectTab(_)
-                )
-            })
+            && actions
+                .iter()
+                .any(|action| matches!(action, Action::OpenSource(_) | Action::SelectTab(_)))
         {
             state.navigator_visible = None;
         }
@@ -553,7 +550,7 @@ fn draw_transcript(
             items,
             top,
             follow,
-            content: state.transcript.content_height() as usize,
+            #[cfg(test)]
             visible: state.transcript.viewport_height() as usize,
             max,
             width: u16::try_from(rect.width.saturating_sub(4)).unwrap_or(u16::MAX),
@@ -601,7 +598,7 @@ fn editor_rows(editor: &mut TextareaState, height: u32) -> u32 {
 fn draw_composer(
     ctx: &mut Context,
     view: &ui::View,
-    legacy: &mut TextArea<'static>,
+    text: &mut String,
     state: &mut SurfaceState,
     rows: u32,
     actions: &mut Vec<Action>,
@@ -645,13 +642,16 @@ fn draw_composer(
             });
             composer_keys(ctx, focused, state, actions);
             if ctx.textarea(&mut state.composer, rows).changed {
-                *legacy = ui::editor(&state.composer.value(), &view.theme, "Write a message…");
+                *text = state.composer.value();
                 state.command_selected = 0;
                 if typed_slash && state.composer.value().starts_with('/') {
                     state.command_open = true;
                     state.command_escape = None;
                 }
                 actions.push(Action::DraftChanged);
+            }
+            if state.composer.take_limit_rejection() {
+                actions.push(Action::EditorLimitReached);
             }
         });
     ctx.row(|ctx| {
@@ -747,16 +747,17 @@ fn elide(text: &str, width: usize) -> String {
 fn draw_modal(
     ctx: &mut Context,
     modal: &ui::Modal,
-    legacy: &mut TextArea<'static>,
+    text: &mut String,
     state: &mut SurfaceState,
     actions: &mut Vec<Action>,
 ) {
     use unicode_width::UnicodeWidthStr;
-    sync_editor(&mut state.modal_editor, legacy);
+    sync_editor(&mut state.modal_editor, text);
     let layout_changed = state.modal_stamp != Some(modal.action_stamp);
     if layout_changed {
         state.modal_selected = modal.selected.min(modal.items.len().saturating_sub(1));
         state.modal_scroll = ScrollState::new();
+        state.modal_scroll.offset = modal.scroll;
         ctx.request_frame();
     }
     let searchable = modal.editor && matches!(modal.title.as_str(), "Commands" | "Conversations");
@@ -831,7 +832,7 @@ fn draw_modal(
                         })
                         .changed
                     {
-                        *legacy = ui::editor(&state.modal_editor.value(), "violet", "Type here…");
+                        *text = state.modal_editor.value();
                         actions.push(Action::ModalEditChanged);
                         if searchable {
                             state.modal_selected = 0;
@@ -841,6 +842,9 @@ fn draw_modal(
                                 }
                             }
                         }
+                    }
+                    if state.modal_editor.take_limit_rejection() {
+                        actions.push(Action::EditorLimitReached);
                     }
                     actions.extend(editor_actions);
                 }
@@ -1197,9 +1201,8 @@ fn global_actions(
     }
 }
 
-fn sync_editor(editor: &mut TextareaState, legacy: &TextArea<'static>) {
-    let text = legacy.lines().join("\n");
-    if editor.value() != text {
+fn sync_editor(editor: &mut TextareaState, text: &str) {
+    if !editor.lines.iter().map(String::as_str).eq(text.split('\n')) {
         editor.set_value(text);
         editor.cursor_row = editor.lines.len().saturating_sub(1);
         editor.cursor_col = editor.lines[editor.cursor_row].graphemes(true).count();
@@ -1342,13 +1345,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn oversized_paste_preserves_exact_draft_and_selection() {
+        for paste in [
+            "界".repeat(MAX_DRAFT_BYTES / 3 + 1),
+            "\n".repeat(MAX_EDITOR_LINES),
+        ] {
+            let original = "keep 日本語\nsecond line";
+            let mut editor = original.to_owned();
+            let mut modal_editor = String::new();
+            let mut state = SurfaceState::new();
+            state.active_key = "env/thread".into();
+            let mut backend = slt::TestBackend::new(86, 31);
+            let view = ui::View::default();
+            for _ in 0..4 {
+                backend.render(|ctx| {
+                    draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+                });
+            }
+            let mut actions = Vec::new();
+            backend.run_with_events(
+                slt::EventBuilder::new()
+                    .key_with(KeyCode::Char('a'), KeyModifiers::CONTROL)
+                    .paste(paste)
+                    .build(),
+                |ctx| {
+                    actions = draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+                },
+            );
+            assert_eq!(editor.len(), original.len());
+            assert_eq!(editor, original);
+            assert_eq!(state.composer.selected_text().as_deref(), Some(original));
+            assert!(matches!(actions.as_slice(), [Action::EditorLimitReached]));
+        }
+    }
+
+    #[test]
     fn growing_composer_measures_shared_rows_and_keeps_the_draft_through_reflow() {
         let mut backend = ResizableBackend::new(86, 31);
         let mut state = SurfaceState::new();
         state.active_key = "env/thread".into();
         let view = ui::View::default();
-        let mut editor = ui::editor("", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = String::new();
+        let mut modal_editor = String::new();
         for _ in 0..3 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -1364,7 +1402,7 @@ pub(crate) mod tests {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
             });
         }
-        assert_eq!(editor.lines().join("\n"), draft);
+        assert_eq!(editor, draft);
         assert_eq!(editor_rows(&mut state.composer, 28), 9);
         let cursor = (state.composer.cursor_row, state.composer.cursor_col);
         for (width, height) in [(140, 50), (65, 22), (86, 31)] {
@@ -1379,7 +1417,7 @@ pub(crate) mod tests {
                     draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
                 });
             }
-            assert_eq!(editor.lines().join("\n"), draft);
+            assert_eq!(editor, draft);
             assert_eq!(
                 (state.composer.cursor_row, state.composer.cursor_col),
                 cursor
@@ -1403,8 +1441,8 @@ pub(crate) mod tests {
         let mut state = SurfaceState::new();
         state.active_key = "environment/current-thread".into();
         let view = ui::View::default();
-        let mut editor = ui::editor("", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = String::new();
+        let mut modal_editor = String::new();
         for _ in 0..3 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -1435,11 +1473,7 @@ pub(crate) mod tests {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
             });
         }
-        assert_eq!(
-            editor.lines().join("\n"),
-            "/model",
-            "completion controls retain editor typing"
-        );
+        assert_eq!(editor, "/model", "completion controls retain editor typing");
         let completion = backend
             .find_text("/model")
             .expect("slash completion visible");
@@ -1461,7 +1495,7 @@ pub(crate) mod tests {
             },
         );
         let draft = "café 日本語 e\u{301} 👩\u{200d}💻  \nsecond line  ";
-        editor = ui::editor(draft, "violet", "");
+        editor = draft.to_owned();
         for _ in 0..3 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -1488,7 +1522,7 @@ pub(crate) mod tests {
                 assert!(actions.is_empty());
             },
         );
-        assert_eq!(editor.lines().join("\n"), draft);
+        assert_eq!(editor, draft);
         assert_eq!(
             (state.composer.cursor_row, state.composer.cursor_col),
             caret
@@ -1529,7 +1563,7 @@ pub(crate) mod tests {
                 assert!(ctx.raw_events().any(|event| matches!(event, slt::Event::Key(key) if key.code == KeyCode::Char('c') && key.modifiers == modifiers)), "a modal excludes whole-draft copy");
             },
         );
-        assert_eq!(editor.lines().join("\n"), draft);
+        assert_eq!(editor, draft);
         assert_eq!(
             (state.composer.cursor_row, state.composer.cursor_col),
             caret
@@ -1542,8 +1576,8 @@ pub(crate) mod tests {
         let mut state = SurfaceState::new();
         state.active_key = "env/first".into();
         let view = ui::View::default();
-        let mut editor = ui::editor("", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = String::new();
+        let mut modal_editor = String::new();
         for _ in 0..3 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -1558,7 +1592,7 @@ pub(crate) mod tests {
         });
         assert_eq!(state.focused_control.as_deref(), Some("transcript"));
         state.active_key = "env/second".into();
-        editor = ui::editor(&"Different source draft\n".repeat(10), "violet", "");
+        editor = "Different source draft\n".repeat(10);
         for _ in 0..3 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -1568,7 +1602,7 @@ pub(crate) mod tests {
         backend.run_with_events(slt::EventBuilder::new().key('X').build(), |ctx| {
             draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
         });
-        assert!(editor.lines().join("\n").ends_with('X'));
+        assert!(editor.ends_with('X'));
         assert_eq!(state.active_key, "env/second");
     }
 
@@ -1578,8 +1612,8 @@ pub(crate) mod tests {
         let mut state = SurfaceState::new();
         state.active_key = "env/thread".into();
         let view = ui::View::default();
-        let mut editor = ui::editor("draft", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = "draft".to_owned();
+        let mut modal_editor = String::new();
         for _ in 0..3 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -1613,7 +1647,7 @@ pub(crate) mod tests {
                 &mut state,
             );
         });
-        assert_eq!(modal_editor.lines().join("\n"), "command");
+        assert_eq!(modal_editor, "command");
     }
 
     #[test]
@@ -1623,8 +1657,8 @@ pub(crate) mod tests {
             let mut state = SurfaceState::new();
             state.active_key = "env/thread".into();
             let view = ui::View::default();
-            let mut editor = ui::editor("café 日本語\nnext line", "violet", "");
-            let mut modal_editor = ui::editor("", "violet", "");
+            let mut editor = "café 日本語\nnext line".to_owned();
+            let mut modal_editor = String::new();
             for _ in 0..3 {
                 backend.render(|ctx| {
                     draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -1663,7 +1697,7 @@ pub(crate) mod tests {
                 state.composer.selected_text().as_deref(),
                 Some("café 日本語\nnext line")
             );
-            assert_eq!(editor.lines().join("\n"), "café 日本語\nnext line");
+            assert_eq!(editor, "café 日本語\nnext line");
             assert!(actions.is_empty());
             backend.render(|ctx| {
                 ctx.focus_by_name("navigator");
@@ -1691,8 +1725,8 @@ pub(crate) mod tests {
             let mut state = SurfaceState::new();
             state.active_key = "env/thread".into();
             let view = ui::View::default();
-            let mut editor = ui::editor("retained draft", "violet", "");
-            let mut modal_editor = ui::editor("", "violet", "");
+            let mut editor = "retained draft".to_owned();
+            let mut modal_editor = String::new();
             for _ in 0..3 {
                 backend.render(|ctx| {
                     draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -1721,7 +1755,7 @@ pub(crate) mod tests {
                     draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
                 },
             );
-            assert_eq!(editor.lines().join("\n"), "retained draft");
+            assert_eq!(editor, "retained draft");
         }
     }
 
@@ -1741,8 +1775,8 @@ pub(crate) mod tests {
                 ..ui::MessageView::default()
             })
             .collect();
-        let mut editor = ui::editor("", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = String::new();
+        let mut modal_editor = String::new();
         for _ in 0..3 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -1801,8 +1835,8 @@ pub(crate) mod tests {
             action_stamp: 1,
             ..ui::Modal::default()
         };
-        let mut editor = ui::editor("draft", "violet", "");
-        let mut modal_editor = ui::editor("match", "violet", "");
+        let mut editor = "draft".to_owned();
+        let mut modal_editor = "match".to_owned();
         for _ in 0..3 {
             backend.render(|ctx| {
                 draw(
@@ -1831,8 +1865,8 @@ pub(crate) mod tests {
                 );
             },
         );
-        assert_eq!(modal_editor.lines().join("\n"), "match");
-        assert_eq!(editor.lines().join("\n"), "draft");
+        assert_eq!(modal_editor, "match");
+        assert_eq!(editor, "draft");
         assert_eq!(
             actions
                 .iter()
@@ -1863,8 +1897,8 @@ pub(crate) mod tests {
             detail: "Visible controls".into(),
             ..ui::Modal::default()
         };
-        let mut editor = ui::editor("", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = String::new();
+        let mut modal_editor = String::new();
         let mut rect = None;
         for _ in 0..3 {
             backend.render(|ctx| {
@@ -1925,8 +1959,8 @@ pub(crate) mod tests {
         });
         let mut backend = TestBackend::new(110, 38);
         let view = ui::View::default();
-        let mut editor = ui::editor("", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = String::new();
+        let mut modal_editor = String::new();
         for _ in 0..2 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -1983,8 +2017,8 @@ pub(crate) mod tests {
         let mut state = SurfaceState::new();
         state.active_key = "environment/thread".into();
         let view = ui::View::default();
-        let mut editor = ui::editor("draft", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = "draft".to_owned();
+        let mut modal_editor = String::new();
         for _ in 0..2 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -2050,8 +2084,8 @@ pub(crate) mod tests {
         state.selected_question = Some(question.key.clone());
         let mut backend = TestBackend::new(110, 38);
         let view = ui::View::default();
-        let mut editor = ui::editor("", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = String::new();
+        let mut modal_editor = String::new();
         for _ in 0..2 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -2107,8 +2141,8 @@ pub(crate) mod tests {
         let mut state = SurfaceState::new();
         state.active_key = "environment/thread".into();
         let view = ui::View::default();
-        let mut editor = ui::editor("draft", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = "draft".to_owned();
+        let mut modal_editor = String::new();
         backend.render(|ctx| {
             draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
         });
@@ -2123,7 +2157,7 @@ pub(crate) mod tests {
                 actions = draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
             },
         );
-        assert_eq!(editor.lines().join("\n"), "draft\n");
+        assert_eq!(editor, "draft\n");
         assert!(actions.iter().all(|action| !matches!(action, Action::Send)));
         for (code, modifiers) in [
             (KeyCode::Enter, KeyModifiers::SUPER),
@@ -2146,11 +2180,7 @@ pub(crate) mod tests {
                     actions = draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
                 },
             );
-            assert_eq!(
-                editor.lines().join("\n"),
-                "draft\n",
-                "{code:?} {modifiers:?} inserted text"
-            );
+            assert_eq!(editor, "draft\n", "{code:?} {modifiers:?} inserted text");
             assert_eq!(
                 actions
                     .iter()
@@ -2170,7 +2200,7 @@ pub(crate) mod tests {
         );
         assert!(actions.iter().any(|action| matches!(action, Action::Stop)));
         assert!(actions.iter().all(|action| !matches!(action, Action::Send)));
-        editor = ui::editor("", "violet", "");
+        editor = String::new();
         backend.render(|ctx| {
             draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
         });
@@ -2195,14 +2225,14 @@ pub(crate) mod tests {
                 actions = draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
             },
         );
-        assert_eq!(editor.lines().join("\n"), "/model");
+        assert_eq!(editor, "/model");
         assert!(
             actions
                 .iter()
                 .any(|action| matches!(action, Action::Command(command) if command == "model"))
         );
         assert!(actions.iter().all(|action| !matches!(action, Action::Send)));
-        editor = ui::editor("", "violet", "");
+        editor = String::new();
         backend.render(|ctx| {
             draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
         });
@@ -2215,7 +2245,7 @@ pub(crate) mod tests {
                 actions = draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
             },
         );
-        assert_eq!(editor.lines().join("\n"), "/model\n");
+        assert_eq!(editor, "/model\n");
         assert!(
             actions
                 .iter()
@@ -2228,8 +2258,8 @@ pub(crate) mod tests {
         let mut state = SurfaceState::new();
         state.active_key = "env/thread".into();
         let view = ui::View::default();
-        let mut editor = ui::editor("keep my draft", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = "keep my draft".to_owned();
+        let mut modal_editor = String::new();
         let modal = ui::Modal {
             title: "Commands".into(),
             editor: true,
@@ -2285,8 +2315,8 @@ pub(crate) mod tests {
                 .iter()
                 .any(|action| matches!(action, Action::ModalChoice(1)))
         );
-        assert_eq!(editor.lines().join("\n"), "keep my draft");
-        assert_eq!(modal_editor.lines().join("\n"), "");
+        assert_eq!(editor, "keep my draft");
+        assert_eq!(modal_editor, "");
     }
 
     #[test]
@@ -2294,8 +2324,8 @@ pub(crate) mod tests {
         let mut backend = slt::TestBackend::new(70, 22);
         let mut state = SurfaceState::new();
         let view = ui::View::default();
-        let mut editor = ui::editor("draft", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = "draft".to_owned();
+        let mut modal_editor = String::new();
         let modal = ui::Modal {
             title: "Effort".into(),
             action_stamp: 21,
@@ -2380,7 +2410,7 @@ pub(crate) mod tests {
                 );
             },
         );
-        assert_eq!(modal_editor.lines().join("\n"), "\n");
+        assert_eq!(modal_editor, "\n");
         assert!(
             actions
                 .iter()
@@ -2392,8 +2422,8 @@ pub(crate) mod tests {
         let mut backend = slt::TestBackend::new(60, 18);
         let mut state = SurfaceState::new();
         let view = ui::View::default();
-        let mut editor = ui::editor("draft", "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = "draft".to_owned();
+        let mut modal_editor = String::new();
         let modal = ui::Modal {
             title: "Review answers".into(),
             action_stamp: 25,
@@ -2470,7 +2500,7 @@ pub(crate) mod tests {
             });
         }
         backend.assert_contains("Answer row 69");
-        assert_eq!(editor.lines().join("\n"), "draft");
+        assert_eq!(editor, "draft");
     }
 
     #[test]
@@ -2486,15 +2516,15 @@ pub(crate) mod tests {
             }],
             ..Default::default()
         };
-        let mut editor = ui::editor("some wrapped draft ".repeat(8).as_str(), "violet", "");
-        let mut modal_editor = ui::editor("", "violet", "");
+        let mut editor = "some wrapped draft ".repeat(8);
+        let mut modal_editor = String::new();
         for _ in 0..4 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
             });
         }
         let before = state.transcript_layout.as_ref().unwrap().width;
-        let draft = editor.lines().join("\n");
+        let draft = editor.clone();
         state.navigator_visible = Some(false);
         for _ in 0..4 {
             backend.render(|ctx| {
@@ -2503,6 +2533,6 @@ pub(crate) mod tests {
         }
         assert_eq!(state.transcript_layout.as_ref().unwrap().width, before + 30);
         assert_eq!(state.composer.wrap_width, Some(83));
-        assert_eq!(editor.lines().join("\n"), draft);
+        assert_eq!(editor, draft);
     }
 }

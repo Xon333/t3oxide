@@ -1,4 +1,4 @@
-use super::*;
+use super::{operations::validate_ack, *};
 use sha2::Digest;
 use std::{
     fs,
@@ -92,34 +92,40 @@ fn recovery_never_retargets_or_changes_original_payload() {
     fixture
         .app
         .state
-        .save_pending("removed-environment", false, record.clone())
+        .save_pending("removed-environment", PendingLane::Ordinary, record.clone())
         .unwrap();
     assert!(
         fixture
             .app
-            .dispatch(Intent::Recover(record.clone(), false))
+            .dispatch(Intent::Recover(record.clone(), PendingLane::Ordinary))
             .is_err()
     );
     assert_eq!(
-        fixture.app.state.pending("removed-environment", false),
+        fixture
+            .app
+            .state
+            .pending("removed-environment", PendingLane::Ordinary),
         Some(record)
     );
     let original = json!({"id":"local","op":"send","environmentId":"native-test","threadId":"thread-review","message":"exact","mode":"auto"});
     fixture
         .app
         .state
-        .save_pending("native-test", false, original.clone())
+        .save_pending("native-test", PendingLane::Ordinary, original.clone())
         .unwrap();
     let mut changed = original.clone();
     changed["message"] = json!("changed");
     assert!(
         fixture
             .app
-            .dispatch(Intent::Recover(changed, false))
+            .dispatch(Intent::Recover(changed, PendingLane::Ordinary))
             .is_err()
     );
     assert_eq!(
-        fixture.app.state.pending("native-test", false),
+        fixture
+            .app
+            .state
+            .pending("native-test", PendingLane::Ordinary),
         Some(original)
     );
 }
@@ -131,7 +137,7 @@ fn local_resolution_requires_opening_exact_record_and_explicit_choice() {
     fixture
         .app
         .state
-        .save_pending("native-test", false, record.clone())
+        .save_pending("native-test", PendingLane::Ordinary, record.clone())
         .unwrap();
     fixture.app.command("recover").unwrap();
     let choice = fixture.app.dialog.as_ref().unwrap().choices[0]
@@ -141,7 +147,10 @@ fn local_resolution_requires_opening_exact_record_and_explicit_choice() {
     fixture.app.dispatch(choice).unwrap();
     fixture
         .app
-        .dispatch(Intent::RecoveryPayload(record.clone(), false))
+        .dispatch(Intent::RecoveryPayload(
+            record.clone(),
+            PendingLane::Ordinary,
+        ))
         .unwrap();
     assert!(
         fixture
@@ -154,19 +163,28 @@ fn local_resolution_requires_opening_exact_record_and_explicit_choice() {
     );
     fixture
         .app
-        .dispatch(Intent::ReviewRecovery(record.clone(), false))
+        .dispatch(Intent::ReviewRecovery(
+            record.clone(),
+            PendingLane::Ordinary,
+        ))
         .unwrap();
     assert!(matches!(
         fixture.app.dialog.as_ref().unwrap().choices[0].intent,
         Intent::Close
     ));
     assert_eq!(
-        fixture.app.state.pending("native-test", false),
+        fixture
+            .app
+            .state
+            .pending("native-test", PendingLane::Ordinary),
         Some(record.clone())
     );
     fixture.app.dispatch(Intent::Close).unwrap();
     assert_eq!(
-        fixture.app.state.pending("native-test", false),
+        fixture
+            .app
+            .state
+            .pending("native-test", PendingLane::Ordinary),
         Some(record)
     );
 }
@@ -185,11 +203,23 @@ fn legacy_stop_recovers_in_its_original_normal_lane() {
         .unwrap();
     fixture
         .app
-        .dispatch(Intent::Recover(record, false))
+        .dispatch(Intent::Recover(record, PendingLane::Ordinary))
         .unwrap();
     assert!(fixture.wait_mutation());
-    assert!(fixture.app.state.pending("native-test", false).is_none());
-    assert!(fixture.app.state.pending("native-test", true).is_none());
+    assert!(
+        fixture
+            .app
+            .state
+            .pending("native-test", PendingLane::Ordinary)
+            .is_none()
+    );
+    assert!(
+        fixture
+            .app
+            .state
+            .pending("native-test", PendingLane::Stop)
+            .is_none()
+    );
 }
 
 #[test]
@@ -199,7 +229,7 @@ fn negative_retry_keeps_saved_operation_and_draft() {
     fixture
         .app
         .state
-        .save_pending("native-test", false, record.clone())
+        .save_pending("native-test", PendingLane::Ordinary, record.clone())
         .unwrap();
     fixture
         .app
@@ -208,11 +238,14 @@ fn negative_retry_keeps_saved_operation_and_draft() {
         .unwrap();
     fixture
         .app
-        .dispatch(Intent::Recover(record.clone(), false))
+        .dispatch(Intent::Recover(record.clone(), PendingLane::Ordinary))
         .unwrap();
     assert!(!fixture.wait_mutation());
     assert_eq!(
-        fixture.app.state.pending("native-test", false),
+        fixture
+            .app
+            .state
+            .pending("native-test", PendingLane::Ordinary),
         Some(record)
     );
     assert_eq!(
@@ -225,7 +258,7 @@ fn negative_retry_keeps_saved_operation_and_draft() {
 fn launch_acknowledgement_is_bound_to_original_generated_identity() {
     assert!(
         validate_ack(
-            "launch",
+            Mutation::Launch,
             &json!({"id":"original-operation"}),
             &json!({"threadId":"different-thread"})
         )
@@ -233,7 +266,7 @@ fn launch_acknowledgement_is_bound_to_original_generated_identity() {
     );
     assert!(
         validate_ack(
-            "launch",
+            Mutation::Launch,
             &json!({"id":"original-operation"}),
             &json!({"threadId":"original-operation"})
         )
@@ -241,13 +274,13 @@ fn launch_acknowledgement_is_bound_to_original_generated_identity() {
     );
     assert!(
         validate_ack(
-            "send",
+            Mutation::Send,
             &json!({}),
             &json!({"sequence":9_007_199_254_740_992u64})
         )
         .is_err()
     );
-    assert!(validate_ack("send", &json!({}), &json!({"sequence":2.5})).is_err());
+    assert!(validate_ack(Mutation::Send, &json!({}), &json!({"sequence":2.5})).is_err());
 }
 
 #[test]
@@ -264,7 +297,7 @@ fn retained_task_lists_are_read_only_and_keep_original_recovery() {
     fixture
         .app
         .state
-        .save_pending("native-test", false, pending.clone())
+        .save_pending("native-test", PendingLane::Ordinary, pending.clone())
         .unwrap();
     fixture.app.state.update(|state| {
         state["batchReceipts"]["original-receipt"] = json!({
@@ -307,7 +340,10 @@ fn retained_task_lists_are_read_only_and_keep_original_recovery() {
     assert!(fixture.app.launch.is_none());
     assert_eq!(fixture.app.state.snapshot(), before);
     assert_eq!(
-        fixture.app.state.pending("native-test", false),
+        fixture
+            .app
+            .state
+            .pending("native-test", PendingLane::Ordinary),
         Some(pending)
     );
     assert!(
@@ -340,7 +376,6 @@ fn imported_launch_is_accessible_and_project_forms_do_not_overwrite_each_other()
         message: "keep me".into(),
         selection: Value::Null,
         workspace: None,
-        batch: None,
     });
     fixture.app.save_launch().unwrap();
     fixture
@@ -389,23 +424,6 @@ fn inactive_model_favorites_cannot_mutate_preserved_selections() {
         Ok(())
     }).unwrap();
     let before = fixture.app.state.snapshot();
-    fixture.app.presets().unwrap();
-    let old_choice = fixture.app.dialog.as_ref().unwrap().choices[0]
-        .intent
-        .clone();
-    assert!(fixture.app.dispatch(old_choice).is_err());
-    assert!(
-        fixture
-            .app
-            .dispatch(Intent::Workspace(
-                workspace::WorkspaceAction::RemovePreset {
-                    environment: "native-test".into(),
-                    name: "Focused".into(),
-                    selection: json!({"instanceId":"fixture-provider","model":"fixture-model"}),
-                }
-            ))
-            .is_err()
-    );
     assert!(fixture.app.command("presets").is_err());
     assert_eq!(fixture.app.state.snapshot(), before);
 
@@ -486,7 +504,7 @@ fn historical_batch_form_preserves_identity_without_blocking_native_new() {
     fixture
         .app
         .state
-        .save_pending("native-test", false, old_operation.clone())
+        .save_pending("native-test", PendingLane::Ordinary, old_operation.clone())
         .unwrap();
     fixture
         .app
@@ -525,7 +543,6 @@ fn historical_batch_form_preserves_identity_without_blocking_native_new() {
     let launch = fixture.app.launch.as_mut().unwrap();
     launch.title = "Ordinary native New".into();
     launch.message = "New human brief\n café".into();
-    assert!(launch.batch.is_none());
     fixture.app.save_launch().unwrap();
     let native_form = fixture.app.state.snapshot()["rustLaunchForms"][&native_key].clone();
     assert_eq!(
@@ -533,7 +550,10 @@ fn historical_batch_form_preserves_identity_without_blocking_native_new() {
         historical
     );
     assert_eq!(
-        fixture.app.state.pending("native-test", false),
+        fixture
+            .app
+            .state
+            .pending("native-test", PendingLane::Ordinary),
         Some(old_operation)
     );
     assert!(
@@ -545,7 +565,13 @@ fn historical_batch_form_preserves_identity_without_blocking_native_new() {
     fixture
         .app
         .state
-        .acknowledge("native-test", false, "old-unknown-launch", "old-source", "")
+        .acknowledge(
+            "native-test",
+            PendingLane::Ordinary,
+            "old-unknown-launch",
+            "old-source",
+            "",
+        )
         .unwrap();
     assert!(
         fixture.app.state.snapshot()["rustLaunchForms"]
@@ -650,7 +676,13 @@ fn saved_launch_restoration_uses_the_exact_selected_form_slot() {
         "Edited canonical"
     );
     assert_eq!(saved["rustLaunchForms"][&native]["message"], "Native draft");
-    assert!(fixture.app.state.pending("native-test", false).is_none());
+    assert!(
+        fixture
+            .app
+            .state
+            .pending("native-test", PendingLane::Ordinary)
+            .is_none()
+    );
 }
 
 #[test]
@@ -712,7 +744,6 @@ fn saved_launch_discard_is_explicit_and_cannot_erase_a_newer_edit() {
         message: "old".into(),
         selection: Value::Null,
         workspace: None,
-        batch: None,
     });
     fixture.app.save_launch().unwrap();
     let key = fixture.app.launch_form_key(0, &json!({"id":"project-a"}));
@@ -766,7 +797,7 @@ fn successful_same_id_recovery_preserves_identical_new_draft_with_or_without_cac
         fixture
             .app
             .state
-            .save_pending("native-test", false, record.clone())
+            .save_pending("native-test", PendingLane::Ordinary, record.clone())
             .unwrap();
 
         // Native acceptance is real. Leave the local journal unresolved, as if
@@ -800,13 +831,19 @@ fn successful_same_id_recovery_preserves_identical_new_draft_with_or_without_cac
 
         fixture
             .app
-            .dispatch(Intent::Recover(record, false))
+            .dispatch(Intent::Recover(record, PendingLane::Ordinary))
             .unwrap();
         assert!(
             fixture.wait_mutation(),
             "recovery must receive a successful native ACK"
         );
-        assert!(fixture.app.state.pending("native-test", false).is_none());
+        assert!(
+            fixture
+                .app
+                .state
+                .pending("native-test", PendingLane::Ordinary)
+                .is_none()
+        );
         assert_eq!(
             fixture.app.state.draft("native-test", "thread-review"),
             message
@@ -826,4 +863,44 @@ fn successful_same_id_recovery_preserves_identical_new_draft_with_or_without_cac
         assert_eq!(persisted["drafts"]["native-test/thread-review"], message);
         assert!(persisted["pending"].get("native-test").is_none());
     }
+}
+
+#[test]
+fn editing_a_saved_launch_keeps_unknown_fields_and_advances_its_revision() {
+    let mut fixture = Fixture::new();
+    let project = json!({"id":"project-a"});
+    let key = fixture.app.launch_form_key(0, &project);
+    let opaque = json!({"alternateSource":["opaque", 1], "flag":true});
+    fixture
+        .app
+        .state
+        .update(|value| {
+            value["rustLaunchForms"][&key] = json!({
+                "projectId":"project-a",
+                "title":"Original launch",
+                "message":"Original text",
+                "revision":41,
+                "futureField":opaque,
+            });
+            Ok(())
+        })
+        .unwrap();
+
+    fixture
+        .app
+        .choose_project_result(0, project, NewPurpose::Launch)
+        .unwrap();
+    fixture.until(|app| {
+        app.launch
+            .as_ref()
+            .is_some_and(|launch| launch.defaults["revision"].is_string())
+    });
+    fixture.app.launch.as_mut().unwrap().message = "Edited text".into();
+    fixture.app.save_launch().unwrap();
+
+    let saved = fixture.app.state.snapshot();
+    let form = &saved["rustLaunchForms"][&key];
+    assert_eq!(form["message"], "Edited text");
+    assert_eq!(form["revision"], 43);
+    assert_eq!(form["futureField"], opaque);
 }

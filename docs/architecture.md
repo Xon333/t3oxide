@@ -11,23 +11,27 @@ The reduced client is based on adopted Rust/SLT main `4543e73`, preserving the s
 | `src/main.rs`, `src/cli.rs` | Entry point, validated arguments and read-only headless commands. |
 | `src/config.rs` | Existing environment profiles, exact identity policy, local process/OpenSSH construction. |
 | `src/wire.rs` | Bounded companion-v1 NDJSON transport, negotiated handshake, request identity, process lifetime, independent Stop admission and cancellation. |
+| `src/operation.rs`, `src/app/operations.rs` | Mutation names, source and capability checks, pre-dispatch journaling, and receipt handling. |
 | `src/projection.rs` | Atomic bounded snapshots and revision-checked deltas; native source IDs remain intact. |
 | `src/domain.rs` | Source-qualified metadata tree, native attention/review projections and discoverable action catalog. |
 | `src/state.rs` | Locked, validated, atomic client state; migration, drafts, exact operation journals, prompt history and acknowledgements. |
-| `src/app.rs` | Event loop, asynchronous reads, connection generations, draft saves, navigation and mutation lifecycle. |
+| `src/app.rs` | Controller state, asynchronous reads, connection generations, draft saves, and navigation. |
 | `src/app/slt.rs`, `src/slt_ui.rs` | Active SLT runtime, terminal presentation, exclusive input routing and controller intents. |
-| `src/app/input.rs` | Retained legacy input regressions, compiled for tests only. |
 | `src/attention.rs` | Actual native question admission, stable controls, revision-bound drafts and receipt validation. |
 | `src/app/actions.rs`, `src/app/native.rs` | Action dispatch, model/request/launch forms, native capability checks and reviewed operations. |
 | `src/app/workspace.rs` | Project scope, retained recovery inputs, reading coordinates, loaded-content navigation and source copying. |
-| `src/ui.rs` | Pure presentation, responsive layouts, bounded Markdown reuse, editor styling and exact drawn hit targets. |
+| `src/ui.rs` | Frame data and measured transcript geometry shared by the controller and SLT. |
 | `adapter/` | Existing verified native integration, bounded source projection and durable host receipts. |
 
-A (conversations) and B (native questions) are views over these same models. They share the active connection, draft, projection, requests, recovery and creation forms. Mode changes alter visual priority and default lanes; layouts alter pane space and focus. Neither creates a native session or a separate execution owner.
+A (conversations) and B (native questions) are views over these same models. They share the active connection, draft, projection, requests, recovery and creation forms. Mode changes alter visual priority and default lanes. Responsive sizing changes pane space and focus.
 
 ## Component decisions
 
-SLT 0.26.0 owns the active terminal loop, widgets, focus and output. Retained Ratatui 0.30.2/Crossterm 0.29 helpers support existing editor, compatibility and test paths; they do not run a second terminal loop. `ratatui-textarea` 0.9.3 supplies Unicode editor movement, wrapping, selection, undo/redo and screen-to-data mouse mapping. `tui-markdown` 0.3.13 supplies Markdown rendering with optional syntax-highlighting dependencies disabled. `nucleo-matcher` 0.3.1 supplies fuzzy action scoring without its threaded application index.
+SLT 0.26.0 owns the terminal loop, rendering, focus, and editing. The controller
+holds the exact draft text needed for autosave and dispatch. SLT retains caret,
+selection, wrapping, and undo for the active editor. Ratatui style types and
+`tui-markdown` 0.3.13 support Markdown tables. `nucleo-matcher` 0.3.1 scores
+fuzzy action queries without its threaded index.
 
 Ordinary threads and bounded Crossbeam channels are sufficient for this process/stdio transport. Separate pools handle two foreground reads, one metadata read per configured source (at most eight) and one storage task at a time, with bounded queues of 16, 16 and 4. Each metadata source has an available slot even when other hosts hang, and unavailable sources cannot occupy the workers needed to attach a conversation or save a draft; the UI receives typed background events. SLT’s existing async wake bridge is retained; no HTTP proxy, terminal multiplexer, database, scheduler or additional UI runtime is introduced. Pingora does not address a missing transport need. Herdr and TUIOS supply useful interaction principles while their daemon and PTY ownership remain outside this client's scope. Restricted FrankenTUI code is not incorporated.
 
@@ -35,7 +39,7 @@ Cargo.lock pins the complete dependency graph. `docs/dependencies.json` records 
 
 ## SLT surfaces and flow map
 
-The active runtime is pinned `subinium/SuperLightTUI@d4537d74f4b42188e06cb224fbfe7684397897fb`, v0.26.0 (MIT). `src/app/slt.rs` owns the SLT session handle and joins it to observe I/O/panic results. Its bridge forwards bounded worker messages through the wake-aware sender; it never reads terminal input. `idle_redraw(false)` uses async-message wakes and explicit draft deadlines. The retained Ratatui model/editor helpers and renderer tests are compatibility/recovery scaffolding; they do not run a second terminal loop.
+The active runtime is pinned `subinium/SuperLightTUI@d4537d74f4b42188e06cb224fbfe7684397897fb`, v0.26.0 (MIT). `src/app/slt.rs` owns the SLT session handle and joins it to observe I/O/panic results. Its bridge forwards bounded worker messages through the wake-aware sender; it never reads terminal input. `idle_redraw(false)` uses async-message wakes and explicit draft deadlines.
 
 | Surface / flow | State owner | Update / invalidation | Rendering and input |
 | --- | --- | --- | --- |
@@ -56,7 +60,7 @@ Internal tabs retain exact conversation identity and independent autosaved draft
 
 ## Source identity and independent hosts
 
-A native thread ID is meaningful only within its environment. Profiles must have unique client IDs and native environment IDs. Navigator keys qualify a native thread by profile; item display keys also contain the attached thread and connection generation. Drawn mouse targets carry those keys instead of relying on a current row index. Native source thread/item IDs are retained separately and are the IDs sent to the companion.
+A native thread ID is meaningful only within its environment. Profiles must have unique client IDs and native environment IDs. Navigator keys qualify a native thread by profile; item display keys also contain the attached thread and connection generation. Drawn navigator actions carry exact source identities through row reordering. Native source thread/item IDs are retained separately and are the IDs sent to the companion.
 
 Each metadata result carries a host generation. Each active transcript/read result carries the connection generation; modal reads also have an action serial. Replies from obsolete scopes are ignored. Dismissing a modal cancels its negotiated read or closes its temporary helper. Switching source closes the previous owned subscription and saves its draft/reading position. Preview uses an independent read and cannot acquire mutation authority.
 
@@ -86,7 +90,6 @@ The retained companion handles native descriptor/authentication, WebSocket ticke
 | Latest companion page | 24 rows / 48 KiB; earlier pages use the larger history budget. |
 | Composer | 64 KiB / 9,999 lines. |
 | Client state | 2 MiB; bounded draft, operation, preset and history collections. |
-| Legacy renderer cache | Retained regression helper only; no active SLT performance claim. |
 
 The limits prevent a disconnected host, huge result or long transcript from turning into unbounded frontend work. Truncated item display is explicit. Exact inspection can read the supported native source within its own bounds; complete material remains in T3. Historical pages do not authorize ordinary writes until a verified latest-live view is re-established.
 
@@ -96,7 +99,7 @@ Snapshots and deltas validate complete candidate state before replacing the curr
 
 An explicit action first verifies source, live navigation state, offered capability and provider policy. New launches use a chosen native project and a reviewed defaults revision. Existing-thread operations use the attached thread; approvals and questions retain the offered request ID/revision. Stop retains the reviewed run ID and native queue hold. Local labels, highlights and browser scope cannot substitute for these identities.
 
-Before transport admission, the state transaction saves the operation's original ID, operation name, exact environment and complete payload. The operation then uses the verified connection or an exactly matched source connection. Ordinary operations and Stop have separate admission and recovery lanes. This lets Stop proceed while another operation is uncertain without changing either identity.
+Before transport admission, the state transaction saves the operation's original ID, operation name, exact environment and complete payload. The operation then uses the verified connection or an exactly matched source connection. One typed operation name feeds admission, wire encoding, and receipt validation. Ordinary operations and Stop have separate admission and recovery lanes. This lets Stop proceed while another operation is uncertain without changing either identity.
 
 Acknowledgement must match the operation that was sent. One atomic transaction clears the corresponding journal record and preserves any newer draft generation. Only the submitted edit generation and exact bytes may be retired; even clearing and retyping identical text creates a distinct draft that survives. Draft edits made after dispatch survive. Native launch acknowledgement must identify the generated thread; conflicting thread identity is not accepted as completion. Batch filing advances only the acknowledged human text slice and retains the rest.
 
@@ -144,3 +147,10 @@ Artifact API dependency, second native writer or automatic completion inference.
 Rust unit tests exercise parser bounds, source identity, revision application, persistence/acknowledgement, keyboard semantics and rendering. Process tests exercise real child pipes, handshake rejection, deadlines, cancellation and Stop precedence. Deterministic native fixtures and PTY tests exercise both modes, resize, streaming, forms, native requests, failures and recovery through actual terminal bytes. Node/loopback tests exercise the retained native boundary and crash windows.
 
 These tests are implementation evidence, not claims that a user's machine has a particular credential, native version, SSH route, terminal keyboard mode or provider account. [Verification](rust-verification.md) records the commands and actual results separately from the remaining installed-host checks. Those checks require integration access; no unfinished frontend implementation is delegated to a local native agent.
+
+## Refactor decisions
+
+[SLT ownership](adr/0001-slt-owns-terminal-state.md) ·
+[Mutation identity](adr/0002-type-mutation-identity.md) ·
+[Navigation sources](adr/0003-carry-native-source-in-navigation.md) ·
+[Audit and progress](refactor-progress.md)

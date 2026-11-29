@@ -239,7 +239,7 @@
     {
       "name": "base64",
       "version": "0.22.1",
-      "direct": true,
+      "direct": false,
       "license": "MIT OR Apache-2.0",
       "source": "https://crates.io/api/v1/crates/base64/0.22.1/download",
       "checksum": "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6",
@@ -791,7 +791,7 @@
     {
       "name": "crossterm",
       "version": "0.29.0",
-      "direct": true,
+      "direct": false,
       "license": "MIT",
       "source": "https://crates.io/api/v1/crates/crossterm/0.29.0/download",
       "checksum": "d8b9f2e4c67f833b660cdb0a3523065869fb35570177239812ed4c905aeff87b",
@@ -3160,22 +3160,6 @@
       ]
     },
     {
-      "name": "ratatui-textarea",
-      "version": "0.9.3",
-      "direct": true,
-      "license": "MIT",
-      "source": "https://crates.io/api/v1/crates/ratatui-textarea/0.9.3/download",
-      "checksum": "78cdce79220909bec1bb8307c29fad7d0df7434280da6ecaf44cb208393bed00",
-      "repository": "https://github.com/ratatui/ratatui-textarea",
-      "commit": "a9c1ed0d6e7daf75c3269d8275a2fd63a7f736fe",
-      "licenseFiles": [
-        {
-          "path": "LICENSE.txt",
-          "sha256": "8c5539390a3ba04206b3ee301ed41eb5efdc1e32f8bc1b2ff79fac4578afe01e"
-        }
-      ]
-    },
-    {
       "name": "ratatui-widgets",
       "version": "0.3.2",
       "direct": false,
@@ -3839,14 +3823,14 @@
         }
       ],
       "vendoredPath": "vendor/superlighttui",
-      "patch": "ordered-activation-v2+textarea-word-wrap-v1+textarea-viewport-v1",
+      "patch": "ordered-activation-v2+textarea-word-wrap-v1+textarea-viewport-v1+textarea-text-limits-v1",
       "modifiedFiles": {
         "src/runtime/config.rs": "79db097cdec906477169cd84bae7ee76f7cce0395bae8f1de8385484416f3128",
         "src/runtime/kernel.rs": "9e53df759e12b56b45d923098042a0a854c0147c45c902330c9b49834188e6b3",
         "src/runtime/frame_state.rs": "442d5cdd058f852cc4783fa4509b17c1e53dc1c13dac29ad3c78714c3c98c0d1",
         "src/context/helpers.rs": "3417bd0045d6d0339303624649f353fc9661f60d4730f5a90bef870c106a91f2",
-        "src/widgets/text_input.rs": "ed4b75796ecd33e622ee3feddf15bd52231d7a3c60973274801e9f74787a2d80",
-        "src/context/widgets/text_input/textarea.rs": "210010440d9fffb5ab22166ff6f5ad1bdcd6fb9c1893a13e61202d26754a9739"
+        "src/widgets/text_input.rs": "47242b3902354747d2d96940a23af8e050e879d73f743d39c3f7481858635a1b",
+        "src/context/widgets/text_input/textarea.rs": "862079ccefd6279389b1322a46ee1907e5b37a5f3deaa3cb8db6284bcb0b76df"
       }
     },
     {

@@ -686,7 +686,7 @@ impl Context {
         // Issue #469: an accessible-mode answer replaces the whole text.
         let mut a11y = self.a11y_begin(focused);
         let a11y_changed = match crate::runtime::A11yBegin::take_text(a11y.as_mut()) {
-            Some(Some(text)) if text != state.lines.join("\n") => {
+            Some(Some(text)) if text != state.lines.join("\n") && state.accepts_value(&text) => {
                 state.set_value(text);
                 true
             }

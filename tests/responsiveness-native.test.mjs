@@ -2,9 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as turn} from 'node:timers/promises';
 import {T3, SCHEDULING} from '../adapter/t3.mjs';
-import {Fault, view} from '../adapter/core.mjs';
+import {Fault, shellRuntime, view} from '../adapter/core.mjs';
 import {nativeDefaultsReport, DEFAULTS_WRITE_REASON} from '../adapter/native.mjs';
-import {nativeWorking, threadList} from '../adapter/navigation.mjs';
+import {threadList} from '../adapter/navigation.mjs';
 import {modelView, providerIdentity} from '../adapter/models.mjs';
 
 const stamp='2026-10-30T06:00:00.000Z';
@@ -194,19 +194,19 @@ test('opt-in opening trace records stage timing and counters without user or cre
 
 test('native Working membership separates background waits, failure, plan review and request attention',()=>{
   const base={latestRunId:'run-a',status:'completed',activeRunId:null,pendingRuntimeRequest:null};
-  assert.equal(nativeWorking(base),false);
-  assert.equal(nativeWorking({...base,status:'idle',pendingBackgroundTasks:[]}),false);
-  assert.equal(nativeWorking({...base,activityRunStatus:'idle',pendingBackgroundTasks:[]}),false);
-  assert.equal(nativeWorking({...base,status:'running',latestRunId:null,activeProviderThreadId:null}),false);
-  assert.equal(nativeWorking({...base,status:'running'}),true);
-  assert.equal(nativeWorking({...base,pendingBackgroundTasks:[{kind:'command',awaited:false}]}),false);
-  assert.equal(nativeWorking({...base,pendingBackgroundTasks:[{kind:'monitor',awaited:true}]}),true);
-  assert.equal(nativeWorking({...base,pendingBackgroundTasks:[{kind:'subagent'}]}),true);
-  assert.equal(nativeWorking({...base,status:'failed',pendingBackgroundTasks:[{kind:'subagent'}]}),false);
-  assert.equal(nativeWorking({...base,status:'running',pendingRuntimeRequest:{kind:'approval'}}),false);
-  assert.equal(nativeWorking({...base,status:'running',pendingRuntimeRequest:{kind:'user_input',blocking:false}}),true);
-  assert.equal(nativeWorking({...base,status:'running'},true),false);
-  assert.equal(nativeWorking({...base,interactionMode:'plan',hasActionableProposedPlan:true,pendingBackgroundTasks:[{kind:'subagent'}]}),false);
+  assert.equal(shellRuntime(base).working,false);
+  assert.equal(shellRuntime({...base,status:'idle',pendingBackgroundTasks:[]}).working,false);
+  assert.equal(shellRuntime({...base,activityRunStatus:'idle',pendingBackgroundTasks:[]}).working,false);
+  assert.equal(shellRuntime({...base,status:'running',latestRunId:null,activeProviderThreadId:null}).working,false);
+  assert.equal(shellRuntime({...base,status:'running'}).working,true);
+  assert.equal(shellRuntime({...base,pendingBackgroundTasks:[{kind:'command',awaited:false}]}).working,false);
+  assert.equal(shellRuntime({...base,pendingBackgroundTasks:[{kind:'monitor',awaited:true}]}).working,true);
+  assert.equal(shellRuntime({...base,pendingBackgroundTasks:[{kind:'subagent'}]}).working,true);
+  assert.equal(shellRuntime({...base,status:'failed',pendingBackgroundTasks:[{kind:'subagent'}]}).working,false);
+  assert.equal(shellRuntime({...base,status:'running',pendingRuntimeRequest:{kind:'approval'}}).working,false);
+  assert.equal(shellRuntime({...base,status:'running',pendingRuntimeRequest:{kind:'user_input',blocking:false}}).working,true);
+  assert.equal(shellRuntime({...base,status:'running'},true).working,false);
+  assert.equal(shellRuntime({...base,interactionMode:'plan',hasActionableProposedPlan:true,pendingBackgroundTasks:[{kind:'subagent'}]}).working,false);
 });
 
 test('only live native-managed child requests change the parent Working membership',()=>{

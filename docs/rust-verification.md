@@ -1,3 +1,85 @@
+# Independent review fixes
+
+The refresh regression test reproduced `Ctrl+R` failing when the state file
+could not save the open diff's position. With the fix, `Ctrl+R` starts the native
+metadata refresh and keeps the same diff and scroll offset. On M1 Pro,
+`scripts/check-rust.sh` passed with 135 library tests and 16 integration tests,
+plus format checks, strict Clippy, and rustdoc with warnings as errors.
+
+Reviewed head `93d2b1fd20ac817da7efbea9c3c9ad61409aa754`. Fixes tested at
+`1eb1e10d83b91c513d84fb06c4504a01ffe22963` on M1 Pro.
+
+The new SLT controller tests reproduced both findings on the reviewed code.
+Ctrl+P replaced an open diff review while offset 5 was still unsaved. Esc
+returned an editor-limit error for an unchanged launch message with 9,999
+newline separators. The fixed tests verify that Ctrl+P, F1, and Ctrl+F save
+the live diff offset before opening their dialogs. They also check that Esc
+preserves the exact saved legacy message and revision, that changed text over
+the limit is rejected, and that a shortened edit is saved.
+
+| Evidence | Observed result |
+| --- | --- |
+| Rust | `scripts/check-rust.sh` passed with Cargo 1.99.1. Format, strict Clippy, and rustdoc passed. 134 library and 16 integration tests passed. |
+| Adapter and scripts | `scripts/check.sh` passed with Node 24.22.3 and Python 3.15.2. 261 Node and 5 Python tests passed. |
+| Release | `scripts/build-rust.sh` built an ARM64 Mach-O. `codesign --verify --strict` passed. The release passed all 18 checks in `tests/slt_terminal.py` with the pinned PTY requirements. |
+| Staged hook | The tracked pre-commit hook passed on the fix commit. |
+
+Release SHA-256 `c7599381d83e50425f9a3cc2bd7338b3cf467d92a9784f92f723f3a8fa921bd6`.
+
+---
+
+# Architecture refactor — 2026-11-29
+
+Source base `32f7f5be1285f89bc284b99c422f822c64d1d8c5`. Source and check
+candidate `64341289cef148c632a21c5e7d18e4080f47a617`. The dedicated M1 Pro
+worktree was clean at the verified remote main revision. The primary checkout
+was dirty at `e73caac`, with 49 modified and 16 untracked paths.
+
+| Evidence | Observed result |
+| --- | --- |
+| Baseline M1 Pro | Format and strict Clippy passed. 152 library and 16 integration tests passed. The debug SLT PTY suite passed 18 checks. |
+| Baseline OMV | `t3-check -- scripts/check.sh` passed on the archived base. 260 Node and 5 Python tests passed. |
+| Candidate M1 Pro Rust | Pinned Cargo 1.99.1. Format, strict Clippy, and rustdoc with warnings as errors passed. 132 library and 16 integration tests passed. |
+| Candidate M1 Pro minimum Rust | `cargo +1.92.0 check --locked --offline --all-targets` passed. |
+| Candidate M1 Pro release | `scripts/build-rust.sh` built a 7,910,336-byte ARM64 Mach-O. `codesign --verify --strict` passed. The release passed all 18 SLT PTY checks with Node 24.22.3. |
+| Candidate M1 Pro Node 22 | The official Node 22.23.5 archive passed its published SHA-256 check. 261 Node and 5 Python tests passed, and the same release passed all 18 SLT PTY checks. |
+| Candidate OMV adapter | The exact archive passed `scripts/check.sh` under `t3-check` with Node 24.22.3. 261 Node and 5 Python tests passed. |
+| Candidate OMV Rust first two runs | The default run compiled and ran 132 library tests. 121 passed and 11 mutation fixtures timed out. The two-thread run ended at the 900-second wrapper deadline during compilation. Both used the same source archive. |
+| Candidate OMV Rust | The same archive passed format checks, strict Clippy, and rustdoc with warnings as errors under `t3-check`. With one fixture thread and debug symbols disabled, 132 library and 16 integration tests passed. |
+| Candidate OMV release | `scripts/build-rust.sh` produced an x86-64 ELF binary. The release passed 18 SLT PTY checks. |
+| Final PTY fixture | The first Linux run timed out after a tab return. Focused probes dispatched exactly once. Commit `d5f8a6f` waits for the restored composer caret. The full updated suite passed 18 checks on each release binary. |
+| Dependency notices | The maintained generator reproduced the checked-in inventory and notices for 273 packages. |
+| Staged hook | A disposable index rejected bad Rust formatting and Node syntax while working copies were clean. The tracked hook accepted corrected staged bytes and ran on the CI-floor commit. |
+| Workflow definition | `actionlint` v1.7.7 passed. The workflow runs the release PTY suite on Linux and macOS using the same pinned requirements file. |
+
+Release SHA-256 values
+
+- M1 Pro `bc0ffc4cc9977153faba38da242edf70036b9c36b51d26c86109cd8f56254771`
+- OMV `f443dedadef81816e51fd7842fe0e7b5b94850d0932def5cd0f0c415d7e2a004`
+
+The SLT checks cover A1–A5 conversation browsing, source-qualified tabs and
+drafts, and ordered sends. They cover B1–B3 native question selection, answer
+autosave, and explicit submission. Lifecycle and protocol fixtures cover
+S1–S6 source isolation, settlement, navigation pins, stale targets, journals,
+and explicit recovery. The fixture suite uses synthetic T3 endpoints.
+
+The new failing-first checks reproduced a saved diff offset of 0 after
+scrolling, loss of an unknown launch field, replacement of a 26-byte selected
+draft by 65,538 bytes, and 260 activity source reads for a 128-row fixture.
+The corrected checks observe offset 15, retain the unknown field and draft,
+and reduce activity source reads to 131 for the same three-row page. Other
+fixtures reject ambiguous recovery identities and preserve draft bytes when a
+matching acknowledgement arrives late.
+
+The minimum Rust check triggered a host rustup auto-update. The published
+1.29.1 launcher archive passed checksum validation. Restoring it returned
+the manager to 1.29.1. The project still resolved the pinned 1.99.1 toolchain.
+
+Hosted Actions and installed Rex or native-provider acceptance remain pending.
+[Progress and decisions](refactor-progress.md)
+
+---
+
 # Lean terminal interaction — 2026-11-15
 
 This UX pass is based on public main `3a9e11ee6458ed714dbc11fda85a6244a1d70efb`.

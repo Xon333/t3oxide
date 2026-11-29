@@ -2,10 +2,9 @@
 //! authority; every write is journaled before it reaches the adapter.
 mod actions;
 #[cfg(test)]
-mod input;
-#[cfg(test)]
 mod lifecycle_tests;
 mod native;
+mod operations;
 #[cfg(test)]
 mod recovery_tests;
 mod slt;
@@ -15,16 +14,14 @@ use crate::{
     cli::Args,
     config::Environment,
     domain::{self, Thread, ThreadPage, array, flag, plain, string},
+    operation::Mutation,
     projection::Projection,
-    state::State,
+    state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES, PendingLane, State},
     ui::{self, Focus, LayoutMode, Mode},
     wire::{self, Connection, Packet},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use crossbeam_channel::{Receiver, Sender, bounded};
-#[cfg(test)]
-use crossterm::event::Event;
-use ratatui_textarea::{CursorMove, TextArea};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -85,7 +82,7 @@ pub(super) enum Background {
     Mutation {
         context: MutationContext,
         id: String,
-        op: String,
+        op: Mutation,
         fields: Value,
         result: Result<Value, String>,
     },
@@ -120,7 +117,6 @@ pub(super) enum NewPurpose {
     Launch,
     Same,
     Destination,
-    Batch,
     NativeDefaults,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +131,6 @@ pub(super) enum InputTarget {
     LoadedSearch,
     LaunchTitle,
     LaunchMessage,
-    Batch,
     Question,
     Command,
 }
@@ -172,13 +167,13 @@ pub(super) enum Intent {
     QuestionSubmit,
     Confirm {
         profile: usize,
-        op: String,
+        op: Mutation,
         fields: Value,
     },
-    ReviewRecovery(Value, bool),
-    RecoveryPayload(Value, bool),
-    Recover(Value, bool),
-    Forget(Value, bool),
+    ReviewRecovery(Value, PendingLane),
+    RecoveryPayload(Value, PendingLane),
+    Recover(Value, PendingLane),
+    Forget(Value, PendingLane),
     Inspect(Value),
     ActivityEarlier(String),
     Recall(String),
@@ -231,7 +226,6 @@ pub(super) struct Launch {
     message: String,
     selection: Value,
     workspace: Option<String>,
-    batch: Option<(String, String)>,
 }
 #[derive(Clone, Debug)]
 pub(super) struct ModelEdit {
@@ -299,7 +293,6 @@ pub struct App {
     pub(super) layout: LayoutMode,
     pub(super) theme: String,
     pub(super) filter: String,
-    pub(super) filtering: bool,
     pub(super) server_search: bool,
     pub(super) lane: String,
     pub(super) completed_collapsed: bool,
@@ -308,8 +301,8 @@ pub struct App {
     pub(super) kind: String,
     pub(super) scope: Option<usize>,
     pub(super) expanded: HashSet<String>,
-    pub(super) composer: TextArea<'static>,
-    pub(super) modal_editor: TextArea<'static>,
+    pub(super) composer: String,
+    pub(super) modal_editor: String,
     pub(super) dialog: Option<Dialog>,
     pub(super) launch: Option<Launch>,
     pub(super) model_edit: Option<ModelEdit>,
@@ -317,13 +310,11 @@ pub struct App {
     pub(super) creation_profile: Option<usize>,
     pub(super) delivery: String,
     pub(super) notice: String,
-    pub(super) dirty: bool,
     pub(super) quit: bool,
     pub(super) mouse: bool,
     pub(super) transcript_scroll: usize,
     pub(super) follow: bool,
-    pub(super) renderer: ui::Renderer,
-    pub(super) hits: ui::HitMap,
+    transcript_layout: ui::TranscriptLayout,
     pub(super) tx: Sender<Background>,
     pub(super) rx: Receiver<Background>,
     pub(super) pool: Pool,
@@ -334,10 +325,10 @@ pub struct App {
     pub(super) save_at: Option<Instant>,
     pub(super) form_save_at: Option<Instant>,
     pub(super) draft_error: String,
-    pub(super) in_flight: Arc<Mutex<HashSet<(String, bool)>>>,
+    pub(super) in_flight: Arc<Mutex<HashSet<(String, PendingLane)>>>,
     pub(super) recents: VecDeque<(usize, String)>,
     pub(super) tabs: Vec<(usize, String)>,
-    pub(super) return_positions: HashMap<String, (usize, bool, TextArea<'static>)>,
+    pub(super) return_positions: HashMap<String, (usize, bool)>,
     pub(super) read_connection: Option<Connection>,
     pub(super) read_cancel: Option<(Connection, String)>,
     pub(super) clipboard_request: Option<String>,
@@ -392,7 +383,6 @@ impl App {
             layout: LayoutMode::Split,
             theme: theme.clone(),
             filter: String::new(),
-            filtering: false,
             server_search: false,
             lane: "Open".into(),
             completed_collapsed: false,
@@ -401,8 +391,8 @@ impl App {
             kind: "all".into(),
             scope: None,
             expanded: HashSet::new(),
-            composer: ui::editor("", &theme, "Write a message…"),
-            modal_editor: ui::editor("", &theme, "Type here…"),
+            composer: String::new(),
+            modal_editor: String::new(),
             dialog: None,
             launch: None,
             model_edit: None,
@@ -410,12 +400,10 @@ impl App {
             creation_profile,
             delivery: "auto".into(),
             notice: String::new(),
-            dirty: true,
             quit: false,
             transcript_scroll: 0,
             follow: true,
-            renderer: ui::Renderer::default(),
-            hits: ui::HitMap::default(),
+            transcript_layout: ui::TranscriptLayout::default(),
             tx,
             rx,
             pool: Pool::new(2, 16),
@@ -451,7 +439,7 @@ impl App {
         let profile = active.profile;
         let thread = active.thread.clone();
         let env = self.environments[profile].environment_id.clone();
-        let original = self.text();
+        let original = self.text().to_owned();
         let mut file = tempfile::Builder::new()
             .prefix("t3oxide-draft-")
             .suffix(".md")
@@ -492,7 +480,7 @@ impl App {
         }
         let mut bytes = Vec::new();
         if let Err(error) = std::fs::File::open(file.path())
-            .and_then(|f| f.take(64 * 1024 + 1).read_to_end(&mut bytes))
+            .and_then(|f| f.take((MAX_DRAFT_BYTES + 1) as u64).read_to_end(&mut bytes))
         {
             let (_, path) = file.keep()?;
             bail!(
@@ -500,7 +488,7 @@ impl App {
                 path.display()
             )
         }
-        if bytes.len() > 64 * 1024 {
+        if bytes.len() > MAX_DRAFT_BYTES {
             let (_, path) = file.keep()?;
             bail!(
                 "Edited draft exceeds 64 KiB; preserved at {}",
@@ -517,7 +505,7 @@ impl App {
                 )
             }
         };
-        if text.lines().count() > 9999 {
+        if text.split('\n').count() > MAX_EDITOR_LINES {
             let (_, path) = file.keep()?;
             bail!(
                 "Edited draft exceeds the supported line limit; preserved at {}",
@@ -542,7 +530,6 @@ impl App {
 
     pub(super) fn error(&mut self, error: impl std::fmt::Display) {
         self.notice = plain(&format!("{error}"));
-        self.dirty = true;
     }
     pub(super) fn selected_thread(&self) -> Option<&Thread> {
         self.visible
@@ -570,13 +557,11 @@ impl App {
             )
         })
     }
-    pub(super) fn text(&self) -> String {
-        self.composer.lines().join("\n")
+    pub(super) fn text(&self) -> &str {
+        &self.composer
     }
     pub(super) fn replace_text(&mut self, text: String) {
-        self.composer = ui::editor(&text, &self.theme, "Write a message…");
-        self.composer.move_cursor(CursorMove::Bottom);
-        self.composer.move_cursor(CursorMove::End);
+        self.composer = text;
         self.changed_draft();
     }
     pub(super) fn changed_draft(&mut self) {
@@ -586,10 +571,9 @@ impl App {
                 .draft_version
                 .max(cache.get(&key).map(|(v, _)| *v).unwrap_or(0))
                 .saturating_add(1);
-            cache.insert(key, (self.draft_version, self.text()));
+            cache.insert(key, (self.draft_version, self.text().to_owned()));
             self.save_at = Some(Instant::now() + Duration::from_millis(200));
         }
-        self.dirty = true;
     }
     pub(super) fn flush_draft(&mut self) -> Result<()> {
         self.save_at = None;
@@ -603,17 +587,17 @@ impl App {
                 .get(&format!("{env}/{}", active.thread))
                 .is_some_and(|(version, text)| *version > self.draft_version && text.is_empty())
             {
-                self.composer = ui::editor("", &self.theme, "Write a message…");
+                self.composer.clear();
                 self.draft_version = cache[&format!("{env}/{}", active.thread)].0;
                 self.draft_error.clear();
                 return Ok(());
             }
             cache.insert(
                 format!("{env}/{}", active.thread),
-                (self.draft_version, text.clone()),
+                (self.draft_version, text.to_owned()),
             );
             self.state
-                .set_draft(env, &active.thread, &text)
+                .set_draft(env, &active.thread, text)
                 .context("Draft could not be saved; keep this client open")?;
         }
         self.draft_error.clear();
@@ -732,7 +716,6 @@ impl App {
         } else {
             "Refreshing native conversation metadata…".into()
         };
-        self.dirty = true;
         Ok(())
     }
     fn refresh_profile(
@@ -842,7 +825,6 @@ impl App {
             })
             .unwrap_or(self.selected)
             .min(self.visible.len().saturating_sub(1));
-        self.dirty = true;
     }
     pub(super) fn open(&mut self, profile: usize, thread: String) -> Result<()> {
         self.preserve_workspace_position()?;
@@ -871,11 +853,9 @@ impl App {
             None => Some((profile, thread.clone(), None)),
         };
         if let Some(old) = self.active.take() {
-            let key = format!("{}\0{}", old.profile, old.thread);
-            self.return_positions.insert(
-                key,
-                (self.transcript_scroll, self.follow, self.composer.clone()),
-            );
+            let key = domain::thread_key(old.profile, &old.thread);
+            self.return_positions
+                .insert(key, (self.transcript_scroll, self.follow));
             if let Some(c) = old.connection {
                 c.close();
             }
@@ -905,17 +885,14 @@ impl App {
             cache.insert(key, (version, saved.clone()));
             (saved, version)
         };
-        let key = format!("{profile}\0{thread}");
+        let key = domain::thread_key(profile, &thread);
         let restored = self.return_positions.remove(&key);
-        self.composer = ui::editor(&saved, &self.theme, "Write a message…");
+        self.composer = saved;
         self.transcript_scroll = 0;
         self.follow = true;
-        if let Some((scroll, follow, editor)) = restored {
+        if let Some((scroll, follow)) = restored {
             self.transcript_scroll = scroll;
             self.follow = follow;
-            if editor.lines().join("\n") == saved {
-                self.composer = editor;
-            }
         }
         self.draft_version = version;
         let summary = self
@@ -946,7 +923,6 @@ impl App {
         self.dialog = None;
         self.request_edit = None;
         self.focus = Focus::Composer;
-        self.dirty = true;
         self.recents.retain(|(p, t)| *p != profile || t != &thread);
         self.recents.push_front((profile, thread));
         self.recents.truncate(32);
@@ -1269,13 +1245,11 @@ impl App {
                 self.observe_completion()?;
                 self.restore_reading_position_if_ready();
                 self.observe_receipt();
-                self.dirty = true;
             }
             Background::Disconnected { generation } => {
                 if let Some(a) = self.active.as_mut().filter(|a| a.generation == generation) {
                     a.status = "Disconnected · use Reconnect".into();
                     a.hello["writesEnabled"] = json!(false);
-                    self.dirty = true;
                 }
             }
             Background::Read {
@@ -1291,7 +1265,6 @@ impl App {
                     Ok(value) => self.read_result(kind, value)?,
                     Err(error) => {
                         self.notice = error;
-                        self.dirty = true;
                     }
                 }
             }
@@ -1302,7 +1275,7 @@ impl App {
                 fields,
                 result,
             } => match result {
-                Ok(value) => self.mutation_done(context, &id, &op, &fields, value)?,
+                Ok(value) => self.mutation_done(context, &id, op, &fields, value)?,
                 Err(error) => {
                     if let Some(receipt) = &mut self.receipt
                         && receipt["id"] == id
@@ -1437,7 +1410,6 @@ impl App {
         }
         self.follow = !earlier;
         self.transcript_scroll = 0;
-        self.dirty = true;
         Ok(())
     }
     pub(super) fn navigation_ack(&mut self, token: u64) -> bool {
@@ -1478,562 +1450,6 @@ impl App {
                 active.navigating = false;
                 active.navigation = None;
             }
-        }
-    }
-
-    pub(super) fn mutate(
-        &mut self,
-        profile: usize,
-        op: &str,
-        mut fields: Value,
-        retry: Option<String>,
-    ) -> Result<()> {
-        ensure!(
-            profile < self.environments.len() && wire::is_mutation(op),
-            "Unknown mutation source or operation"
-        );
-        ensure!(fields.is_object(), "Invalid mutation payload");
-        let env = self.environments[profile].clone();
-        let id = retry.clone().unwrap_or_else(wire::new_id);
-        let stop = if retry.is_some() {
-            let candidates: Vec<_> = self
-                .state
-                .pending_records()
-                .into_iter()
-                .filter(|p| p.environment_id == env.environment_id && p.record["id"] == id)
-                .collect();
-            ensure!(
-                candidates.len() == 1 && candidates[0].record["op"] == op,
-                "Original saved action changed or is unavailable; recovery cannot invent an operation"
-            );
-            candidates[0].stop // Includes a legacy Stop recorded in the ordinary lane.
-        } else {
-            op == "stop"
-        };
-        let existing = self.state.pending(&env.environment_id, stop);
-        ensure!(
-            existing.is_none()
-                || retry
-                    .as_ref()
-                    .is_some_and(|id| existing.as_ref().unwrap()["id"] == *id),
-            "This environment has an unresolved action. Open Recover before sending another."
-        );
-        if !stop && retry.is_none() {
-            self.flush_draft()?;
-        }
-        if retry.is_none() {
-            ensure!(
-                domain::valid_id(&string(&fields, "threadId")),
-                "Mutation needs an exact thread identity"
-            );
-            if op == "thread-action" {
-                let target = self
-                    .active_summary()
-                    .filter(|thread| {
-                        thread.profile == profile && thread.raw["id"] == fields["threadId"]
-                    })
-                    .or_else(|| {
-                        self.threads.iter().find(|thread| {
-                            thread.profile == profile && thread.raw["id"] == fields["threadId"]
-                        })
-                    })
-                    .context(
-                        "Refresh the displayed conversation before changing its disposition",
-                    )?;
-                ensure!(
-                    !flag(&target.raw, "_metadataStale")
-                        && target.inbox()["nativeRevision"] == fields["expectedRevision"]
-                        && !string(target.inbox(), "nativeRevision").is_empty(),
-                    "Native disposition revision changed; refresh before trying again"
-                );
-                ensure!(
-                    self.hosts[profile].error.is_empty(),
-                    "Host metadata unavailable; refresh before changing disposition"
-                );
-            } else if op != "launch-project" {
-                let active = self
-                    .active
-                    .as_ref()
-                    .context("Open the target conversation first")?;
-                ensure!(
-                    active.profile == profile && fields["threadId"] == active.thread,
-                    "Mutation target changed"
-                );
-                let connection = active
-                    .connection
-                    .as_ref()
-                    .context("Host connection is not ready")?;
-                ensure!(
-                    flag(&active.hello, "writesEnabled")
-                        && connection.is_verified()
-                        && !connection.is_closed(),
-                    "Host writes unavailable"
-                );
-                let snapshot = active
-                    .projection
-                    .snapshot()
-                    .context("Wait for a verified conversation snapshot")?;
-                let metadata = &snapshot.metadata;
-                if !matches!(op, "stop" | "answer") {
-                    ensure!(
-                        !active.navigating
-                            && !active.projection.needs_resnapshot
-                            && snapshot.is_live()
-                            && !matches!(
-                                active.status.as_str(),
-                                "Connecting"
-                                    | "Synchronizing"
-                                    | "Resynchronizing"
-                                    | "synchronizing"
-                                    | "disconnected"
-                            ),
-                        "Return to Latest before changing this conversation"
-                    );
-                }
-                if op == "stop" {
-                    ensure!(
-                        domain::valid_id(&string(&fields, "runId"))
-                            && fields["runId"] == metadata["activeRunId"],
-                        "The reviewed active run changed; refresh before Stop"
-                    );
-                }
-                if op == "answer" {
-                    ensure!(
-                        active
-                            .requests
-                            .iter()
-                            .any(|r| r["id"] == fields["requestId"]
-                                && r["revision"] == fields["revision"]
-                                && flag(r, "supported")),
-                        "Request changed; reopen its exact native offer"
-                    );
-                }
-                if env.allowed_provider_instance_ids.is_some() {
-                    match op {
-                        "send" | "launch" | "select-model" => {
-                            let selection = fields
-                                .get("modelSelection")
-                                .unwrap_or(&metadata["modelSelection"])
-                                .clone();
-                            crate::state::validate_selection(&selection)?;
-                            env.check_provider_instance(&string(&selection, "instanceId"))?;
-                            if fields.get("modelSelection").is_none()
-                                && matches!(op, "send" | "launch")
-                            {
-                                let capability = if op == "send" {
-                                    "messageModelOverride"
-                                } else {
-                                    "launchModelSelection"
-                                };
-                                ensure!(
-                                    flag(&active.hello["features"], capability),
-                                    "Provider policy requires exact native model selection support"
-                                );
-                                fields["modelSelection"] = selection;
-                            }
-                        }
-                        "answer"
-                            if !matches!(
-                                fields["decision"].as_str(),
-                                Some("decline" | "cancel")
-                            ) =>
-                        {
-                            let selection = &metadata["runtimeDetails"]["runModelSelection"];
-                            crate::state::validate_selection(selection).context("Provider policy requires a reported run selection before resuming this request")?;
-                            env.check_provider_instance(&string(selection, "instanceId"))?;
-                        }
-                        _ => {}
-                    }
-                }
-            } else if env.allowed_provider_instance_ids.is_some() {
-                crate::state::validate_selection(&fields["modelSelection"])?;
-                env.check_provider_instance(&string(&fields["modelSelection"], "instanceId"))?;
-            }
-        }
-        let op = op.to_owned();
-        let mut record = fields.clone();
-        record["id"] = json!(id);
-        record["op"] = json!(op);
-        record["environmentId"] = json!(env.environment_id);
-        if retry.is_some() {
-            ensure!(
-                existing.as_ref() == Some(&record),
-                "Recovery must retain the exact original payload and lane"
-            );
-        }
-        let lane = (env.environment_id.clone(), stop);
-        {
-            let mut lanes = self.in_flight.lock().unwrap();
-            ensure!(
-                lanes.insert(lane.clone()),
-                "An action in this lane is awaiting acknowledgement"
-            );
-        }
-        let submitted_version = self.draft_version;
-        let saved = if op == "send" && retry.is_none() {
-            // Hold the autosave cache lock across the durable handoff so an old
-            // save cannot resurrect submitted text as the next draft.
-            let key = format!("{}/{}", env.environment_id, string(&fields, "threadId"));
-            let mut cache = self.draft_cache.lock().unwrap();
-            let saved = self
-                .state
-                .save_send_detaching_draft(&env.environment_id, record);
-            if saved.is_ok() {
-                self.draft_version = self.draft_version.saturating_add(1);
-                cache.insert(key, (self.draft_version, String::new()));
-                self.composer = ui::editor("", &self.theme, "Write a message…");
-                self.save_at = None;
-            }
-            saved
-        } else {
-            self.state.save_pending(&env.environment_id, stop, record)
-        };
-        if let Err(error) = saved {
-            self.in_flight.lock().unwrap().remove(&lane);
-            return Err(error);
-        }
-        let active = self.active.as_ref().filter(|a| a.profile == profile);
-        let reusable = active
-            .and_then(|a| a.connection.as_ref())
-            .filter(|c| c.is_verified() && !c.is_closed())
-            .cloned();
-        let verified_hello = active.map(|a| a.hello.clone()).unwrap_or(Value::Null);
-        let tx = self.tx.clone();
-        let state = self.state.clone();
-        let cache = self.draft_cache.clone();
-        let lanes = self.in_flight.clone();
-        if op == "send"
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.profile == profile && fields["threadId"] == a.thread)
-        {
-            self.receipt = Some(
-                json!({"id":id,"threadId":fields["threadId"],"messageId":format!("{id}:message"),"phase":"Sending"}),
-            );
-        }
-        self.notice = format!("{op} awaiting native acknowledgement");
-        self.dirty = true;
-        let context = MutationContext {
-            generation: self.generation,
-            profile,
-            draft_version: if op == "send" && retry.is_none() {
-                Some(submitted_version)
-            } else {
-                None
-            },
-        };
-        thread::spawn(move || {
-            let mut attempted = false;
-            let result = (|| -> Result<Value> {
-                let owned = reusable.is_none();
-                let connection = if let Some(c) = reusable {
-                    c
-                } else {
-                    Connection::start(env.clone())?
-                };
-                let result = (|| -> Result<Value> {
-                    let hello = if owned {
-                        connection.hello()?
-                    } else {
-                        verified_hello
-                    };
-                    ensure!(
-                        flag(&hello, "writesEnabled"),
-                        "Host writes unavailable; original operation remains saved"
-                    );
-                    if retry.is_none() {
-                        let capability = match op.as_str() {
-                            "launch-project" | "thread-action" => Some("nativeWorkflows"),
-                            "select-model" => Some("modelSelection"),
-                            "send" if fields.get("modelSelection").is_some() => {
-                                Some("messageModelOverride")
-                            }
-                            "launch" if fields.get("modelSelection").is_some() => {
-                                Some("launchModelSelection")
-                            }
-                            _ => None,
-                        };
-                        if let Some(capability) = capability {
-                            ensure!(
-                                flag(&hello["features"], capability),
-                                "This host does not advertise {capability}"
-                            );
-                        }
-                        if op == "thread-action"
-                            && matches!(
-                                fields["action"].as_str(),
-                                Some("navigation-pin" | "navigation-unpin")
-                            )
-                        {
-                            ensure!(
-                                flag(&hello["features"], "navigationPins"),
-                                "Navigation Pin is unavailable: this host has no verified thread.tag.set contract"
-                            );
-                        }
-                    }
-                    attempted = true;
-                    match connection.request(&op, fields.clone(), Some(&id)) {
-                        Err(error) => {
-                            if retry.is_none() && !error.uncertain {
-                                state.reject_pending(&env.environment_id, stop, &id)?;
-                            }
-                            Err(error.into())
-                        }
-                        Ok(value) => {
-                            let mut identity = fields.clone();
-                            identity["id"] = json!(id);
-                            identity["environmentId"] = json!(env.environment_id);
-                            validate_ack(&op, &identity, &value)?;
-                            let thread = string(&fields, "threadId");
-                            let message =
-                                if matches!(op.as_str(), "send" | "launch" | "launch-project") {
-                                    string(&fields, "message")
-                                } else {
-                                    String::new()
-                                };
-                            let mut cached = cache.lock().unwrap();
-                            let key = format!("{}/{}", env.environment_id, thread);
-                            let preserved = if op == "send" {
-                                cached
-                                    .get(&key)
-                                    .filter(|(version, _)| context.draft_version != Some(*version))
-                                    .map(|(_, text)| text.clone())
-                                    .or_else(|| {
-                                        retry
-                                            .is_some()
-                                            .then(|| state.draft(&env.environment_id, &thread))
-                                    })
-                            } else {
-                                None
-                            };
-                            // Receipt, recall, override retirement and newer human
-                            // input commit together: no crash window between files.
-                            state.acknowledge_preserving_draft(
-                                &env.environment_id,
-                                stop,
-                                &id,
-                                &thread,
-                                &message,
-                                preserved.as_deref(),
-                            )?;
-                            if op == "send"
-                                && let Some((version, text)) = cached.get_mut(&key)
-                                && context.draft_version == Some(*version)
-                                && text == &message
-                                && !message.is_empty()
-                            {
-                                text.clear();
-                                *version = version.saturating_add(1);
-                            }
-                            Ok(value)
-                        }
-                    }
-                })();
-                if owned {
-                    connection.close();
-                }
-                result
-            })();
-            let result = if result.is_err() && !attempted && retry.is_none() {
-                match state.reject_pending(&env.environment_id, stop, &id) {
-                    Ok(()) => result,
-                    Err(e) => {
-                        Err(e.context("Pre-dispatch failure; recovery state could not be retired"))
-                    }
-                }
-            } else {
-                result
-            };
-            lanes.lock().unwrap().remove(&lane);
-            let result = result.map_err(|e| {
-                format!(
-                    "{e:#}{}",
-                    if state.pending(&env.environment_id, stop).is_some() {
-                        " · original operation saved; Recover for explicit reconciliation"
-                    } else {
-                        ""
-                    }
-                )
-            });
-            let _ = tx.send(Background::Mutation {
-                context,
-                id,
-                op,
-                fields,
-                result,
-            });
-        });
-        Ok(())
-    }
-
-    fn mutation_done(
-        &mut self,
-        context: MutationContext,
-        id: &str,
-        op: &str,
-        fields: &Value,
-        value: Value,
-    ) -> Result<()> {
-        let MutationContext {
-            generation,
-            profile,
-            draft_version,
-        } = context;
-        if op == "send"
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.profile == profile && fields["threadId"] == a.thread)
-        {
-            // Only the submitted edit generation may be cleared. A new draft
-            // with identical bytes is still new human input, not this receipt.
-            if draft_version == Some(self.draft_version) && self.text() == string(fields, "message")
-            {
-                self.composer = ui::editor("", &self.theme, "Write a message…");
-                self.changed_draft();
-            }
-            if let Some(receipt) = &mut self.receipt
-                && receipt["id"] == id
-            {
-                receipt["phase"] = json!("Accepted by T3");
-                receipt["sequence"] = value["sequence"].clone();
-            }
-        }
-        self.notice = if op == "stop" {
-            "Stop accepted · native queue held".into()
-        } else {
-            format!("{op} accepted by T3")
-        };
-        if matches!(op, "launch" | "launch-project") {
-            let thread = string(&value, "threadId");
-            let current = self.launch.as_ref().is_none_or(|l| {
-                l.profile == profile
-                    && l.project["id"] == fields["projectId"]
-                    && l.title == string(fields, "title")
-                    && l.message == string(fields, "message")
-                    && l.selection == fields["modelSelection"]
-                    && l.defaults["revision"] == fields["defaultsRevision"]
-                    && l.workspace.as_deref() == fields.get("workspaceMode").and_then(Value::as_str)
-            });
-            if current && generation == self.generation && self.dialog.is_none() {
-                self.launch = None;
-                self.open(profile, thread)?;
-            } else {
-                self.notice = format!(
-                    "Conversation created on {}: {}",
-                    self.environments[profile].label, thread
-                );
-            }
-        }
-        if op == "thread-action" {
-            self.apply_action_metadata(profile, fields, &value);
-        } else if matches!(op, "launch" | "launch-project") {
-            self.refresh(false, false)?;
-        }
-        if op == "select-model"
-            && self
-                .active
-                .as_ref()
-                .is_some_and(|a| a.profile == profile && fields["threadId"] == a.thread)
-        {
-            self.navigate(false)?;
-        }
-        self.observe_receipt();
-        self.dirty = true;
-        Ok(())
-    }
-    fn apply_action_metadata(&mut self, profile: usize, fields: &Value, value: &Value) {
-        let metadata = &value["metadata"];
-        let thread = string(fields, "threadId");
-        let fresh = (|| -> Result<Thread> {
-            ensure!(
-                metadata["status"] == "fresh"
-                    && metadata["environmentId"] == self.environments[profile].environment_id
-                    && metadata["threadId"] == thread,
-                "Affected metadata is stale or belongs to another source"
-            );
-            let row = Thread::parse(profile, metadata["row"].clone())?;
-            ensure!(
-                row.id == thread && !string(row.inbox(), "nativeRevision").is_empty(),
-                "Affected metadata has no exact native revision"
-            );
-            Ok(row)
-        })()
-        .ok();
-        let host = &mut self.hosts[profile];
-        // A page begun before this snapshot cannot put old disposition back.
-        // Preserve a user's pending query and rerun that read only.
-        let pending = if host.loading {
-            host.generation += 1;
-            host.loading = false;
-            host.queued.take().or_else(|| host.request.take())
-        } else {
-            None
-        };
-        for row in &mut host.page.threads {
-            if row.id == thread {
-                if let Some(fresh) = &fresh {
-                    *row = fresh.clone();
-                } else {
-                    row.raw["_metadataStale"] = json!(true);
-                }
-            }
-        }
-        if let Some(active) = self
-            .active
-            .as_mut()
-            .filter(|active| active.profile == profile && active.thread == thread)
-        {
-            if let Some(fresh) = &fresh {
-                active.summary = Some(fresh.clone());
-            } else if let Some(row) = &mut active.summary {
-                row.raw["_metadataStale"] = json!(true);
-            }
-        }
-        if fresh.is_none() {
-            self.notice = "Action accepted by T3 · source metadata stale; Refresh before another disposition action".into();
-        }
-        self.rebuild();
-        if let Some((append, search, query, refresh_loaded)) = pending
-            && let Err(error) = self.refresh_profile(profile, append, search, query, refresh_loaded)
-        {
-            self.hosts[profile].error = error.to_string();
-        }
-    }
-
-    fn observe_receipt(&mut self) {
-        let Some(receipt) = &mut self.receipt else {
-            return;
-        };
-        let Some(a) = &self.active else { return };
-        let Some(s) = a.projection.snapshot() else {
-            return;
-        };
-        if receipt["threadId"] != a.thread || !flag(&s.metadata, "live") {
-            return;
-        }
-        if s.metadata["runtimeDetails"]["runMessageId"] == receipt["messageId"]
-            && receipt["messageId"].is_string()
-        {
-            receipt["phase"] = json!(match s.metadata["runtimeDetails"]["status"]
-                .as_str()
-                .unwrap_or("")
-            {
-                "completed" => "Response completed",
-                "failed" => "Run failed",
-                "interrupted" | "cancelled" => "Run interrupted",
-                "running" | "starting" | "preparing" => "Responding",
-                "waiting" => "Waiting for input",
-                _ => "Native run observed",
-            });
-        } else if s
-            .items
-            .iter()
-            .any(|row| row.message_id.as_deref() == receipt["messageId"].as_str())
-            && receipt["phase"] == "Accepted by T3"
-        {
-            receipt["phase"] = json!("Message observed · awaiting native run");
         }
     }
 
@@ -2122,9 +1538,7 @@ impl App {
                 ),
                 multiline: matches!(
                     d.kind,
-                    DialogKind::Text(
-                        InputTarget::Question | InputTarget::LaunchMessage | InputTarget::Batch
-                    )
+                    DialogKind::Text(InputTarget::Question | InputTarget::LaunchMessage)
                 ),
                 footer: d.footer.clone(),
                 action_stamp: identity.finish(),
@@ -2142,23 +1556,17 @@ impl App {
         let rows = self
             .visible
             .iter()
-            .map(|(i, depth)| {
+            .map(|(i, _)| {
                 let t = &self.threads[*i];
                 ui::ThreadView {
                     key: t.key(),
                     title: t.title.clone(),
-                    subtitle: format!(
-                        "{} / {}{}",
-                        self.environments[t.profile].label,
-                        t.project,
-                        if t.kind() == "fork" { " · fork" } else { "" }
-                    ),
+                    source: self.row_source(t),
                     status: if t.status != "failed" && t.attention() {
                         "needs_input".into()
                     } else {
                         t.status.clone()
                     },
-                    depth: *depth,
                     pinned: t.pinned(),
                     section: self.open_section(t).into(),
                 }
@@ -2172,9 +1580,11 @@ impl App {
                     s.items
                         .iter()
                         .map(|r| ui::MessageView {
-                            key: format!(
-                                "{}\0{}\0{}\0{}",
-                                a.profile, a.thread, a.generation, r.key
+                            key: workspace::transcript_key(
+                                a.profile,
+                                &a.thread,
+                                a.generation,
+                                &r.key,
                             ),
                             role: match r.kind.as_str() {
                                 "user_message" => "You",
@@ -2276,25 +1686,14 @@ impl App {
         inspector.push(("Browsing".into(), self.workspace_scope_label()));
         ui::View {
             title,
-            mode: self.mode,
-            focus: self.focus,
-            layout: self.layout,
             theme: self.theme.clone(),
-            filter: self.filter.clone(),
             lane: self.lane.clone(),
             rows,
             selected: self.selected,
-            completed_count: self.completed_count,
-            completed_collapsed: self.completed_collapsed,
             messages,
             transcript_scroll: self.transcript_scroll,
             follow: self.follow,
             status,
-            hint: if self.filtering {
-                "Filter loaded titles · Enter done · Ctrl+F search server · Esc clear".into()
-            } else {
-                match self.focus{Focus::Navigator=>"↑↓ select · Enter open · Ctrl+T settle / unsettle · c Completed · Alt+H help",Focus::Composer=>"Enter newline · Ctrl+] send · Ctrl+S stop · Ctrl+T settle · Alt+H help",Focus::Transcript=>"↑↓ scroll · [ earlier · ] latest · Ctrl+T settle · Alt+H help",Focus::Inspector=>"Ctrl+P commands · Ctrl+T settle · Alt+H help"}.into()
-            },
             notice,
             inspector,
             requests,
@@ -2314,77 +1713,4 @@ fn lifecycle_key(projection: &Projection) -> Option<Value> {
             .collect::<Vec<_>>(),
         s.metadata["navigationPinned"]
     ]))
-}
-
-pub(super) fn validate_ack(op: &str, fields: &Value, value: &Value) -> Result<()> {
-    ensure!(
-        value.is_object(),
-        "Unrecognized acknowledgement; operation remains saved"
-    );
-    if matches!(op, "launch" | "launch-project") {
-        let expected = if op == "launch-project" {
-            string(fields, "newThreadId")
-        } else {
-            fields
-                .get("newThreadId")
-                .and_then(Value::as_str)
-                .unwrap_or_else(|| fields["id"].as_str().unwrap_or(""))
-                .to_owned()
-        };
-        ensure!(
-            domain::valid_id(&expected) && value["threadId"] == expected,
-            "Launch acknowledgement changed its exact thread identity; operation remains saved"
-        );
-    } else {
-        ensure!(
-            value["sequence"]
-                .as_u64()
-                .is_some_and(|v| v <= 9_007_199_254_740_991),
-            "Unrecognized acknowledgement sequence; operation remains saved"
-        );
-    }
-    if op == "answer" {
-        let source = crate::attention::Source {
-            environment_id: string(fields, "environmentId"),
-            thread_id: string(fields, "threadId"),
-            request_id: string(fields, "requestId"),
-            revision: string(fields, "revision"),
-        };
-        ensure!(
-            crate::attention::acknowledged(&source, &string(fields, "id"), value),
-            "Answer acknowledgement changed source, revision or operation; original operation remains saved"
-        );
-    }
-    if op == "thread-action" {
-        ensure!(
-            value["threadId"] == fields["threadId"] && value["action"] == fields["action"],
-            "Native action acknowledgement changed its target"
-        );
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn acknowledgements_cannot_retarget() {
-        assert!(
-            validate_ack(
-                "launch-project",
-                &json!({"newThreadId":"a"}),
-                &json!({"threadId":"b"})
-            )
-            .is_err()
-        );
-        assert!(
-            validate_ack(
-                "thread-action",
-                &json!({"threadId":"a","action":"settle"}),
-                &json!({"sequence":2,"threadId":"a","action":"unsettle"})
-            )
-            .is_err()
-        );
-        assert!(validate_ack("send", &json!({}), &json!({"sequence":-1})).is_err());
-    }
 }

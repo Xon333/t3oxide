@@ -1,5 +1,6 @@
 //! Bounded companion-v1 NDJSON transport. A connection owns only its adapter process.
 use crate::config::{Environment, valid_id};
+use crate::operation::Mutation;
 use anyhow::{Context, Result};
 use crossbeam_channel::{Receiver, Sender, bounded};
 use serde::{Deserialize, Serialize};
@@ -250,29 +251,25 @@ impl Connection {
         id: Option<&str>,
         timeout: Duration,
     ) -> Reply {
-        let mutation = is_mutation(op);
-        if !matches!(
-            op,
-            "hello"
-                | "list"
-                | "watch"
-                | "history"
-                | "models"
-                | "activity"
-                | "inspect-item"
-                | "select-model"
-                | "send"
-                | "stop"
-                | "answer"
-                | "launch"
-                | "projects"
-                | "launch-defaults"
-                | "launch-project"
-                | "thread-action"
-                | "thread-review"
-                | "thread-preview"
-                | "native-defaults"
-        ) {
+        let mutation = Mutation::parse(op);
+        let cancellable = mutation.is_none() && op != "hello";
+        if mutation.is_none()
+            && !matches!(
+                op,
+                "hello"
+                    | "list"
+                    | "watch"
+                    | "history"
+                    | "models"
+                    | "activity"
+                    | "inspect-item"
+                    | "projects"
+                    | "launch-defaults"
+                    | "thread-review"
+                    | "thread-preview"
+                    | "native-defaults"
+            )
+        {
             return Err(Fault::new(
                 "invalid_request",
                 "unsupported companion operation",
@@ -286,14 +283,14 @@ impl Connection {
                 false,
             ));
         }
-        if mutation && !self.inner.writable.load(Ordering::Acquire) {
+        if mutation.is_some() && !self.inner.writable.load(Ordering::Acquire) {
             return Err(Fault::new(
                 "read_only",
                 "this verified environment has not enabled human mutations",
                 false,
             ));
         }
-        if mutation && id.is_none() {
+        if mutation.is_some() && id.is_none() {
             return Err(Fault::new(
                 "invalid_request",
                 "mutations require an explicit durable operation identity",
@@ -338,7 +335,7 @@ impl Connection {
                     false,
                 ));
             }
-            let stop = op == "stop";
+            let stop = mutation == Some(Mutation::Stop);
             let count = queues.pending.values().filter(|p| p.stop == stop).count();
             if queues.pending.contains_key(&id)
                 || (stop && (count >= 1 || queues.stop_writes >= 1))
@@ -355,8 +352,8 @@ impl Connection {
                 Pending {
                     reply,
                     stop,
-                    mutation,
-                    cancellable: is_read(op),
+                    mutation: mutation.is_some(),
+                    cancellable,
                 },
             );
             let frame = Frame { bytes, stop };
@@ -374,7 +371,7 @@ impl Connection {
             Err(_) => match response.try_recv() {
                 Ok(result) => result,
                 Err(_) => {
-                    if is_read(op) {
+                    if cancellable {
                         self.cancel_read(&id);
                     }
                     Err(Fault::new(
@@ -383,12 +380,12 @@ impl Connection {
                         } else {
                             "timeout"
                         },
-                        if mutation {
+                        if mutation.is_some() {
                             "no acknowledgement; acceptance is unknown—recover only the saved operation ID"
                         } else {
                             "read did not complete; refresh to acquire current native state"
                         },
-                        mutation,
+                        mutation.is_some(),
                     ))
                 }
             },
@@ -451,16 +448,6 @@ impl Connection {
         queues.regular_writes += 1;
         let _ = self.inner.wake.try_send(());
     }
-}
-
-pub fn is_mutation(op: &str) -> bool {
-    matches!(
-        op,
-        "send" | "stop" | "answer" | "launch" | "select-model" | "launch-project" | "thread-action"
-    )
-}
-fn is_read(op: &str) -> bool {
-    op != "hello" && !is_mutation(op)
 }
 
 fn finish(inner: &Inner, fault: Fault) {

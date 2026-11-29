@@ -18,7 +18,6 @@ impl App {
             kind: DialogKind::Menu,
             footer: "↑↓ choose · Enter select · Esc back".into(),
         });
-        self.dirty = true;
     }
     pub(super) fn detail(&mut self, title: impl Into<String>, text: impl Into<String>) {
         let title = title.into();
@@ -34,7 +33,6 @@ impl App {
             kind: DialogKind::Detail,
             footer: "↑↓ scroll · Esc close".into(),
         });
-        self.dirty = true;
     }
     pub(super) fn text_dialog(
         &mut self,
@@ -43,7 +41,7 @@ impl App {
         target: InputTarget,
         text: String,
     ) {
-        self.modal_editor = ui::editor(&text, &self.theme, "Type here…");
+        self.modal_editor = text;
         self.dialog = Some(Dialog {
             title: title.into(),
             description: description.into(),
@@ -54,10 +52,9 @@ impl App {
             kind: DialogKind::Text(target),
             footer: "Ctrl+] save · Esc back".into(),
         });
-        self.dirty = true;
     }
     pub(super) fn palette(&mut self) {
-        self.modal_editor = ui::editor("", &self.theme, "Find an action…");
+        self.modal_editor.clear();
         self.dialog = Some(Dialog {
             title: "Commands".into(),
             description: String::new(),
@@ -69,14 +66,13 @@ impl App {
             footer: "↑↓ choose · Enter run · Esc close".into(),
         });
         self.filter_palette();
-        self.dirty = true;
     }
     pub(super) fn filter_palette(&mut self) {
         use nucleo_matcher::{
             Config, Matcher, Utf32Str,
             pattern::{AtomKind, CaseMatching, Normalization, Pattern},
         };
-        let query = self.modal_editor.lines().join(" ");
+        let query = self.modal_editor.replace('\n', " ");
         let pattern = Pattern::new(
             &query,
             CaseMatching::Ignore,
@@ -123,13 +119,11 @@ impl App {
             dialog.selected = 0;
             dialog.scroll = 0;
         }
-        self.dirty = true;
     }
 
     pub(super) fn dispatch(&mut self, intent: Intent) -> Result<()> {
         self.preserve_workspace_position()?;
         self.dialog = None;
-        self.dirty = true;
         match intent {
             Intent::Workspace(action) => self.workspace_dispatch(action)?,
             Intent::Command(command) => self.command(&command)?,
@@ -153,7 +147,6 @@ impl App {
                     self.theme = old;
                     return Err(e);
                 }
-                ui::style_editor(&mut self.composer, &self.theme);
             }
             Intent::Layout(layout) => self.layout = layout,
             Intent::Open(profile, thread) => self.open(profile, thread)?,
@@ -206,7 +199,7 @@ impl App {
                 self.ensure_request(&request)?;
                 let a = self.active.as_ref().unwrap();
                 let fields = json!({"threadId":a.thread,"requestId":request["id"],"revision":request["revision"],"decision":decision});
-                self.mutate(a.profile, "answer", fields, None)?;
+                self.mutate(a.profile, Mutation::Answer, fields, None)?;
             }
             Intent::QuestionOption(value) => self.question_option(value)?,
             Intent::QuestionNext => self.question_next()?,
@@ -221,9 +214,9 @@ impl App {
                 profile,
                 op,
                 fields,
-            } => self.mutate(profile, &op, fields, None)?,
-            Intent::ReviewRecovery(record, stop) => self.review_saved_action(record, stop)?,
-            Intent::RecoveryPayload(record, stop) => {
+            } => self.mutate(profile, op, fields, None)?,
+            Intent::ReviewRecovery(record, lane) => self.review_saved_action(record, lane)?,
+            Intent::RecoveryPayload(record, lane) => {
                 let payload = serde_json::to_string_pretty(&record)?;
                 self.menu(
                     "Original action",
@@ -231,15 +224,15 @@ impl App {
                     vec![Choice::new(
                         "Back",
                         "",
-                        Intent::ReviewRecovery(record, stop),
+                        Intent::ReviewRecovery(record, lane),
                     )],
                 );
                 if let Some(dialog) = &mut self.dialog {
                     dialog.detail = format!("```json\n{payload}\n```");
                 }
             }
-            Intent::Recover(record, stop) => self.retry_record(record, stop)?,
-            Intent::Forget(record, stop) => {
+            Intent::Recover(record, lane) => self.retry_record(record, lane)?,
+            Intent::Forget(record, lane) => {
                 let env = string(&record, "environmentId");
                 let id = string(&record, "id");
                 ensure!(
@@ -247,14 +240,14 @@ impl App {
                         .in_flight
                         .lock()
                         .unwrap()
-                        .contains(&(env.clone(), stop)),
+                        .contains(&(env.clone(), lane)),
                     "Action is still awaiting acknowledgement"
                 );
                 ensure!(
-                    self.state.pending(&env, stop).as_ref() == Some(&record),
+                    self.state.pending(&env, lane).as_ref() == Some(&record),
                     "Saved action changed; reopen Recovery"
                 );
-                self.state.clear_pending(&env, stop, &id)?;
+                self.state.clear_pending(&env, lane, &id)?;
                 self.notice =
                     "Local recovery record cleared after review. Native state is unchanged.".into();
             }
@@ -436,7 +429,6 @@ impl App {
             "new-same" => self.begin_new(NewPurpose::Same)?,
             "destination" => self.destination_menu()?,
             "native-defaults" => self.begin_new(NewPurpose::NativeDefaults)?,
-            "batch" | "file-many" => self.begin_new(NewPurpose::Batch)?,
             "batch-receipts" => self.batch_receipts()?,
             "send" | "literal-send" => self.send_draft()?,
             "stop" => {
@@ -448,7 +440,7 @@ impl App {
                 );
                 self.mutate(
                     a.profile,
-                    "stop",
+                    Mutation::Stop,
                     json!({"threadId": a.thread, "runId": run}),
                     None,
                 )?;
@@ -597,7 +589,6 @@ impl App {
                     )?;
                 }
             }
-            "presets" => self.presets()?,
             "runtime" => {
                 let m = self.metadata();
                 self.detail("Effective runtime", format!(
@@ -672,14 +663,13 @@ impl App {
                 "Unknown action /{name}; Ctrl+P lists supported actions"
             ),
         }
-        self.dirty = true;
         Ok(())
     }
 
     fn send_draft(&mut self) -> Result<()> {
         let text = self.text();
         ensure!(
-            !text.trim().is_empty() && text.len() <= 64 * 1024,
+            !text.trim().is_empty() && text.len() <= MAX_DRAFT_BYTES,
             "Message must contain text and fit 64 KiB"
         );
         let a = self.active.as_ref().context("Open a conversation first")?;
@@ -698,7 +688,7 @@ impl App {
             fields["modelSelection"] = selection["selection"].clone();
             fields["modelOverrideId"] = selection["id"].clone();
         }
-        self.mutate(profile, "send", fields, None)
+        self.mutate(profile, Mutation::Send, fields, None)
     }
     fn thread_action(&mut self, name: &str) -> Result<()> {
         let t = if self.focus == Focus::Navigator {
@@ -729,7 +719,7 @@ impl App {
         let title = t.title.clone();
         if matches!(action, "settle" | "unsettle") {
             self.flush_draft()?;
-            return self.mutate(profile, "thread-action", fields, None);
+            return self.mutate(profile, Mutation::ThreadAction, fields, None);
         }
         let disposition = match action {
             "settle" => {
@@ -758,7 +748,7 @@ impl App {
                     },
                     Intent::Confirm {
                         profile,
-                        op: "thread-action".into(),
+                        op: Mutation::ThreadAction,
                         fields,
                     },
                 ),
@@ -786,7 +776,7 @@ impl App {
                         recovery_action_name(&string(&record, "op"))
                     ),
                     string(&record, "threadId"),
-                    Intent::ReviewRecovery(record, pending.stop),
+                    Intent::ReviewRecovery(record, pending.lane),
                 )
             })
             .collect::<Vec<_>>();
@@ -800,10 +790,10 @@ impl App {
         }
         Ok(())
     }
-    fn review_saved_action(&mut self, record: Value, stop: bool) -> Result<()> {
+    fn review_saved_action(&mut self, record: Value, lane: PendingLane) -> Result<()> {
         let environment = string(&record, "environmentId");
         ensure!(
-            self.state.pending(&environment, stop).as_ref() == Some(&record),
+            self.state.pending(&environment, lane).as_ref() == Some(&record),
             "Saved action changed; reopen Recovery"
         );
         let mut choices = vec![Choice::new("Keep saved", "", Intent::Close)];
@@ -815,18 +805,18 @@ impl App {
             choices.push(Choice::new(
                 "Check or retry original action",
                 "Use its saved ID and exact payload",
-                Intent::Recover(record.clone(), stop),
+                Intent::Recover(record.clone(), lane),
             ));
         }
         choices.push(Choice::new(
             "Inspect exact payload",
             "",
-            Intent::RecoveryPayload(record.clone(), stop),
+            Intent::RecoveryPayload(record.clone(), lane),
         ));
         choices.push(Choice::new(
             "Clear local record",
             "After checking T3; native work is unchanged",
-            Intent::Forget(record.clone(), stop),
+            Intent::Forget(record.clone(), lane),
         ));
         self.menu(
             recovery_action_name(&string(&record, "op")),
@@ -843,10 +833,10 @@ impl App {
         }
         Ok(())
     }
-    fn retry_record(&mut self, record: Value, stop: bool) -> Result<()> {
+    fn retry_record(&mut self, record: Value, lane: PendingLane) -> Result<()> {
         let environment = string(&record, "environmentId");
         ensure!(
-            self.state.pending(&environment, stop).as_ref() == Some(&record),
+            self.state.pending(&environment, lane).as_ref() == Some(&record),
             "Saved action changed; reopen Recovery"
         );
         let profile = self
@@ -855,8 +845,14 @@ impl App {
             .position(|e| e.environment_id == environment)
             .context("Original environment is not configured; recovery cannot be retargeted")?;
         let id = string(&record, "id");
-        let op = string(&record, "op");
-        ensure!(!stop || op == "stop", "Saved operation lane mismatch");
+        let op = record["op"]
+            .as_str()
+            .and_then(Mutation::parse)
+            .context("Unsupported saved operation")?;
+        ensure!(
+            lane != PendingLane::Stop || op == Mutation::Stop,
+            "Saved operation lane mismatch"
+        );
         let mut fields = record;
         let object = fields
             .as_object_mut()
@@ -864,7 +860,7 @@ impl App {
         object.remove("id");
         object.remove("op");
         object.remove("environmentId");
-        self.mutate(profile, &op, fields, Some(id))
+        self.mutate(profile, op, fields, Some(id))
     }
     fn recall_menu(&mut self) -> Result<()> {
         let env = self.active_env()?.environment_id.clone();
