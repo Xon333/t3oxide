@@ -553,7 +553,7 @@ fn draw_transcript(
             items,
             top,
             follow,
-            content: state.transcript.content_height() as usize,
+            #[cfg(test)]
             visible: state.transcript.viewport_height() as usize,
             max,
             width: u16::try_from(rect.width.saturating_sub(4)).unwrap_or(u16::MAX),

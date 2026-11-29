@@ -18,7 +18,6 @@ impl App {
             kind: DialogKind::Menu,
             footer: "↑↓ choose · Enter select · Esc back".into(),
         });
-        self.dirty = true;
     }
     pub(super) fn detail(&mut self, title: impl Into<String>, text: impl Into<String>) {
         let title = title.into();
@@ -34,7 +33,6 @@ impl App {
             kind: DialogKind::Detail,
             footer: "↑↓ scroll · Esc close".into(),
         });
-        self.dirty = true;
     }
     pub(super) fn text_dialog(
         &mut self,
@@ -54,7 +52,6 @@ impl App {
             kind: DialogKind::Text(target),
             footer: "Ctrl+] save · Esc back".into(),
         });
-        self.dirty = true;
     }
     pub(super) fn palette(&mut self) {
         self.modal_editor = ui::editor("", &self.theme, "Find an action…");
@@ -69,7 +66,6 @@ impl App {
             footer: "↑↓ choose · Enter run · Esc close".into(),
         });
         self.filter_palette();
-        self.dirty = true;
     }
     pub(super) fn filter_palette(&mut self) {
         use nucleo_matcher::{
@@ -123,13 +119,11 @@ impl App {
             dialog.selected = 0;
             dialog.scroll = 0;
         }
-        self.dirty = true;
     }
 
     pub(super) fn dispatch(&mut self, intent: Intent) -> Result<()> {
         self.preserve_workspace_position()?;
         self.dialog = None;
-        self.dirty = true;
         match intent {
             Intent::Workspace(action) => self.workspace_dispatch(action)?,
             Intent::Command(command) => self.command(&command)?,
@@ -670,7 +664,6 @@ impl App {
                 "Unknown action /{name}; Ctrl+P lists supported actions"
             ),
         }
-        self.dirty = true;
         Ok(())
     }
 

@@ -178,16 +178,6 @@ impl App {
             "Completed"
         }
     }
-    #[cfg(test)]
-    pub(super) fn toggle_completed(&mut self) -> Result<()> {
-        self.completed_collapsed = !self.completed_collapsed;
-        if let Err(error) = self.save_ui() {
-            self.completed_collapsed = !self.completed_collapsed;
-            return Err(error);
-        }
-        self.rebuild();
-        Ok(())
-    }
     pub(super) fn observe_completion(&mut self) -> Result<()> {
         let Some((profile, thread, generation)) = self.opened_completion.as_ref() else {
             return Ok(());
@@ -419,7 +409,6 @@ impl App {
                 self.workspace.pending_jump = Some((source, key, expected, 0));
                 self.focus = Focus::Transcript;
                 self.follow = false;
-                self.dirty = true;
             }
             WorkspaceAction::Copy { label, text } => {
                 ensure!(
@@ -545,7 +534,6 @@ impl App {
             WorkspaceAction::BatchReceipt(id) => self.batch_receipt(&id)?,
             WorkspaceAction::ViewRemainingBatch(id) => self.view_remaining_batch(&id)?,
         }
-        self.dirty = true;
         Ok(())
     }
     pub(super) fn loaded_search(&mut self, text: &str) -> Result<()> {
@@ -621,8 +609,8 @@ impl App {
             .iter()
             .filter(|r| r.text.to_lowercase().contains(&query))
             .filter_map(|r| {
-                self.renderer
-                    .transcript_item_offset(&source.display_key(&r.key))
+                self.transcript_layout
+                    .item_offset(&source.display_key(&r.key))
                     .map(|offset| (r, offset))
             })
             .collect();
@@ -630,7 +618,7 @@ impl App {
         if previous {
             matches.reverse();
         }
-        let top = self.renderer.transcript_scroll();
+        let top = self.transcript_layout.top;
         let (row, _) = matches
             .iter()
             .find(|(_, offset)| {
@@ -1153,11 +1141,11 @@ impl App {
         };
         let source = ViewSource::active(self)?;
         let offset = if self.follow {
-            self.renderer.transcript_max_scroll()
+            self.transcript_layout.max
         } else {
             self.transcript_scroll
         };
-        let Some((display_key, inner)) = self.renderer.transcript_item_at(offset) else {
+        let Some((display_key, inner)) = self.transcript_layout.item_at(offset) else {
             return Ok(());
         };
         let prefix = source.display_key("");
@@ -1173,7 +1161,7 @@ impl App {
             source.thread
         ])
         .to_string();
-        let position = json!({"rowKey": key, "digest": digest(&row.text), "offset": inner.min(1_000_000), "width": self.hits.transcript.width, "follow": self.follow});
+        let position = json!({"rowKey": key, "digest": digest(&row.text), "offset": inner.min(1_000_000), "width": self.transcript_layout.width, "follow": self.follow});
         if self.state.snapshot()["rustReadingPositions"][&identity] == position {
             return Ok(());
         }
@@ -1220,7 +1208,8 @@ impl App {
             .iter()
             .find(|r| r.key == row_key && digest(&r.text) == string(&saved, "digest"))
         {
-            let offset = if saved["width"].as_u64() == Some(u64::from(self.hits.transcript.width)) {
+            let offset = if saved["width"].as_u64() == Some(u64::from(self.transcript_layout.width))
+            {
                 saved["offset"].as_u64().unwrap_or(0).min(1_000_000) as usize
             } else {
                 0

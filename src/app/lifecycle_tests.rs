@@ -456,8 +456,8 @@ fn explicit_verified_open_records_only_its_source_read_and_never_settles() {
 }
 
 #[test]
-fn settle_shortcut_targets_highlighted_source_without_detaching_the_draft() {
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+fn settle_action_targets_highlighted_source_without_detaching_the_draft() {
+    let mut surface = crate::slt_ui::SurfaceState::new();
     let mut fixture = Fixture::new(0);
     fixture.load_pages();
     fixture.open(0);
@@ -476,10 +476,10 @@ fn settle_shortcut_targets_highlighted_source_without_detaching_the_draft() {
         .unwrap();
     fixture
         .app
-        .input(Event::Key(KeyEvent::new(
-            KeyCode::Char('t'),
-            KeyModifiers::CONTROL,
-        )))
+        .surface_action(
+            crate::slt_ui::Action::Command("reviewed".into()),
+            &mut surface,
+        )
         .unwrap();
     let event = fixture.next_mutation();
     assert!(
@@ -508,10 +508,10 @@ fn settle_shortcut_targets_highlighted_source_without_detaching_the_draft() {
         .unwrap();
     fixture
         .app
-        .input(Event::Key(KeyEvent::new(
-            KeyCode::Char('t'),
-            KeyModifiers::CONTROL,
-        )))
+        .surface_action(
+            crate::slt_ui::Action::Command("reviewed".into()),
+            &mut surface,
+        )
         .unwrap();
     let event = fixture.next_mutation();
     assert!(
@@ -522,10 +522,10 @@ fn settle_shortcut_targets_highlighted_source_without_detaching_the_draft() {
     fixture.app.focus = Focus::Composer;
     fixture
         .app
-        .input(Event::Key(KeyEvent::new(
-            KeyCode::Char('t'),
-            KeyModifiers::CONTROL,
-        )))
+        .surface_action(
+            crate::slt_ui::Action::Command("reviewed".into()),
+            &mut surface,
+        )
         .unwrap();
     let event = fixture.next_mutation();
     assert!(
@@ -865,12 +865,20 @@ fn changed_or_cancelled_request_preserves_fresh_unsaved_answer_on_its_original_s
 
         fixture.app.dispatch(Intent::QuestionBack).unwrap();
         fixture.app.edit_field(InputTarget::Question).unwrap();
-        fixture.app.modal_editor.select_all();
         let freshest = "Fresh résumé 🙂\n日本語  \n  unfinished ";
-        fixture
-            .app
-            .input(crossterm::event::Event::Paste(freshest.into()))
-            .unwrap();
+        let mut backend = ::slt::TestBackend::new(86, 31);
+        let mut surface = crate::slt_ui::SurfaceState::new();
+        for _ in 0..4 {
+            backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+        }
+        backend.run_with_events(
+            ::slt::EventBuilder::new()
+                .key_with(::slt::KeyCode::Char('a'), ::slt::KeyModifiers::CONTROL)
+                .paste(freshest)
+                .build(),
+            |ctx| fixture.draw_slt(ctx, &mut surface),
+        );
+        assert_eq!(fixture.app.modal_editor.lines().join("\n"), freshest);
         assert!(
             fixture.app.form_save_at.is_some(),
             "answer edit must still await its debounce"
@@ -2447,4 +2455,99 @@ fn edited_zero_result_palette_accepts_only_the_new_model_match() {
             .as_ref()
             .is_none_or(|dialog| !matches!(dialog.kind, DialogKind::Palette))
     );
+}
+
+#[test]
+fn stop_dispatches_to_the_reviewed_run_when_an_unrelated_form_cannot_save() {
+    let mut fixture = Fixture::new(0);
+    fixture.open(0);
+    fixture.app.text_dialog(
+        "Retained launch",
+        "",
+        InputTarget::LaunchMessage,
+        "Keep the unsent text".into(),
+    );
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    let error = fixture
+        .app
+        .surface_action(crate::slt_ui::Action::Stop, &mut surface)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Stop requested; open form could not be saved")
+    );
+    assert_eq!(
+        fixture.app.modal_editor.lines().join("\n"),
+        "Keep the unsent text"
+    );
+    assert_eq!(
+        fixture.app.dialog.as_ref().unwrap().title,
+        "Retained launch"
+    );
+
+    let event = fixture.next_mutation();
+    assert!(matches!(
+        &event,
+        Background::Mutation { op, fields, result: Ok(_), .. }
+            if op == "stop" && fields["threadId"] == "thread-a" && fields["runId"] == "run-thread-a"
+    ));
+    fixture.app.handle(event).unwrap();
+    assert!(fixture.app.state.pending_records().is_empty());
+}
+
+#[test]
+fn superseded_preferences_remain_recoverable_without_overriding_slt_preferences() {
+    let fixture = Fixture::new(0);
+    fixture
+        .app
+        .state
+        .update(|saved| {
+            saved["rustUi"] = json!({"mode":"agentbox","theme":"cyan","futureSetting":"keep"});
+            Ok(())
+        })
+        .unwrap();
+    let reopened = App::new(
+        Args {
+            mode: "agentbox".into(),
+            ..Args::default()
+        },
+        fixture.app.environments.clone(),
+        fixture.app.state.clone(),
+    )
+    .unwrap();
+    assert_eq!(reopened.mode, Mode::Dev);
+    assert_eq!(reopened.lane, "Open");
+    assert_eq!(reopened.theme, "violet");
+    reopened.save_ui().unwrap();
+    assert_eq!(reopened.state.snapshot()["rustUi"]["futureSetting"], "keep");
+}
+
+#[test]
+fn stale_approval_click_cannot_activate_the_same_label_for_a_replaced_request() {
+    let mut fixture = Fixture::new(0);
+    let mut backend = crate::slt_ui::tests::ResizableBackend::new(86, 31);
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    let approval = |id, revision| {
+        Choice::new(
+            "Approve once",
+            "",
+            Intent::Approval(json!({"id": id, "revision": revision}), "accept".into()),
+        )
+    };
+    fixture.app.menu(
+        "Native approval",
+        "Run verification?",
+        vec![approval("original", "one")],
+    );
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    let (x, y) = backend.find_text("Approve once").unwrap();
+    fixture.app.dialog.as_mut().unwrap().choices[0] = approval("replacement", "two");
+    backend.run_with_events(::slt::EventBuilder::new().click(x, y).build(), |ctx| {
+        fixture.draw_slt(ctx, &mut surface)
+    });
+    assert!(fixture.app.dialog.is_some());
+    assert!(fixture.app.state.pending_records().is_empty());
 }

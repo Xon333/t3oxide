@@ -252,7 +252,6 @@ impl App {
             dialog.selected = 0;
             dialog.scroll = 0;
         }
-        self.dirty = true;
     }
 
     pub(super) fn search_projects(&mut self) {
@@ -631,8 +630,7 @@ impl App {
             self.focus = focus;
         }
         if let Some(layout) = &surface.transcript_layout {
-            self.renderer.update_transcript_layout(layout);
-            self.hits.transcript.width = layout.width;
+            self.transcript_layout.clone_from(layout);
             self.transcript_scroll = layout.top;
             self.follow = layout.follow;
             if surface.transcript_jump.is_none() && self.workspace.pending_jump.is_some() {
@@ -883,7 +881,6 @@ impl App {
                 }
             }
         }
-        self.dirty = true;
         Ok(())
     }
 

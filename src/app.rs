@@ -2,8 +2,6 @@
 //! authority; every write is journaled before it reaches the adapter.
 mod actions;
 #[cfg(test)]
-mod input;
-#[cfg(test)]
 mod lifecycle_tests;
 mod native;
 #[cfg(test)]
@@ -22,8 +20,6 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use crossbeam_channel::{Receiver, Sender, bounded};
-#[cfg(test)]
-use crossterm::event::Event;
 use ratatui_textarea::{CursorMove, TextArea};
 use serde_json::{Value, json};
 use std::{
@@ -296,7 +292,6 @@ pub struct App {
     pub(super) layout: LayoutMode,
     pub(super) theme: String,
     pub(super) filter: String,
-    pub(super) filtering: bool,
     pub(super) server_search: bool,
     pub(super) lane: String,
     pub(super) completed_collapsed: bool,
@@ -314,13 +309,11 @@ pub struct App {
     pub(super) creation_profile: Option<usize>,
     pub(super) delivery: String,
     pub(super) notice: String,
-    pub(super) dirty: bool,
     pub(super) quit: bool,
     pub(super) mouse: bool,
     pub(super) transcript_scroll: usize,
     pub(super) follow: bool,
-    pub(super) renderer: ui::Renderer,
-    pub(super) hits: ui::HitMap,
+    transcript_layout: ui::TranscriptLayout,
     pub(super) tx: Sender<Background>,
     pub(super) rx: Receiver<Background>,
     pub(super) pool: Pool,
@@ -389,7 +382,6 @@ impl App {
             layout: LayoutMode::Split,
             theme: theme.clone(),
             filter: String::new(),
-            filtering: false,
             server_search: false,
             lane: "Open".into(),
             completed_collapsed: false,
@@ -407,12 +399,10 @@ impl App {
             creation_profile,
             delivery: "auto".into(),
             notice: String::new(),
-            dirty: true,
             quit: false,
             transcript_scroll: 0,
             follow: true,
-            renderer: ui::Renderer::default(),
-            hits: ui::HitMap::default(),
+            transcript_layout: ui::TranscriptLayout::default(),
             tx,
             rx,
             pool: Pool::new(2, 16),
@@ -539,7 +529,6 @@ impl App {
 
     pub(super) fn error(&mut self, error: impl std::fmt::Display) {
         self.notice = plain(&format!("{error}"));
-        self.dirty = true;
     }
     pub(super) fn selected_thread(&self) -> Option<&Thread> {
         self.visible
@@ -586,7 +575,6 @@ impl App {
             cache.insert(key, (self.draft_version, self.text()));
             self.save_at = Some(Instant::now() + Duration::from_millis(200));
         }
-        self.dirty = true;
     }
     pub(super) fn flush_draft(&mut self) -> Result<()> {
         self.save_at = None;
@@ -729,7 +717,6 @@ impl App {
         } else {
             "Refreshing native conversation metadata…".into()
         };
-        self.dirty = true;
         Ok(())
     }
     fn refresh_profile(
@@ -839,7 +826,6 @@ impl App {
             })
             .unwrap_or(self.selected)
             .min(self.visible.len().saturating_sub(1));
-        self.dirty = true;
     }
     pub(super) fn open(&mut self, profile: usize, thread: String) -> Result<()> {
         self.preserve_workspace_position()?;
@@ -943,7 +929,6 @@ impl App {
         self.dialog = None;
         self.request_edit = None;
         self.focus = Focus::Composer;
-        self.dirty = true;
         self.recents.retain(|(p, t)| *p != profile || t != &thread);
         self.recents.push_front((profile, thread));
         self.recents.truncate(32);
@@ -1266,13 +1251,11 @@ impl App {
                 self.observe_completion()?;
                 self.restore_reading_position_if_ready();
                 self.observe_receipt();
-                self.dirty = true;
             }
             Background::Disconnected { generation } => {
                 if let Some(a) = self.active.as_mut().filter(|a| a.generation == generation) {
                     a.status = "Disconnected · use Reconnect".into();
                     a.hello["writesEnabled"] = json!(false);
-                    self.dirty = true;
                 }
             }
             Background::Read {
@@ -1288,7 +1271,6 @@ impl App {
                     Ok(value) => self.read_result(kind, value)?,
                     Err(error) => {
                         self.notice = error;
-                        self.dirty = true;
                     }
                 }
             }
@@ -1434,7 +1416,6 @@ impl App {
         }
         self.follow = !earlier;
         self.transcript_scroll = 0;
-        self.dirty = true;
         Ok(())
     }
     pub(super) fn navigation_ack(&mut self, token: u64) -> bool {
@@ -1710,7 +1691,6 @@ impl App {
             );
         }
         self.notice = format!("{op} awaiting native acknowledgement");
-        self.dirty = true;
         let context = MutationContext {
             generation: self.generation,
             profile,
@@ -1937,7 +1917,6 @@ impl App {
             self.navigate(false)?;
         }
         self.observe_receipt();
-        self.dirty = true;
         Ok(())
     }
     fn apply_action_metadata(&mut self, profile: usize, fields: &Value, value: &Value) {
@@ -2271,25 +2250,14 @@ impl App {
         inspector.push(("Browsing".into(), self.workspace_scope_label()));
         ui::View {
             title,
-            mode: self.mode,
-            focus: self.focus,
-            layout: self.layout,
             theme: self.theme.clone(),
-            filter: self.filter.clone(),
             lane: self.lane.clone(),
             rows,
             selected: self.selected,
-            completed_count: self.completed_count,
-            completed_collapsed: self.completed_collapsed,
             messages,
             transcript_scroll: self.transcript_scroll,
             follow: self.follow,
             status,
-            hint: if self.filtering {
-                "Filter loaded titles · Enter done · Ctrl+F search server · Esc clear".into()
-            } else {
-                match self.focus{Focus::Navigator=>"↑↓ select · Enter open · Ctrl+T settle / unsettle · c Completed · Alt+H help",Focus::Composer=>"Enter newline · Ctrl+] send · Ctrl+S stop · Ctrl+T settle · Alt+H help",Focus::Transcript=>"↑↓ scroll · [ earlier · ] latest · Ctrl+T settle · Alt+H help",Focus::Inspector=>"Ctrl+P commands · Ctrl+T settle · Alt+H help"}.into()
-            },
             notice,
             inspector,
             requests,

@@ -356,7 +356,6 @@ impl App {
                     "Attached to native conversation. Viewing never marks it reviewed.".into();
             }
         }
-        self.dirty = true;
         Ok(())
     }
 
