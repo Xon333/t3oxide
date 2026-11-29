@@ -1,3 +1,64 @@
+# Rex interaction and companion support floor
+
+Source candidate `8409fae0052a9bd06ab0f23b117e7d8ff7fc2d92`. M1 Pro produced
+an ARM64 release with SHA-256
+`0c9dc634345babb87ae4bf19788f69d9cc8329c96fbed8e73d073bc5cddd5869`.
+`codesign --verify --strict` passed.
+
+| Check | Observed result |
+| --- | --- |
+| `scripts/check-rust.sh` | 139 library and 16 integration tests passed. Format checks, strict Clippy, and rustdoc with warnings as errors passed. |
+| `scripts/check.sh` | 261 Node tests and 5 Python tests passed. |
+| Signed release PTY suite | All 20 checks passed, including Rex status bytes, focus return after resize, narrow-pane Stop, and slash-containing draft keys. |
+| Minimum companion contract | Both installed build `4d11b0cfabafe6c3` instances passed the exact candidate's handshake, project inventory read, and live transcript read. Fixtures rejected older companions that lacked either required feature. |
+
+## Rex and native routes
+
+M1 Pro Rex 0.1.0 snapshot 2189 used server API revision 19. An isolated Rex
+session verified 80×24 and 120×36 resize, focus after Help, literal Unicode and
+multiline paste, Ctrl+Enter, native question submission, independent Stop,
+and explicit recovery of one lost acknowledgement without a duplicate effect.
+Rex recorded working and blocked program status for the expected sources and
+cleared working on Stop. Reconnect resubscribed to the same fixture source.
+These mutations used the synthetic native endpoint.
+
+A second isolated session verified the exact Unicode and multiline
+`clipboard_written` event in Rex. The two slash-containing sources kept
+separate drafts through a source change and restart. The unassigned legacy
+record remained available, and the trial dispatched zero native writes.
+
+The candidate rendered an attached live M1 source inside Rex with its own
+state file. Direct live reads passed on M1 and OMV. The configured OMV alias
+returned `No route to host` from an isolated Rex block. A plain SSH probe
+from that block showed the same error. The T3 Electron frontend was closed
+on M1 while the native services answered both direct checks.
+
+The installed M1 shell executable reported `0.10.1-bubbletea`. The trial ran
+the release by its candidate path. Hardware keys, system clipboard delivery,
+the OMV route from Rex, M4, and live provider mutations remain outside the
+observed results.
+
+## Paired performance sample
+
+Five alternating M1 Pro runs per signed release used the same 110×36 fixture.
+The baseline was PR #19 source `e5f6c8e1ff5047b414d77a1b3519d15d39644c9b`.
+The idle sample held a completed conversation for two seconds. The active
+sample ran 24 page movements over a 240-paragraph transcript. CPU and RSS
+use the local process tree, including the companion. CPU is a percentage of
+one logical core. These short medians include fixture and terminal overhead.
+
+| Median | PR #19 baseline | Rex candidate |
+| --- | ---: | ---: |
+| First transcript | 145 ms | 139 ms |
+| Third streaming update | 503 ms | 522 ms |
+| Switch to a loaded conversation | 170 ms | 177 ms |
+| First long-transcript PageUp paint | 28 ms | 28 ms |
+| Idle CPU / RSS | 1.5% / 63.7 MiB | 1.5% / 63.7 MiB |
+| Long-scroll CPU / RSS | 24.1% / 65.7 MiB | 24.1% / 65.6 MiB |
+| Idle terminal output | 0 bytes | 0 bytes |
+
+---
+
 # Layout and durable identity follow-up
 
 Based on `ee9623920ac97832e7987ef660c2a2941123f1c4`.

@@ -47,7 +47,12 @@ Its pinned release passed Rust and PTY checks on M1 Pro and OMV.
 
 - Removed `/layout` and the disconnected Rust Context, graph, and ranking modules. Preserved Swift, current recovery fixtures, shared PTY helpers, and attribution.
 - Moved durable thread keys to versioned pairs. Recovery shows ambiguous original keys and input for manual restoration.
-- Verified the installed companion on M1 Pro and OMV. Both run the same build, so live capability fallbacks remain supported. [Tracking issue](https://github.com/Xon333/t3oxide/issues/18)
+- Recorded the installed companion build and feature evidence on M1 Pro and OMV. [Tracking issue](https://github.com/Xon333/t3oxide/issues/18)
+
+The Rex follow-up requires the approved companion floor, shows native run and
+request status in Rex, and restores the named SLT pane after overlay resize.
+The release receipt records source, fixture checks, real Rex and provider
+reads, measurements, and the hardware and route limits. [Verification](rust-verification.md)
 
 ## Engineering properties
 
