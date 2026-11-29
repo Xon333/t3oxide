@@ -534,7 +534,7 @@ impl App {
         Ok(())
     }
     pub(super) fn submit_text(&mut self, target: InputTarget) -> Result<()> {
-        let text = self.modal_editor.lines().join("\n");
+        let text = self.modal_editor.clone();
         self.preserve_form_edit(&target, &text)?;
         self.dialog = None;
         match target {

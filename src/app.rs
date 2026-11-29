@@ -20,7 +20,6 @@ use crate::{
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use crossbeam_channel::{Receiver, Sender, bounded};
-use ratatui_textarea::{CursorMove, TextArea};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -300,8 +299,8 @@ pub struct App {
     pub(super) kind: String,
     pub(super) scope: Option<usize>,
     pub(super) expanded: HashSet<String>,
-    pub(super) composer: TextArea<'static>,
-    pub(super) modal_editor: TextArea<'static>,
+    pub(super) composer: String,
+    pub(super) modal_editor: String,
     pub(super) dialog: Option<Dialog>,
     pub(super) launch: Option<Launch>,
     pub(super) model_edit: Option<ModelEdit>,
@@ -327,7 +326,7 @@ pub struct App {
     pub(super) in_flight: Arc<Mutex<HashSet<(String, bool)>>>,
     pub(super) recents: VecDeque<(usize, String)>,
     pub(super) tabs: Vec<(usize, String)>,
-    pub(super) return_positions: HashMap<String, (usize, bool, TextArea<'static>)>,
+    pub(super) return_positions: HashMap<String, (usize, bool)>,
     pub(super) read_connection: Option<Connection>,
     pub(super) read_cancel: Option<(Connection, String)>,
     pub(super) clipboard_request: Option<String>,
@@ -390,8 +389,8 @@ impl App {
             kind: "all".into(),
             scope: None,
             expanded: HashSet::new(),
-            composer: ui::editor("", &theme, "Write a message…"),
-            modal_editor: ui::editor("", &theme, "Type here…"),
+            composer: String::new(),
+            modal_editor: String::new(),
             dialog: None,
             launch: None,
             model_edit: None,
@@ -438,7 +437,7 @@ impl App {
         let profile = active.profile;
         let thread = active.thread.clone();
         let env = self.environments[profile].environment_id.clone();
-        let original = self.text();
+        let original = self.text().to_owned();
         let mut file = tempfile::Builder::new()
             .prefix("t3oxide-draft-")
             .suffix(".md")
@@ -556,13 +555,11 @@ impl App {
             )
         })
     }
-    pub(super) fn text(&self) -> String {
-        self.composer.lines().join("\n")
+    pub(super) fn text(&self) -> &str {
+        &self.composer
     }
     pub(super) fn replace_text(&mut self, text: String) {
-        self.composer = ui::editor(&text, &self.theme, "Write a message…");
-        self.composer.move_cursor(CursorMove::Bottom);
-        self.composer.move_cursor(CursorMove::End);
+        self.composer = text;
         self.changed_draft();
     }
     pub(super) fn changed_draft(&mut self) {
@@ -572,7 +569,7 @@ impl App {
                 .draft_version
                 .max(cache.get(&key).map(|(v, _)| *v).unwrap_or(0))
                 .saturating_add(1);
-            cache.insert(key, (self.draft_version, self.text()));
+            cache.insert(key, (self.draft_version, self.text().to_owned()));
             self.save_at = Some(Instant::now() + Duration::from_millis(200));
         }
     }
@@ -588,17 +585,17 @@ impl App {
                 .get(&format!("{env}/{}", active.thread))
                 .is_some_and(|(version, text)| *version > self.draft_version && text.is_empty())
             {
-                self.composer = ui::editor("", &self.theme, "Write a message…");
+                self.composer.clear();
                 self.draft_version = cache[&format!("{env}/{}", active.thread)].0;
                 self.draft_error.clear();
                 return Ok(());
             }
             cache.insert(
                 format!("{env}/{}", active.thread),
-                (self.draft_version, text.clone()),
+                (self.draft_version, text.to_owned()),
             );
             self.state
-                .set_draft(env, &active.thread, &text)
+                .set_draft(env, &active.thread, text)
                 .context("Draft could not be saved; keep this client open")?;
         }
         self.draft_error.clear();
@@ -855,10 +852,8 @@ impl App {
         };
         if let Some(old) = self.active.take() {
             let key = format!("{}\0{}", old.profile, old.thread);
-            self.return_positions.insert(
-                key,
-                (self.transcript_scroll, self.follow, self.composer.clone()),
-            );
+            self.return_positions
+                .insert(key, (self.transcript_scroll, self.follow));
             if let Some(c) = old.connection {
                 c.close();
             }
@@ -890,15 +885,12 @@ impl App {
         };
         let key = format!("{profile}\0{thread}");
         let restored = self.return_positions.remove(&key);
-        self.composer = ui::editor(&saved, &self.theme, "Write a message…");
+        self.composer = saved;
         self.transcript_scroll = 0;
         self.follow = true;
-        if let Some((scroll, follow, editor)) = restored {
+        if let Some((scroll, follow)) = restored {
             self.transcript_scroll = scroll;
             self.follow = follow;
-            if editor.lines().join("\n") == saved {
-                self.composer = editor;
-            }
         }
         self.draft_version = version;
         let summary = self
@@ -1659,7 +1651,7 @@ impl App {
             if saved.is_ok() {
                 self.draft_version = self.draft_version.saturating_add(1);
                 cache.insert(key, (self.draft_version, String::new()));
-                self.composer = ui::editor("", &self.theme, "Write a message…");
+                self.composer.clear();
                 self.save_at = None;
             }
             saved
@@ -1867,7 +1859,7 @@ impl App {
             // with identical bytes is still new human input, not this receipt.
             if draft_version == Some(self.draft_version) && self.text() == string(fields, "message")
             {
-                self.composer = ui::editor("", &self.theme, "Write a message…");
+                self.composer.clear();
                 self.changed_draft();
             }
             if let Some(receipt) = &mut self.receipt

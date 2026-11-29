@@ -1,8 +1,6 @@
 //! Local workspace tools. These store presentation and reading coordinates only;
 //! native T3 remains the owner of projects, conversations, requests and work.
 use super::*;
-#[cfg(test)]
-use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -269,7 +267,7 @@ impl App {
                         &self.environments[a.profile].environment_id,
                         &a.thread,
                         "cleared",
-                        &text,
+                        text,
                     )?;
                 }
                 self.replace_text(String::new());
@@ -641,7 +639,7 @@ impl App {
             targets.push((
                 "draft",
                 format!("Draft · {} / {}", source.environment, source.thread),
-                self.text(),
+                self.text().to_owned(),
             ));
             if let Some(snapshot) = self.active.as_ref().and_then(|a| a.projection.snapshot()) {
                 targets.push((
@@ -1335,18 +1333,6 @@ impl App {
     }
 }
 
-#[cfg(test)]
-fn clipboard_sequence(text: &str) -> Result<String> {
-    ensure!(
-        !text.is_empty() && text.len() <= 192 * 1024,
-        "Clipboard text must contain 1–192 KiB; choose an individual message or code block"
-    );
-    Ok(format!(
-        "\x1b]52;c;{}\x07",
-        STANDARD.encode(text.as_bytes())
-    ))
-}
-
 fn fenced_blocks(text: &str) -> Vec<(String, String)> {
     let mut blocks = Vec::new();
     let mut open: Option<(char, usize, String, String)> = None;
@@ -1425,25 +1411,6 @@ fn review_digest(review: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn clipboard_is_explicit_bounded_and_encodes_terminal_controls() {
-        let text = "line\n\x1b]52;c;bad\x07界";
-        let encoded = clipboard_sequence(text).unwrap();
-        assert_eq!(encoded.matches('\x1b').count(), 1);
-        assert_eq!(
-            STANDARD
-                .decode(
-                    encoded
-                        .strip_prefix("\x1b]52;c;")
-                        .unwrap()
-                        .strip_suffix('\x07')
-                        .unwrap()
-                )
-                .unwrap(),
-            text.as_bytes()
-        );
-        assert!(clipboard_sequence(&"a".repeat(192 * 1024 + 1)).is_err());
-    }
     #[test]
     fn code_copy_preserves_exact_complete_fences() {
         let text = "intro\n````rust\na\n```\nb\n````\n~~~sh\necho hi\n~~~\n```incomplete\nno";

@@ -1,7 +1,4 @@
-//! Frame data and editor text bridge for the SLT terminal.
-
-use ratatui::style::{Color, Modifier, Style};
-use ratatui_textarea::{TextArea, WrapMode};
+//! Frame data shared by the controller and SLT terminal.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -110,78 +107,4 @@ impl TranscriptLayout {
             .find(|(_, start, height)| offset >= *start && offset < start.saturating_add(*height))
             .map(|(id, start, _)| (id.as_str(), offset - *start))
     }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Theme {
-    background: Color,
-    panel: Color,
-    text: Color,
-    muted: Color,
-    accent: Color,
-    selection: Color,
-}
-
-impl Theme {
-    fn named(name: &str) -> Self {
-        let mut theme = Self {
-            background: Color::Rgb(14, 19, 27),
-            panel: Color::Rgb(19, 27, 38),
-            text: Color::Rgb(218, 228, 239),
-            muted: Color::Rgb(137, 153, 173),
-            accent: Color::Rgb(187, 165, 242),
-            selection: Color::Rgb(48, 43, 74),
-        };
-        match name.to_ascii_lowercase().as_str() {
-            "terminal" => {
-                theme.background = Color::Reset;
-                theme.panel = Color::Reset;
-                theme.text = Color::Reset;
-                theme.muted = Color::DarkGray;
-                theme.accent = Color::Cyan;
-                theme.selection = Color::DarkGray;
-            }
-            "cyan" => {
-                theme.accent = Color::Rgb(127, 221, 225);
-                theme.selection = Color::Rgb(25, 58, 68);
-            }
-            "lime" => {
-                theme.accent = Color::Rgb(191, 217, 141);
-                theme.selection = Color::Rgb(48, 60, 39);
-            }
-            _ => {}
-        }
-        theme
-    }
-
-    fn base(self) -> Style {
-        Style::default().fg(self.text).bg(self.background)
-    }
-
-    fn quiet(self) -> Style {
-        Style::default().fg(self.muted)
-    }
-}
-
-/// Shared editor construction for persistent composers and temporary forms.
-pub fn editor(text: &str, theme: &str, placeholder: &str) -> TextArea<'static> {
-    let mut editor = TextArea::new(text.split('\n').map(str::to_owned).collect());
-    editor.set_wrap_mode(WrapMode::Word);
-    editor.set_tab_length(4);
-    editor.set_placeholder_text(placeholder);
-    style_editor(&mut editor, theme);
-    editor
-}
-
-pub fn style_editor(editor: &mut TextArea<'_>, theme: &str) {
-    let theme = Theme::named(theme);
-    editor.set_style(theme.base().bg(theme.panel));
-    editor.set_cursor_line_style(Style::default());
-    editor.set_cursor_style(Style::default().fg(theme.background).bg(theme.accent));
-    editor.set_selection_style(
-        Style::default()
-            .bg(theme.selection)
-            .add_modifier(Modifier::UNDERLINED),
-    );
-    editor.set_placeholder_style(theme.quiet());
 }

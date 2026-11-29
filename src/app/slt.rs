@@ -14,7 +14,7 @@ impl App {
         if let Some(DialogKind::Text(target)) =
             self.dialog.as_ref().map(|dialog| dialog.kind.clone())
         {
-            let text = self.modal_editor.lines().join("\n");
+            let text = self.modal_editor.clone();
             self.preserve_form_edit(&target, &text)?;
         }
         Ok(())
@@ -178,7 +178,7 @@ impl App {
     }
 
     pub(super) fn switcher(&mut self) {
-        self.modal_editor = ui::editor("", &self.theme, "Find a conversation…");
+        self.modal_editor.clear();
         self.dialog = Some(Dialog {
             title: "Conversations".into(),
             description: String::new(),
@@ -197,7 +197,7 @@ impl App {
             Config, Matcher, Utf32Str,
             pattern::{AtomKind, CaseMatching, Normalization, Pattern},
         };
-        let query = self.modal_editor.lines().join(" ");
+        let query = self.modal_editor.replace('\n', " ");
         let pattern = Pattern::new(
             &query,
             CaseMatching::Ignore,
@@ -738,7 +738,7 @@ impl App {
                         {
                             connection.close();
                         }
-                        self.composer = ui::editor("", &self.theme, "Write a message…");
+                        self.composer.clear();
                         self.generation = self.generation.saturating_add(1);
                     }
                 }
@@ -760,7 +760,7 @@ impl App {
                 surface.focus_cycle = Some(true);
             }
             Action::Command(command) if command == "copy-draft" => {
-                self.clipboard_request = Some(self.text());
+                self.clipboard_request = Some(self.text().to_owned());
             }
             Action::Command(command) if command == "palette" => self.palette(),
             Action::Command(command) if command == "internal-tabs" => {

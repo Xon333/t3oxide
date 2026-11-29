@@ -1507,19 +1507,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ratatui-textarea"
-version = "0.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "78cdce79220909bec1bb8307c29fad7d0df7434280da6ecaf44cb208393bed00"
-dependencies = [
- "ratatui-core",
- "ratatui-crossterm",
- "ratatui-widgets",
- "unicode-segmentation",
- "unicode-width",
-]
-
-[[package]]
 name = "ratatui-widgets"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1886,14 +1873,11 @@ name = "t3oxide"
 version = "0.11.0"
 dependencies = [
  "anyhow",
- "base64",
  "crossbeam-channel",
- "crossterm",
  "libc",
  "nucleo-matcher",
  "pulldown-cmark",
  "ratatui",
- "ratatui-textarea",
  "serde",
  "serde_json",
  "sha2 0.10.9",

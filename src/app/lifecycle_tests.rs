@@ -878,7 +878,7 @@ fn changed_or_cancelled_request_preserves_fresh_unsaved_answer_on_its_original_s
                 .build(),
             |ctx| fixture.draw_slt(ctx, &mut surface),
         );
-        assert_eq!(fixture.app.modal_editor.lines().join("\n"), freshest);
+        assert_eq!(fixture.app.modal_editor, freshest);
         assert!(
             fixture.app.form_save_at.is_some(),
             "answer edit must still await its debounce"
@@ -1901,7 +1901,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     fs::write(config_path, config.to_string()).unwrap();
     fixture.open(0);
     let draft = "Tail 日本語 café e\u{301} 👩\u{200d}💻  \nold tail  \n";
-    fixture.app.composer = ui::editor(draft, &fixture.app.theme, "");
+    fixture.app.composer = draft.to_owned();
     fixture.app.flush_draft().unwrap();
     let other = "Other source 日本語  \n";
     fixture
@@ -1957,7 +1957,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     assert_eq!(saved["follow"], true);
     assert_eq!(saved["rowKey"], "thread-a/thread-a-answer");
     let durable_before = fixture.app.state.snapshot();
-    let caret = fixture.app.composer.cursor();
+    let caret = surface.composer_cursor();
     let painted_caret = backend.find_text("▎").unwrap();
     for (width, height) in [(140, 38), (70, 22)] {
         backend.run_with_events(
@@ -1985,7 +1985,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
             backend.assert_contains("Inspect Active implementation.");
         }
         backend.assert_contains("cargo test");
-        assert_eq!(fixture.app.composer.cursor(), caret);
+        assert_eq!(surface.composer_cursor(), caret);
         assert_eq!(fixture.app.text(), draft);
     }
     assert_eq!(backend.find_text("▎"), Some(painted_caret));
@@ -2053,7 +2053,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
         fixture.app.state.snapshot()["rustReadingPositions"][&identity],
         manual
     );
-    assert_eq!(fixture.app.composer.cursor(), caret);
+    assert_eq!(surface.composer_cursor(), caret);
     fixture = restart(fixture);
     fixture.open(0);
     surface = crate::slt_ui::SurfaceState::new();
@@ -2141,7 +2141,7 @@ fn focused_transcript_keys_and_wheel_preserve_editor_and_modal_ownership() {
         .apply_snapshot(snapshot, "thread-review")
         .unwrap();
     let draft = "Exact café 日本語 e\u{301} 👩\u{200d}💻 draft  \nsecond row  ";
-    fixture.app.composer = ui::editor(draft, &fixture.app.theme, "");
+    fixture.app.composer = draft.to_owned();
     let mut backend =
         crate::slt_ui::tests::ResizableBackend::new(86, 31).with_activation_boundaries();
     let mut surface = crate::slt_ui::SurfaceState::new();
@@ -2260,7 +2260,7 @@ fn live_switcher_keeps_cancelled_draft_and_opens_equal_id_on_exact_environment()
         .replace_text("résumé 🙂\n  keep exactly  ".into());
     fixture.app.flush_draft().unwrap();
     fixture.app.switcher();
-    fixture.app.modal_editor = ui::editor("Fixture 1", &fixture.app.theme, "");
+    fixture.app.modal_editor = "Fixture 1".into();
     fixture.app.filter_switcher();
     let selected = fixture
         .app
@@ -2274,10 +2274,7 @@ fn live_switcher_keeps_cancelled_draft_and_opens_equal_id_on_exact_environment()
         .intent
         .clone();
     fixture.app.dispatch(Intent::Close).unwrap();
-    assert_eq!(
-        fixture.app.composer.lines().join("\n"),
-        "résumé 🙂\n  keep exactly  "
-    );
+    assert_eq!(fixture.app.composer, "résumé 🙂\n  keep exactly  ");
     fixture.app.switcher();
     fixture.app.dispatch(selected).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2411,7 +2408,7 @@ fn edited_zero_result_palette_accepts_only_the_new_model_match() {
     fixture.open(0);
     fixture.app.replace_text("Unsent original draft".into());
     fixture.app.palette();
-    fixture.app.modal_editor = ui::editor("modelz", &fixture.app.theme, "");
+    fixture.app.modal_editor = "modelz".into();
     fixture.app.filter_palette();
     assert!(fixture.app.dialog.as_ref().unwrap().choices.is_empty());
     let mut backend = ::slt::TestBackend::new(86, 31);
@@ -2477,10 +2474,7 @@ fn stop_dispatches_to_the_reviewed_run_when_an_unrelated_form_cannot_save() {
             .to_string()
             .contains("Stop requested; open form could not be saved")
     );
-    assert_eq!(
-        fixture.app.modal_editor.lines().join("\n"),
-        "Keep the unsent text"
-    );
+    assert_eq!(fixture.app.modal_editor, "Keep the unsent text");
     assert_eq!(
         fixture.app.dialog.as_ref().unwrap().title,
         "Retained launch"

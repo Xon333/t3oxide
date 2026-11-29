@@ -6,9 +6,9 @@ textarea-word-wrap-v1 and textarea-viewport-v1.
 vendor/superlighttui/UPSTREAM.md identifies packaging and modified files;
 vendor/superlighttui/LICENSE retains the complete upstream MIT notice.
 
-The Rust terminal client directly uses Ratatui 0.30.2 (MIT), ratatui-textarea
-0.9.3 (MIT), tui-markdown 0.3.13 (MIT OR Apache-2.0), and nucleo-matcher 0.3.1
-(MPL-2.0), together with the crates recorded in Cargo.lock.
+The Rust terminal client uses Ratatui 0.30.2 (MIT) and tui-markdown 0.3.13
+(MIT OR Apache-2.0) for Markdown table styling, plus nucleo-matcher 0.3.1
+(MPL-2.0) for fuzzy matching.
 
 LICENSES/rust-third-party.txt contains the original license and notice texts
 for the complete locked Rust dependency graph. docs/dependencies.json records

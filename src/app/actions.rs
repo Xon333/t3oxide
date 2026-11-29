@@ -41,7 +41,7 @@ impl App {
         target: InputTarget,
         text: String,
     ) {
-        self.modal_editor = ui::editor(&text, &self.theme, "Type here…");
+        self.modal_editor = text;
         self.dialog = Some(Dialog {
             title: title.into(),
             description: description.into(),
@@ -54,7 +54,7 @@ impl App {
         });
     }
     pub(super) fn palette(&mut self) {
-        self.modal_editor = ui::editor("", &self.theme, "Find an action…");
+        self.modal_editor.clear();
         self.dialog = Some(Dialog {
             title: "Commands".into(),
             description: String::new(),
@@ -72,7 +72,7 @@ impl App {
             Config, Matcher, Utf32Str,
             pattern::{AtomKind, CaseMatching, Normalization, Pattern},
         };
-        let query = self.modal_editor.lines().join(" ");
+        let query = self.modal_editor.replace('\n', " ");
         let pattern = Pattern::new(
             &query,
             CaseMatching::Ignore,
@@ -147,7 +147,6 @@ impl App {
                     self.theme = old;
                     return Err(e);
                 }
-                ui::style_editor(&mut self.composer, &self.theme);
             }
             Intent::Layout(layout) => self.layout = layout,
             Intent::Open(profile, thread) => self.open(profile, thread)?,
