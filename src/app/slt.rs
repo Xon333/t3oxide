@@ -213,15 +213,36 @@ impl App {
             .filter_map(|(index, row)| {
                 let environment = &self.environments[row.profile];
                 let text = format!(
-                    "{} {} {} {}",
-                    row.title, row.project, environment.label, row.id
+                    "{} {} {} {} {} {} {}",
+                    row.title,
+                    row.project,
+                    environment.label,
+                    row.id,
+                    row.project_id,
+                    environment.id,
+                    environment.environment_id,
                 );
                 pattern
                     .score(Utf32Str::new(&text, &mut scratch), &mut matcher)
                     .map(|score| (score, index, row))
             })
             .collect();
-        matches.sort_by_key(|(score, index, _)| (std::cmp::Reverse(*score), *index));
+        let recent_rank: HashMap<_, _> = self
+            .recents
+            .iter()
+            .enumerate()
+            .map(|(rank, (profile, thread))| ((*profile, thread.as_str()), rank))
+            .collect();
+        matches.sort_by_key(|(score, index, row)| {
+            (
+                std::cmp::Reverse(*score),
+                recent_rank
+                    .get(&(row.profile, row.id.as_str()))
+                    .copied()
+                    .unwrap_or(usize::MAX),
+                *index,
+            )
+        });
         let mut choices: Vec<_> = matches
             .into_iter()
             .map(|(_, _, row)| {
@@ -438,32 +459,7 @@ impl App {
             .and_then(|option| option["value"].as_str())
             .unwrap_or("")
             .to_owned();
-        surface.run_active = self
-            .active
-            .as_ref()
-            .filter(|active| {
-                !active.navigating
-                    && active
-                        .projection
-                        .snapshot()
-                        .is_some_and(|snapshot| snapshot.is_live())
-            })
-            .and_then(|_| {
-                match metadata["runtimeDetails"]["status"]
-                    .as_str()
-                    .filter(|status| !status.is_empty())
-                    .or_else(|| metadata["status"].as_str())
-                {
-                    Some(
-                        "preparing" | "starting" | "running" | "waiting" | "needs_input"
-                        | "needs-input",
-                    ) => Some(true),
-                    Some("completed" | "failed" | "interrupted" | "cancelled" | "idle") => {
-                        Some(false)
-                    }
-                    _ => None,
-                }
-            });
+        surface.program_status = self.terminal_program_status();
 
         surface.projects = self.project_sources();
         surface.tabs = self
@@ -622,6 +618,37 @@ impl App {
                 surface.retained_question = Some(question.clone());
             }
         }
+    }
+
+    fn terminal_program_status(&self) -> Option<::slt::ProgramStatus> {
+        use ::slt::{ProgramState, ProgramStatus};
+
+        let active = self.active.as_ref()?;
+        let snapshot = active.projection.snapshot()?;
+        if active.navigating
+            || active.projection.needs_resnapshot
+            || !snapshot.is_live()
+            || active.connection.as_ref().is_none_or(Connection::is_closed)
+        {
+            return None;
+        }
+        if active.requests.iter().any(|request| {
+            flag(request, "supported")
+                && matches!(
+                    request["kind"].as_str(),
+                    Some("approval_request" | "user_input_request")
+                )
+        }) {
+            return Some(ProgramStatus::new(ProgramState::Blocked).message("T3 needs a response"));
+        }
+        let metadata = &snapshot.metadata;
+        let run = metadata["runtimeDetails"]["status"]
+            .as_str()
+            .filter(|status| !status.is_empty())
+            .or_else(|| metadata["status"].as_str())?;
+        matches!(run, "preparing" | "starting" | "running").then(|| {
+            ProgramStatus::new(ProgramState::Working).message("T3 conversation is running")
+        })
     }
 
     pub(super) fn observe_slt_layout(&mut self, surface: &SurfaceState) {

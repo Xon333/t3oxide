@@ -73,7 +73,7 @@ pub struct SurfaceState {
     pub composer_model: String,
     pub composer_effort: String,
     pub composer_override: bool,
-    pub run_active: Option<bool>,
+    pub program_status: Option<::slt::ProgramStatus>,
     navigation: navigation::State,
     pub show_context: bool,
     pub navigator_visible: Option<bool>,
@@ -96,6 +96,7 @@ pub struct SurfaceState {
     controller_scroll: Option<(usize, bool)>,
     viewport: Option<(u32, u32, bool, u32, u32, bool)>,
     focused_control: Option<String>,
+    restore_modal_focus: bool,
     pending_transcript_down: Option<usize>,
     modal_scroll: ScrollState,
     context_scroll: ScrollState,
@@ -144,6 +145,7 @@ pub fn draw(
     state: &mut SurfaceState,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
+    ctx.set_status(state.program_status.clone());
     state.transcript_layout = None;
     let source_changed = state.composer_key != state.active_key;
     if source_changed {
@@ -205,7 +207,9 @@ pub fn draw(
         .viewport
         .replace(geometry)
         .is_some_and(|old| old != geometry);
-    let restore_focus = (resized && !source_changed)
+    let closed_modal = modal.is_none() && state.modal_stamp.is_some();
+    let modal_focus_ready = std::mem::replace(&mut state.restore_modal_focus, closed_modal);
+    let restore_focus = ((resized || modal_focus_ready) && !source_changed)
         .then(|| state.focused_control.clone())
         .flatten();
     if resized {
@@ -296,21 +300,24 @@ pub fn draw(
         {
             state.navigator_visible = None;
         }
-        // Buttons and content outside navigation act on the displayed source.
-        // Preserve the invoking context while a modal owns SLT focus.
-        if let Some(name) = restore_focus {
-            if !ctx.focus_by_name(&name) && !ctx.focus_by_name("composer") {
-                ctx.focus_by_name("navigator");
-            }
+        // SLT suppresses base focus registrations on the modal's closing frame.
+        if closed_modal {
             ctx.request_frame();
+        } else {
+            if let Some(name) = restore_focus {
+                if !ctx.focus_by_name(&name) && !ctx.focus_by_name("composer") {
+                    ctx.focus_by_name("navigator");
+                }
+                ctx.request_frame();
+            }
+            state.focused_control = ctx.focused_name().map(str::to_owned);
+            state.focus = Some(match ctx.focused_name() {
+                Some("navigator") => ui::Focus::Navigator,
+                Some("transcript") => ui::Focus::Transcript,
+                Some(name) if name.starts_with("thread:") => ui::Focus::Navigator,
+                _ => ui::Focus::Composer,
+            });
         }
-        state.focused_control = ctx.focused_name().map(str::to_owned);
-        state.focus = Some(match ctx.focused_name() {
-            Some("navigator") => ui::Focus::Navigator,
-            Some("transcript") => ui::Focus::Transcript,
-            Some(name) if name.starts_with("thread:") => ui::Focus::Navigator,
-            _ => ui::Focus::Composer,
-        });
     }
     actions
 }
@@ -655,12 +662,19 @@ fn draw_composer(
             }
         });
     ctx.row(|ctx| {
-        if state.run_active == Some(true) {
+        if state
+            .program_status
+            .as_ref()
+            .is_some_and(|status| status.state == ::slt::ProgramState::Working)
+        {
             ctx.text(state.spinner.frame(ctx.tick() / 8).to_string())
                 .fg(tailwind::EMERALD.c300);
             ctx.request_frame_after(std::time::Duration::from_millis(120));
         }
-        let available = ctx.width().saturating_sub(16).max(8) as usize;
+        let width = pane_width(ctx.width(), state);
+        let show_send_hint = width >= 52 && !state.active_key.is_empty();
+        let controls_width = if show_send_hint { 34 } else { 16 };
+        let available = width.saturating_sub(controls_width).max(8) as usize;
         let model_label = if state.composer_override {
             format!("Next: {}", state.composer_model)
         } else {
@@ -700,6 +714,9 @@ fn draw_composer(
             ));
         }
         ctx.spacer();
+        if show_send_hint {
+            ctx.text("Ctrl+Enter send").dim();
+        }
         if quiet_button(ctx, "Stop", false, tailwind::ROSE.c300) {
             actions.push(Action::Stop);
         }

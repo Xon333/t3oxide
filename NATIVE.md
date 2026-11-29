@@ -68,11 +68,12 @@ t3oxide --env desk
 
 An unavailable host is reported independently. It does not make a healthy environment's metadata disappear or authorize a fallback mutation on another host.
 
-Live companion support depends on the verified handshake and the features the
-host advertises. The `adapterRevision` field in the handshake identifies the
-adapter source reference. The installer names a release with a separate hash
-of the packaged files. Check the configured release and the live capability
-response before changing compatibility. Saved-data support is independent.
+The minimum supported companion release is installer build `4d11b0cfabafe6c3`.
+The client checks for inclusive thread lists, read cancellation, and project
+inventory. If the companion lacks the required handshake features, install a
+supported release on the target host. The handshake's `adapterRevision` is a
+source reference. The installer hashes the packaged files separately. M4 uses
+the companion on its configured target host. Saved-data support is independent.
 [State formats and recovery](docs/state-recovery.md)
 
 ## Prepare a new adapter host
@@ -143,7 +144,13 @@ A saved uncertain operation may already have taken effect. Open **Recover saved 
 
 ## Updates and verification on your hosts
 
-Rebuild the Rust executable from the desired revision. The bundled companion advertises inclusive child metadata; update it explicitly to expose collapsed child summaries to local filtering. An older compatible companion can still provide its advertised operations and native search. To update a configured companion, run `node scripts/install-host.mjs` on that host from the same source revision. With no policy/identity flags, the installer retains the existing configuration, token-file path and write setting and publishes a versioned target. Reconnect the client to load the new modules. Retain the previous compatible target and any installer lock until publication is complete or reviewed.
+Rebuild the Rust executable from the desired revision. To update a configured
+companion, run `node scripts/install-host.mjs` on that host from a supported
+source revision. With no policy or identity flags, the installer retains the
+existing configuration, token-file path and write setting and publishes a
+versioned target. Reconnect the client to load the new modules. Retain the
+previous compatible target and any installer lock until publication is complete
+or reviewed.
 
 Preserve all unresolved client records and `operations-v1/`. Its bounded durable receipts are recovery records, not a disposable cache. Replacing the frontend does not acknowledge or resolve an operation. An HTTP 401 rejects the configured credential; it does not establish expiry. Verify the actual host, endpoint/protocol and credential audience before requesting an authorized repair. Native MCP grants and generic HTTP credentials are separate; never borrow a token across them. Any approved replacement must preserve the intended environment and account, with earlier unknown effects reconciled under their original identities.
 
