@@ -1,3 +1,25 @@
+# Layout and durable identity follow-up
+
+Based on `ee9623920ac97832e7987ef660c2a2941123f1c4`.
+
+| Evidence | Observed result |
+| --- | --- |
+| M1 Pro Rust | `scripts/check-rust.sh` passed format checks, strict Clippy, 138 library tests, 16 integration tests, and rustdoc with warnings as errors. |
+| M1 Pro adapter and scripts | `scripts/check.sh` passed 261 Node tests and 5 Python tests. |
+| M1 Pro release | `scripts/build-rust.sh` built the ARM64 release. `codesign --verify --strict` passed. All 20 SLT PTY checks passed, including removed `/layout`, slash-containing identities, and copying unassigned text from Recovery. |
+| Installed companion reads | Resolved the configured M1 Pro and OMV release paths and recomputed the installer content hash. Both matched `4d11b0cfabafe6c3`. Both passed `doctor --json` with companion protocol 1, orchestration protocol 2, and server `0.1.14-nightly.20261129.5438`. |
+
+Both installed companions advertised the same feature set. It includes model
+selection, one-message overrides, inclusive thread lists, server search,
+thread navigation, activity, and read cancellation. Their handshake source
+reference is `0e7346ccd9427c06161e222319e718e6bd70887f`. The installed reads
+cover one build. The branch retains existing feature fallbacks and separately
+verifies saved-data handling with synthetic fixtures.
+
+Release SHA-256 `e9f67d3a981f7cd0228ec26af684c006d506f91110f777a11e7374a8134ba574`.
+
+---
+
 # Independent review fixes
 
 The refresh regression test reproduced `Ctrl+R` failing when the state file

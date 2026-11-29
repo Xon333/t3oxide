@@ -68,6 +68,13 @@ t3oxide --env desk
 
 An unavailable host is reported independently. It does not make a healthy environment's metadata disappear or authorize a fallback mutation on another host.
 
+Live companion support depends on the verified handshake and the features the
+host advertises. The `adapterRevision` field in the handshake identifies the
+adapter source reference. The installer names a release with a separate hash
+of the packaged files. Check the configured release and the live capability
+response before changing compatibility. Saved-data support is independent.
+[State formats and recovery](docs/state-recovery.md)
+
 ## Prepare a new adapter host
 
 This section is for a new host. Existing installations should preserve their identity, credential and operation journal and follow the update section below.

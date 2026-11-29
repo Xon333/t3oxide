@@ -176,17 +176,8 @@ impl App {
             Intent::OptionValue(id, value) => self.set_model_option(&id, value)?,
             Intent::ModelApply => self.apply_model()?,
             Intent::ClearOverride => {
-                let a = self.active.as_ref().context("Open a conversation first")?;
-                let key = format!(
-                    "{}/{}",
-                    self.environments[a.profile].environment_id, a.thread
-                );
-                self.state.update(|v| {
-                    if let Some(m) = v["modelOverrides"].as_object_mut() {
-                        m.remove(&key);
-                    }
-                    Ok(())
-                })?;
+                let source = self.draft_key().context("Open a conversation first")?;
+                self.state.clear_model_override(&source)?;
                 self.notice = "One-message override cleared.".into();
             }
             Intent::Request(request) => self.review_request(request)?,
@@ -215,6 +206,7 @@ impl App {
                 fields,
             } => self.mutate(profile, op, fields, None)?,
             Intent::ReviewRecovery(record, lane) => self.review_saved_action(record, lane)?,
+            Intent::InspectLegacyThreadInput(input) => self.review_legacy_thread_input(input)?,
             Intent::RecoveryPayload(record, lane) => {
                 let payload = serde_json::to_string_pretty(&record)?;
                 self.menu(
@@ -654,11 +646,9 @@ impl App {
         let profile = a.profile;
         let thread = a.thread.clone();
         let env = &self.environments[profile];
-        let key = format!("{}/{}", env.environment_id, thread);
-        let snapshot = self.state.snapshot();
-        let selection = &snapshot["modelOverrides"][&key];
+        let source = ThreadIdentity::new(&env.environment_id, &thread);
         let mut fields = json!({"threadId":thread,"message":text,"mode":self.delivery});
-        if selection.is_object() {
+        if let Some(selection) = self.state.model_override(&source) {
             ensure!(
                 flag(&a.hello["features"], "messageModelOverride"),
                 "This host does not support the staged one-message override"
@@ -736,7 +726,7 @@ impl App {
         Ok(())
     }
     fn recovery_menu(&mut self) -> Result<()> {
-        let choices = self
+        let mut choices = self
             .state
             .pending_records()
             .into_iter()
@@ -758,13 +748,63 @@ impl App {
                 )
             })
             .collect::<Vec<_>>();
+        choices.extend(self.state.legacy_thread_inputs().into_iter().map(|input| {
+            Choice::new(
+                format!("Unassigned · {}", input.title()),
+                plain(&input.key),
+                Intent::InspectLegacyThreadInput(input),
+            )
+        }));
         if choices.is_empty() {
             self.detail(
                 "Unconfirmed actions",
                 "None. Message drafts are saved separately.",
             );
         } else {
-            self.menu("Unconfirmed actions", "Acceptance unknown", choices);
+            self.menu(
+                "Unconfirmed actions",
+                "Review pending actions or unassigned saved input",
+                choices,
+            );
+        }
+        Ok(())
+    }
+
+    fn review_legacy_thread_input(&mut self, input: LegacyThreadInput) -> Result<()> {
+        let detail = serde_json::to_string_pretty(&json!({
+            "originalKey": input.key,
+            "savedValue": input.original,
+        }))?;
+        let text = match input
+            .original
+            .as_str()
+            .or_else(|| input.original["message"].as_str())
+        {
+            Some(text) => text.to_owned(),
+            None => serde_json::to_string_pretty(&input.original)?,
+        };
+        let mut choices = vec![Choice::new(
+            "Back to Recovery",
+            "",
+            Intent::Command("recover".into()),
+        )];
+        if text.len() <= 74_994 {
+            choices.push(Choice::new(
+                "Copy saved text",
+                "Choose the destination yourself before restoring the text",
+                Intent::Workspace(workspace::WorkspaceAction::Copy {
+                    label: input.title().into(),
+                    text,
+                }),
+            ));
+        }
+        self.menu(
+            format!("Unassigned · {}", input.title()),
+            "Check the original source before restoring this input.",
+            choices,
+        );
+        if let Some(dialog) = &mut self.dialog {
+            dialog.detail = detail;
         }
         Ok(())
     }

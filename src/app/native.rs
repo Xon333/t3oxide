@@ -127,7 +127,7 @@ impl App {
             (String::new(), String::new(), Value::Null, None)
         };
         if restore {
-            self.restore_import_binding(saved);
+            self.restore_import_binding(profile, saved);
         }
         self.launch = Some(Launch {
             profile,
@@ -248,13 +248,13 @@ impl App {
                     "Native model provider unavailable"
                 );
                 let next_override = if scope == ModelScope::Next {
-                    let key = format!(
-                        "{}/{}",
-                        self.environments[a.profile].environment_id, a.thread
+                    let source = ThreadIdentity::new(
+                        &self.environments[a.profile].environment_id,
+                        &a.thread,
                     );
-                    self.state.snapshot()["modelOverrides"][&key]
-                        .get("selection")
-                        .cloned()
+                    self.state
+                        .model_override(&source)
+                        .map(|record| record["selection"].clone())
                 } else {
                     None
                 };
@@ -854,19 +854,8 @@ impl App {
                 self.launch_menu()?;
             }
             ModelScope::Next => {
-                let a = self.active.as_ref().context("Conversation closed")?;
-                let key = format!(
-                    "{}/{}",
-                    self.environments[a.profile].environment_id, a.thread
-                );
-                self.state.update(|v| {
-                    if !v["modelOverrides"].is_object() {
-                        v["modelOverrides"] = json!({});
-                    }
-                    v["modelOverrides"][&key] =
-                        json!({"id":wire::new_id(),"selection":edit.selection});
-                    Ok(())
-                })?;
+                let source = self.draft_key().context("Conversation closed")?;
+                self.state.set_model_override(&source, edit.selection)?;
                 self.notice = "Next-message model saved".into();
             }
             ModelScope::Current => {

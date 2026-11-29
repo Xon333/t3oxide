@@ -16,7 +16,9 @@ use crate::{
     domain::{self, Thread, ThreadPage, array, flag, plain, string},
     operation::Mutation,
     projection::Projection,
-    state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES, PendingLane, State},
+    state::{
+        LegacyThreadInput, MAX_DRAFT_BYTES, MAX_EDITOR_LINES, PendingLane, State, ThreadIdentity,
+    },
     ui::{self, Focus, Mode},
     wire::{self, Connection, Packet},
 };
@@ -87,7 +89,7 @@ pub(super) enum Background {
         result: Result<Value, String>,
     },
     Saved {
-        key: String,
+        key: ThreadIdentity,
         version: u64,
         result: Result<(), String>,
     },
@@ -170,6 +172,7 @@ pub(super) enum Intent {
         fields: Value,
     },
     ReviewRecovery(Value, PendingLane),
+    InspectLegacyThreadInput(LegacyThreadInput),
     RecoveryPayload(Value, PendingLane),
     Recover(Value, PendingLane),
     Forget(Value, PendingLane),
@@ -273,7 +276,7 @@ pub(super) struct Host {
     projects: Vec<Value>,
     projects_more: bool,
 }
-pub(super) type DraftCache = Arc<Mutex<HashMap<String, (u64, String)>>>;
+pub(super) type DraftCache = Arc<Mutex<HashMap<ThreadIdentity, (u64, String)>>>;
 
 pub struct App {
     pub(super) args: Args,
@@ -546,13 +549,12 @@ impl App {
             .map(|s| s.metadata.clone())
             .unwrap_or(Value::Null)
     }
-    pub(super) fn draft_key(&self) -> Option<String> {
-        self.active.as_ref().map(|a| {
-            format!(
-                "{}/{}",
-                self.environments[a.profile].environment_id, a.thread
-            )
-        })
+    pub(super) fn draft_key(&self) -> Option<ThreadIdentity> {
+        let active = self.active.as_ref()?;
+        Some(ThreadIdentity::new(
+            &self.environments[active.profile].environment_id,
+            &active.thread,
+        ))
     }
     pub(super) fn text(&self) -> &str {
         &self.composer
@@ -574,27 +576,23 @@ impl App {
     }
     pub(super) fn flush_draft(&mut self) -> Result<()> {
         self.save_at = None;
-        if let Some(active) = &self.active {
-            let env = &self.environments[active.profile].environment_id;
+        if let Some(key) = self.draft_key() {
             let mut cache = self.draft_cache.lock().unwrap();
             let text = self.text();
             // An ACK can reach the worker before the UI consumes its event.
             // Its newer empty cache marker must win over the still drawn editor.
-            if cache
-                .get(&format!("{env}/{}", active.thread))
-                .is_some_and(|(version, text)| *version > self.draft_version && text.is_empty())
+            if let Some((version, cached)) = cache.get(&key)
+                && *version > self.draft_version
+                && cached.is_empty()
             {
                 self.composer.clear();
-                self.draft_version = cache[&format!("{env}/{}", active.thread)].0;
+                self.draft_version = *version;
                 self.draft_error.clear();
                 return Ok(());
             }
-            cache.insert(
-                format!("{env}/{}", active.thread),
-                (self.draft_version, text.to_owned()),
-            );
+            cache.insert(key.clone(), (self.draft_version, text.to_owned()));
             self.state
-                .set_draft(env, &active.thread, text)
+                .set_draft(&key.environment, &key.thread, text)
                 .context("Draft could not be saved; keep this client open")?;
         }
         self.draft_error.clear();
@@ -602,12 +600,9 @@ impl App {
     }
     fn schedule_save(&mut self) -> Result<()> {
         self.save_at = None;
-        let Some(active) = &self.active else {
+        let Some(key) = self.draft_key() else {
             return Ok(());
         };
-        let env = self.environments[active.profile].environment_id.clone();
-        let thread = active.thread.clone();
-        let key = format!("{env}/{thread}");
         let version = self.draft_version;
         let state = self.state.clone();
         let cache = self.draft_cache.clone();
@@ -618,7 +613,7 @@ impl App {
                 if let Some((current, text)) = cache.get(&key)
                     && *current == version
                 {
-                    state.set_draft(&env, &thread, text)?;
+                    state.set_draft(&key.environment, &key.thread, text)?;
                 }
                 Ok(())
             })();
@@ -868,7 +863,7 @@ impl App {
         let env = self.environments[profile].clone();
         let (saved, version) = {
             let mut cache = self.draft_cache.lock().unwrap();
-            let key = format!("{}/{}", env.environment_id, thread);
+            let key = ThreadIdentity::new(&env.environment_id, &thread);
             let saved = self.state.draft(&env.environment_id, &thread);
             let version = cache
                 .get(&key)
@@ -956,7 +951,7 @@ impl App {
                 version,
                 result,
             } => {
-                if self.draft_key().as_deref() == Some(&key) && version == self.draft_version {
+                if self.draft_key().as_ref() == Some(&key) && version == self.draft_version {
                     match result {
                         Ok(()) => self.draft_error.clear(),
                         Err(e) => {

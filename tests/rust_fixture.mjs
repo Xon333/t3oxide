@@ -31,7 +31,7 @@ const serverConfig = {
 const wrap = (threadId, item) => ({ sourceThreadId: threadId, sourceItemId: item.id,
   visibility: 'local', position: 0, item: { threadId, ...item } });
 
-function initialState() {
+function initialState(extraThreadId) {
   const rows = new Map();
   const make = (id, title, status, relationshipToParent = null) => {
     const runId = `run-${id}`;
@@ -73,6 +73,7 @@ function initialState() {
   question.runtimeRequests.push({ id: questionItem.requestId, kind: 'user_input', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'fixture-session' } });
   question.thread.pendingRuntimeRequest = { id: questionItem.requestId, kind: 'user_input' };
   make('thread-review', 'Finished refactor', 'completed');
+  if (extraThreadId) make(extraThreadId, 'Identity fixture', 'completed');
   make('thread-child', 'Hidden child needle', 'running', 'subagent');
   const fork = make('thread-fork', 'Alternative design', 'completed', 'fork');
   fork.visibleTurnItems[1].item.text += '\nA server-only-marker lives inside this native message.';
@@ -89,7 +90,7 @@ export function createFixture(config, emit) {
   if (!Number.isSafeInteger(ackDelayMs) || ackDelayMs < 0 || ackDelayMs > 2000)
     throw new Fault('invalid_request', 'Fixture acknowledgement delay must be 0–2000ms.');
   let state = options.stateFile && existsSync(options.stateFile)
-    ? JSON.parse(readFileSync(options.stateFile, 'utf8')) : initialState();
+    ? JSON.parse(readFileSync(options.stateFile, 'utf8')) : initialState(options.extraThreadId);
   const timers = new Set(), streams = new Set();
   const log = value => { if (options.logFile) appendFileSync(options.logFile, JSON.stringify(value) + '\n', { mode: 0o600 }); };
   const persist = () => {

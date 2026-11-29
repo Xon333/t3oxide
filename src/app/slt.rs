@@ -408,17 +408,12 @@ impl App {
         }
 
         let metadata = self.metadata();
-        let snapshot = self.state.snapshot();
-        let override_selection = self
-            .active
+        let override_record = self
+            .draft_key()
+            .and_then(|source| self.state.model_override(&source));
+        let override_selection = override_record
             .as_ref()
-            .and_then(|active| {
-                snapshot["modelOverrides"][format!(
-                    "{}/{}",
-                    self.environments[active.profile].environment_id, active.thread
-                )]
-                .get("selection")
-            })
+            .and_then(|record| record.get("selection"))
             .filter(|selection| selection.is_object());
         surface.composer_override = override_selection.is_some();
         let selection = override_selection.unwrap_or(&metadata["modelSelection"]);

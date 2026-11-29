@@ -14,6 +14,9 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+mod identity;
+pub(crate) use identity::{ThreadIdentity, is_batch_digest};
+
 pub const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_DRAFT_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_EDITOR_LINES: usize = 9_999;
@@ -58,7 +61,24 @@ fn object_mut<'a>(value: &'a mut Value, key: &str) -> Result<&'a mut Map<String,
         .with_context(|| format!("saved {key} must be an object"))
 }
 fn key(environment: &str, thread: &str) -> String {
-    format!("{environment}/{thread}")
+    ThreadIdentity::new(environment, thread).key()
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct LegacyThreadInput {
+    pub collection: &'static str,
+    pub key: String,
+    pub original: Value,
+}
+
+impl LegacyThreadInput {
+    pub fn title(&self) -> &'static str {
+        match self.collection {
+            "drafts" => "Draft",
+            "modelOverrides" => "One-message model",
+            _ => "Launch form",
+        }
+    }
 }
 /// The journal slot is independent of the packet's transport priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -121,7 +141,8 @@ impl State {
             "another Rust client owns this draft/recovery file"
         );
         let source = directory.join("go-drafts.json");
-        let (mut saved, imported) = if path.exists() {
+        let existing = path.exists();
+        let (mut saved, imported) = if existing {
             (
                 serde_json::from_slice(&read_bounded(path, MAX_STATE_BYTES)?).with_context(
                     || format!("preserve and repair invalid state {}", path.display()),
@@ -156,13 +177,14 @@ impl State {
             (json!({"drafts":{}, "pending":{}, "pendingStops":{}}), false)
         };
         normalize(&mut saved)?;
+        let migrated = identity::migrate(&mut saved)?;
         validate(&saved)?;
         let state = Self {
             path: path.to_owned(),
             _lock: lock,
             saved: Mutex::new(saved),
         };
-        if imported {
+        if imported || (existing && migrated) {
             state.update(|_| Ok(()))?;
         }
         Ok(state)
@@ -173,6 +195,49 @@ impl State {
     }
     pub fn snapshot(&self) -> Value {
         self.saved.lock().unwrap().clone()
+    }
+
+    pub(crate) fn legacy_thread_inputs(&self) -> Vec<LegacyThreadInput> {
+        let saved = self.saved.lock().unwrap();
+        identity::COLLECTIONS
+            .into_iter()
+            .flat_map(|collection| {
+                saved[identity::UNBOUND][collection]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(move |(key, original)| LegacyThreadInput {
+                        collection,
+                        key: key.clone(),
+                        original: original.clone(),
+                    })
+            })
+            .collect()
+    }
+
+    pub(crate) fn model_override(&self, source: &ThreadIdentity) -> Option<Value> {
+        self.saved.lock().unwrap()["modelOverrides"]
+            .get(source.key())
+            .cloned()
+    }
+
+    pub(crate) fn set_model_override(
+        &self,
+        source: &ThreadIdentity,
+        selection: Value,
+    ) -> Result<()> {
+        self.update(|value| {
+            object_mut(value, "modelOverrides")?
+                .insert(source.key(), json!({"id":new_id(),"selection":selection}));
+            Ok(())
+        })
+    }
+
+    pub(crate) fn clear_model_override(&self, source: &ThreadIdentity) -> Result<()> {
+        self.update(|value| {
+            object_mut(value, "modelOverrides")?.remove(&source.key());
+            Ok(())
+        })
     }
     /// Retain observed substantive events across lifecycle-only metadata and restart.
     pub fn observe_thread_activity(
@@ -315,7 +380,7 @@ impl State {
         change(&mut next)?;
         normalize(&mut next)?;
         validate(&next)?;
-        let mut encoded = serde_json::to_vec_pretty(&next)?;
+        let mut encoded = serde_json::to_vec(&next)?;
         encoded.push(b'\n');
         ensure!(
             encoded.len() <= MAX_STATE_BYTES,
@@ -341,16 +406,15 @@ impl State {
     }
     pub fn set_draft(&self, environment: &str, thread: &str, text: &str) -> Result<()> {
         ensure!(text.len() <= MAX_DRAFT_BYTES, "draft exceeds 64 KiB");
-        ensure!(
-            valid_id(environment, 4096) && !thread.is_empty() && thread.len() <= 8192,
-            "draft needs exact source identity"
-        );
+        let identity = ThreadIdentity::new(environment, thread);
+        ensure!(identity.is_valid(), "draft needs exact source identity");
+        let key = identity.key();
         self.update(|value| {
             let drafts = object_mut(value, "drafts")?;
             if text.is_empty() {
-                drafts.remove(&key(environment, thread));
+                drafts.remove(&key);
             } else {
-                drafts.insert(key(environment, thread), json!(text));
+                drafts.insert(key, json!(text));
             }
             Ok(())
         })
@@ -610,22 +674,17 @@ impl State {
                     clear_matching_launch(value, "t3oxide-client", "new-message", &old)?;
                 }
                 if let Some(imported_key) = old["importedLaunchKey"].as_str() {
-                    ensure!(
-                        imported_key == "t3oxide-client/new-message"
-                            || imported_key.starts_with(&format!("{environment}/")),
-                        "imported launch acknowledgement has a different original source"
-                    );
-                    if let Some(form) = value["launchDrafts"].get(imported_key).cloned() {
+                    let source = ThreadIdentity::imported_launch(environment, imported_key)
+                        .context(
+                            "imported launch acknowledgement has a different original source",
+                        )?;
+                    let form_key = source.key();
+                    if let Some(form) = value["launchDrafts"].get(&form_key).cloned() {
                         let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&form)?));
                         if old["importedLaunchDigest"] == hash {
-                            object_mut(value, "launchDrafts")?.remove(imported_key);
-                            let (form_environment, form_source) =
-                                if imported_key == "t3oxide-client/new-message" {
-                                    ("t3oxide-client", "new-message")
-                                } else {
-                                    (environment, &imported_key[environment.len() + 1..])
-                                };
-                            let draft_key = key(form_environment, &format!("\0new/{form_source}"));
+                            object_mut(value, "launchDrafts")?.remove(&form_key);
+                            let draft_key =
+                                key(&source.environment, &format!("\0new/{}", source.thread));
                             if value["drafts"][&draft_key] == form["message"] {
                                 object_mut(value, "drafts")?.remove(&draft_key);
                             }
@@ -723,6 +782,7 @@ fn validate_record(environment: &str, record: &Value) -> Result<Mutation> {
 }
 
 fn validate(value: &Value) -> Result<()> {
+    identity::validate_collections(value)?;
     let observed = value["threadActivity"]
         .as_array()
         .context("invalid thread activity")?;
@@ -797,11 +857,9 @@ fn validate(value: &Value) -> Result<()> {
         drafts.len() <= 40,
         "saved state exceeds 40 draft slots; preserve existing text"
     );
-    for (key, text) in drafts {
+    for text in drafts.values().chain(legacy_values(value, "drafts")) {
         ensure!(
-            !key.is_empty()
-                && key.len() <= 12288
-                && text.as_str().is_some_and(|v| v.len() <= MAX_DRAFT_BYTES),
+            text.as_str().is_some_and(|v| v.len() <= MAX_DRAFT_BYTES),
             "invalid or oversized saved draft"
         );
     }
@@ -818,11 +876,11 @@ fn validate(value: &Value) -> Result<()> {
     }
     let launches = object(value, "launchDrafts")?;
     ensure!(launches.len() <= 40, "launch draft limit exceeded");
-    for (key, draft) in launches {
-        ensure!(
-            !key.is_empty() && key.len() <= 8192 && draft.is_object(),
-            "invalid launch draft identity"
-        );
+    for draft in launches
+        .values()
+        .chain(legacy_values(value, "launchDrafts"))
+    {
+        ensure!(draft.is_object(), "invalid launch draft identity");
         for (field, limit) in [
             ("title", 512),
             ("message", MAX_DRAFT_BYTES),
@@ -847,7 +905,10 @@ fn validate(value: &Value) -> Result<()> {
     }
     let overrides = object(value, "modelOverrides")?;
     ensure!(overrides.len() <= 40, "model override limit exceeded");
-    for v in overrides.values() {
+    for v in overrides
+        .values()
+        .chain(legacy_values(value, "modelOverrides"))
+    {
         ensure!(
             v["id"].as_str().is_some_and(|s| valid_id(s, 128)),
             "invalid saved model override identity"
@@ -1038,6 +1099,13 @@ fn validate(value: &Value) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn legacy_values<'a>(value: &'a Value, collection: &str) -> impl Iterator<Item = &'a Value> {
+    value[identity::UNBOUND][collection]
+        .as_object()
+        .into_iter()
+        .flat_map(|saved| saved.values())
 }
 
 /// Local presentation ranks are separate from native task/run disposition.
@@ -1704,7 +1772,7 @@ mod tests {
             .unwrap();
         state
             .update(|value| {
-                value["modelOverrides"]["env/thread"] =
+                value["modelOverrides"][key("env", "thread")] =
                     json!({"id":"new-override","selection":{"instanceId":"provider","model":"m"}});
                 Ok(())
             })
@@ -1724,7 +1792,7 @@ mod tests {
         assert_eq!(reopened.draft("env", "thread"), "submitted");
         assert!(reopened.pending("env", PendingLane::Ordinary).is_none());
         assert_eq!(
-            reopened.snapshot()["modelOverrides"]["env/thread"]["id"],
+            reopened.snapshot()["modelOverrides"][key("env", "thread")]["id"],
             "new-override"
         );
         assert_eq!(reopened.snapshot()["promptHistory"][0]["kind"], "sent");
@@ -1755,11 +1823,12 @@ mod tests {
     fn imported_form_ack_retires_only_unchanged_original_and_preserves_newer_text() {
         let directory = temp();
         let state = State::open(&directory.join("rust-state.json")).unwrap();
-        let key = "env/project-launch/project";
+        let source = ThreadIdentity::new("env", "project-launch/project");
+        let key = source.key();
         let form = json!({"title":"Original","message":"old text","projectId":"project"});
         state
             .update(|value| {
-                value["launchDrafts"][key] = form.clone();
+                value["launchDrafts"][&key] = form.clone();
                 Ok(())
             })
             .unwrap();
@@ -1767,7 +1836,7 @@ mod tests {
         record["projectId"] = json!("project");
         record["newThreadId"] = json!("thread");
         record["title"] = json!("Reviewed");
-        record["importedLaunchKey"] = json!(key);
+        record["importedLaunchKey"] = json!(source.legacy_key());
         record["importedLaunchDigest"] = json!(format!(
             "{:x}",
             Sha256::digest(serde_json::to_vec(&form).unwrap())
@@ -1777,7 +1846,7 @@ mod tests {
             .unwrap();
         state
             .update(|value| {
-                value["launchDrafts"][key]["message"] = json!("newer text");
+                value["launchDrafts"][&key]["message"] = json!("newer text");
                 Ok(())
             })
             .unwrap();
@@ -1791,7 +1860,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            state.snapshot()["launchDrafts"][key]["message"],
+            state.snapshot()["launchDrafts"][&key]["message"],
             "newer text"
         );
         drop(state);
@@ -1849,6 +1918,7 @@ mod tests {
         let original=json!({"drafts":{"env/thread":"exact 🦀"},"pending":{"env":operation("original","send")},"future":{"opaque":9007199254740991u64}}).to_string();
         fs::write(&source, &original).unwrap();
         let state = State::open(&directory.join("rust-state.json")).unwrap();
+        assert_eq!(state.draft("env", "thread"), "exact 🦀");
         state.set_draft("env", "other", "different").unwrap();
         assert_eq!(fs::read_to_string(&source).unwrap(), original);
         assert_eq!(state.snapshot()["future"]["opaque"], 9007199254740991u64);
@@ -1858,6 +1928,150 @@ mod tests {
         );
         drop(state);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn migrates_bound_legacy_input_and_retains_ambiguous_originals_and_lanes() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rust-state.json");
+        let override_record =
+            json!({"id":"override","selection":{"instanceId":"p","model":"m"},"future":true});
+        let old_form = json!({"title":"Unassigned title","message":"Unassigned text","unknown":42});
+        let project_form = json!({"title":"Saved project launch","message":"Exact text","projectId":"p/q","nativeDefaultsRevision":"revision","unknown":42});
+        let pending = json!({"id":"original-stop","op":"stop","environmentId":"a/b","threadId":"c","runId":"run"});
+        let stop = json!({"id":"independent-stop","op":"stop","environmentId":"a","threadId":"b/c","runId":"another-run"});
+        let original = json!({
+            "drafts":{"a/b/c":"Ambiguous 🦀","host/thread":"Exact draft","a/b/\0file-many/p/q":"one\ntwo\n"},
+            "modelOverrides":{"a/b/c":override_record,"host/thread":override_record},
+            "launchDrafts":{"a/b/c":old_form,"a/b/project-launch/p/q":project_form},
+            "pending":{"a/b":pending},
+            "pendingStops":{"a":stop},
+            "unknownRoot":{"preserve":[1,"two"]},
+        });
+        fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+
+        let state = State::open(&path).unwrap();
+        let saved = state.snapshot();
+        assert_eq!(saved["threadIdentityVersion"], 1);
+        assert_eq!(saved["unknownRoot"], original["unknownRoot"]);
+        assert_eq!(saved["pending"], original["pending"]);
+        assert_eq!(saved["pendingStops"], original["pendingStops"]);
+        assert_eq!(
+            state.recovery_lane("a/b", "original-stop"),
+            Some(PendingLane::Ordinary)
+        );
+        assert_eq!(
+            state.recovery_lane("a", "independent-stop"),
+            Some(PendingLane::Stop)
+        );
+        assert_eq!(state.draft("host", "thread"), "Exact draft");
+        assert_eq!(state.draft("a/b", "\0file-many/p/q"), "one\ntwo\n");
+        assert!(state.draft("a/b", "c").is_empty());
+        assert!(state.draft("a", "b/c").is_empty());
+        assert!(
+            state
+                .model_override(&ThreadIdentity::new("a", "b/c"))
+                .is_none()
+        );
+        assert_eq!(
+            state.model_override(&ThreadIdentity::new("host", "thread")),
+            Some(override_record)
+        );
+        assert_eq!(
+            saved["launchDrafts"][key("a/b", "project-launch/p/q")],
+            project_form
+        );
+        assert_eq!(
+            saved[identity::UNBOUND],
+            json!({
+                "drafts":{"a/b/c":"Ambiguous 🦀"},
+                "modelOverrides":{"a/b/c":original["modelOverrides"]["a/b/c"]},
+                "launchDrafts":{"a/b/c":old_form},
+            })
+        );
+
+        let published = fs::read(&path).unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&published).unwrap(), saved);
+        drop(state);
+        let reopened = State::open(&path).unwrap();
+        assert_eq!(reopened.snapshot(), saved);
+        assert_eq!(fs::read(&path).unwrap(), published);
+    }
+
+    #[test]
+    fn slash_collisions_keep_canonical_drafts_overrides_and_acknowledgements_separate() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rust-state.json");
+        let first = ThreadIdentity::new("a/b", "c");
+        let second = ThreadIdentity::new("a", "b/c");
+        assert_ne!(first.key(), second.key());
+        let state = State::open(&path).unwrap();
+        state
+            .set_draft(&first.environment, &first.thread, "submit first")
+            .unwrap();
+        state
+            .set_draft(&second.environment, &second.thread, "keep second")
+            .unwrap();
+        state
+            .set_model_override(&first, json!({"instanceId":"p","model":"one"}))
+            .unwrap();
+        state
+            .set_model_override(&second, json!({"instanceId":"p","model":"two"}))
+            .unwrap();
+        let override_id = state.model_override(&first).unwrap()["id"].clone();
+        let exact = json!({"id":"send-first","op":"send","environmentId":"a/b","threadId":"c","message":"submit first","modelOverrideId":override_id});
+        state
+            .save_send_detaching_draft(&first.environment, exact.clone())
+            .unwrap();
+        assert_eq!(
+            state.pending(&first.environment, PendingLane::Ordinary),
+            Some(exact)
+        );
+        assert_eq!(
+            state.draft(&second.environment, &second.thread),
+            "keep second"
+        );
+        state
+            .acknowledge_preserving_draft(
+                &first.environment,
+                PendingLane::Ordinary,
+                "send-first",
+                &first.thread,
+                "submit first",
+                Some("newer first"),
+            )
+            .unwrap();
+        drop(state);
+
+        let reopened = State::open(&path).unwrap();
+        assert_eq!(
+            reopened.draft(&first.environment, &first.thread),
+            "newer first"
+        );
+        assert_eq!(
+            reopened.draft(&second.environment, &second.thread),
+            "keep second"
+        );
+        assert!(reopened.model_override(&first).is_none());
+        assert_eq!(
+            reopened.model_override(&second).unwrap()["selection"]["model"],
+            "two"
+        );
+    }
+
+    #[test]
+    fn unsupported_identity_version_and_invalid_migration_preserve_original_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rust-state.json");
+        for value in [
+            json!({"threadIdentityVersion":2,"drafts":{"a/b/c":"Keep"},"pending":{}}),
+            json!({"drafts":{"a/b/c":true},"pending":{},"unknown":"Keep"}),
+        ] {
+            let bytes = serde_json::to_vec_pretty(&value).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            assert!(State::open(&path).is_err());
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+        }
     }
     #[test]
     fn failed_update_preserves_memory_and_disk() {
@@ -1869,7 +2083,7 @@ mod tests {
         assert!(
             state
                 .update(|v| {
-                    v["drafts"]["env/thread"] = json!("x".repeat(MAX_DRAFT_BYTES + 1));
+                    v["drafts"][key("env", "thread")] = json!("x".repeat(MAX_DRAFT_BYTES + 1));
                     Ok(())
                 })
                 .is_err()

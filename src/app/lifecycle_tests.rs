@@ -656,7 +656,7 @@ fn acknowledged_send_preserves_newer_identical_human_draft() {
     )
     .unwrap();
     assert_eq!(
-        disk["drafts"]["native-0/thread-a"],
+        disk["drafts"][ThreadIdentity::new("native-0", "thread-a").key()],
         "Exact human text\n日本語 · no orchestration suffix"
     );
 }
@@ -2326,7 +2326,7 @@ fn live_switcher_keeps_cancelled_draft_and_opens_equal_id_on_exact_environment()
     }
     assert_eq!(fixture.app.active.as_ref().unwrap().profile, 1);
     assert_eq!(
-        fixture.app.state.snapshot()["drafts"]["native-0/thread-a"],
+        fixture.app.state.snapshot()["drafts"][ThreadIdentity::new("native-0", "thread-a").key()],
         "résumé 🙂\n  keep exactly  "
     );
     assert!(fixture.app.state.pending_records().is_empty());
@@ -2356,8 +2356,9 @@ fn direct_effort_preserves_next_model_and_rejects_equal_id_retargeting() {
         .app
         .dispatch(Intent::OptionValue("reasoningEffort".into(), json!("high")))
         .unwrap();
-    let override_selection =
-        fixture.app.state.snapshot()["modelOverrides"]["native-0/thread-a"]["selection"].clone();
+    let override_selection = fixture.app.state.snapshot()["modelOverrides"]
+        [ThreadIdentity::new("native-0", "thread-a").key()]["selection"]
+        .clone();
     assert_eq!(override_selection["model"], selection["model"]);
     assert_eq!(override_selection["instanceId"], selection["instanceId"]);
     assert_eq!(override_selection["options"][0]["value"], "high");
@@ -2396,9 +2397,14 @@ fn direct_effort_preserves_next_model_and_rejects_equal_id_retargeting() {
             .set_model_option("reasoningEffort", json!("low"))
             .is_err()
     );
-    assert!(fixture.app.state.snapshot()["modelOverrides"]["native-1/thread-a"].is_null());
+    assert!(
+        fixture.app.state.snapshot()["modelOverrides"]
+            [ThreadIdentity::new("native-1", "thread-a").key()]
+        .is_null()
+    );
     assert_eq!(
-        fixture.app.state.snapshot()["modelOverrides"]["native-0/thread-a"]["selection"],
+        fixture.app.state.snapshot()["modelOverrides"]
+            [ThreadIdentity::new("native-0", "thread-a").key()]["selection"],
         override_selection
     );
 }
