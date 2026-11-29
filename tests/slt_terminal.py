@@ -166,8 +166,9 @@ def commands_pointer_and_copy(binary, directory):
         assert [row["text"] for row in native_payloads(paths)] == ["mouse-first"]
         terminal.resize(140, 38)
         terminal.wait("mouse-next")
+        terminal.resize(80, 31)
+        terminal.wait("[ Stop ]")
         terminal.resize(86, 31)
-        terminal.wait("Stop")
         click(terminal, "Commands")
         terminal.send(b"Enter command\r")
         terminal.wait("Continue")

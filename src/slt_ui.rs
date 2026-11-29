@@ -671,9 +671,10 @@ fn draw_composer(
                 .fg(tailwind::EMERALD.c300);
             ctx.request_frame_after(std::time::Duration::from_millis(120));
         }
-        let show_send_hint = ctx.width() >= 52 && !state.active_key.is_empty();
+        let width = pane_width(ctx.width(), state);
+        let show_send_hint = width >= 52 && !state.active_key.is_empty();
         let controls_width = if show_send_hint { 34 } else { 16 };
-        let available = ctx.width().saturating_sub(controls_width).max(8) as usize;
+        let available = width.saturating_sub(controls_width).max(8) as usize;
         let model_label = if state.composer_override {
             format!("Next: {}", state.composer_model)
         } else {
