@@ -55,7 +55,7 @@ def private_json(path, value):
     path.chmod(0o600)
 
 
-def fixture(directory, mixed=False, **options):
+def fixture(directory, mixed=False, *, environment_id="fixture-env", **options):
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     token = directory / "fixture-token"
     token.write_text("fixture-not-a-credential")
@@ -63,10 +63,10 @@ def fixture(directory, mixed=False, **options):
     host = directory / "host.json"
     native = directory / "native-state.json"
     log = directory / "wire-log.ndjson"
-    private_json(host, {"baseUrl": "http://127.0.0.1:1", "environmentId": "fixture-env",
+    private_json(host, {"baseUrl": "http://127.0.0.1:1", "environmentId": environment_id,
                        "tokenFile": str(token), "allowWrites": True,
                        "fixture": {"stateFile": str(native), "logFile": str(log), **options}})
-    good = {"id": "fixture", "label": "Fixture host", "environmentId": "fixture-env",
+    good = {"id": "fixture", "label": "Fixture host", "environmentId": environment_id,
             "node": shutil.which("node"), "adapter": str(ROOT / "tests/rust_fixture.mjs"),
             "hostConfig": str(host), "enabled": True}
     environments = [good]

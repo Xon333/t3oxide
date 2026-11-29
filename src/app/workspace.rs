@@ -99,7 +99,7 @@ pub(crate) struct WorkspaceState {
     review: Option<ReviewContext>,
     pub(super) pending_jump: Option<(ViewSource, String, String, usize)>,
     restored_generation: Option<u64>,
-    pub legacy_launch: Option<(String, Value)>,
+    legacy_launch: Option<(ThreadIdentity, Value)>,
     import_requested: bool,
 }
 impl WorkspaceState {
@@ -886,13 +886,20 @@ impl App {
         }
         if let Some(drafts) = saved["drafts"].as_object() {
             for (key, text) in drafts {
-                if key.contains("/\0file-many/") && text.as_str().is_some_and(|s| !s.is_empty()) {
+                if let Some(source) = ThreadIdentity::from_key(key)
+                    .filter(|source| source.thread.starts_with("\0file-many/"))
+                    && let Some(text) = text.as_str().filter(|text| !text.is_empty())
+                {
                     choices.push(Choice::new(
                         "Unfiled task list",
-                        key.replace('\0', ""),
+                        format!(
+                            "{} / {}",
+                            source.environment,
+                            source.thread.trim_start_matches('\0')
+                        ),
                         Intent::Workspace(WorkspaceAction::SavedBatch {
                             key: key.clone(),
-                            text: text.as_str().unwrap().into(),
+                            text: text.into(),
                         }),
                     ));
                 }
@@ -906,20 +913,29 @@ impl App {
             self.state.snapshot()["launchDrafts"][&key] == draft,
             "Saved launch changed; reopen saved forms"
         );
-        self.workspace.legacy_launch = Some((key.clone(), draft.clone()));
-        self.workspace.import_requested = true;
-        if key == "t3oxide-client/new-message" {
+        let source =
+            ThreadIdentity::from_key(&key).context("Saved launch has an invalid source")?;
+        let project = string(&draft, "projectId");
+        if source
+            .thread
+            .strip_prefix(&format!("project-launch/{project}/batch/"))
+            .is_some_and(crate::state::is_batch_digest)
+        {
+            self.detail("Saved task draft", serde_json::to_string_pretty(&draft)?);
+            return Ok(());
+        }
+        if source == ThreadIdentity::compact_launch() {
+            self.workspace.legacy_launch = Some((source, draft));
+            self.workspace.import_requested = true;
             return self.begin_new(NewPurpose::Launch);
         }
         let profile = self
             .environments
             .iter()
-            .enumerate()
-            .filter(|(_, e)| key.starts_with(&format!("{}/", e.environment_id)))
-            .max_by_key(|(_, e)| e.environment_id.len())
-            .map(|(p, _)| p)
+            .position(|env| env.environment_id == source.environment)
             .context("Original launch environment is unavailable; saved form remains untouched")?;
-        let project = string(&draft, "projectId");
+        self.workspace.legacy_launch = Some((source, draft));
+        self.workspace.import_requested = true;
         if domain::valid_id(&project) {
             self.choose_project_result(
                 profile,
@@ -934,19 +950,20 @@ impl App {
         let environment = &self.environments[profile].environment_id;
         let saved = self.state.snapshot();
         if self.workspace.legacy_launch.is_none() {
-            let exact = format!("{environment}/project-launch/{}", string(project, "id"));
-            if let Some(form) = saved["launchDrafts"].get(&exact).filter(|v| v.is_object()) {
-                self.workspace.legacy_launch = Some((exact, form.clone()));
-            } else if let Some(form) = saved["launchDrafts"]
-                .get("t3oxide-client/new-message")
-                .filter(|v| v.is_object())
-            {
-                self.workspace.legacy_launch =
-                    Some(("t3oxide-client/new-message".into(), form.clone()));
-            }
+            let exact = ThreadIdentity::new(
+                environment,
+                format!("project-launch/{}", string(project, "id")),
+            );
+            self.workspace.legacy_launch = [exact, ThreadIdentity::compact_launch()]
+                .into_iter()
+                .find_map(|source| {
+                    saved["launchDrafts"]
+                        .get(source.key())
+                        .map(|form| (source, form.clone()))
+                });
         }
-        let (key, form) = self.workspace.legacy_launch.as_ref()?;
-        if (key == "t3oxide-client/new-message" || key.starts_with(&format!("{environment}/")))
+        let (source, form) = self.workspace.legacy_launch.as_ref()?;
+        if (source.environment == *environment || *source == ThreadIdentity::compact_launch())
             && (string(form, "projectId").is_empty() || form["projectId"] == project["id"])
         {
             Some(form.clone())
@@ -976,23 +993,26 @@ impl App {
             canonical
         }
     }
-    pub(super) fn restore_import_binding(&mut self, saved: &Value) {
+    pub(super) fn restore_import_binding(&mut self, profile: usize, saved: &Value) {
         self.workspace.legacy_launch = None;
-        if let Some(key) = saved["importedLaunchKey"].as_str()
+        let environment = &self.environments[profile].environment_id;
+        if let Some(source) = saved["importedLaunchKey"]
+            .as_str()
+            .and_then(|key| ThreadIdentity::imported_launch(environment, key))
             && let Some(form) = self.state.snapshot()["launchDrafts"]
-                .get(key)
+                .get(source.key())
                 .filter(|form| digest(&form.to_string()) == string(saved, "importedLaunchDigest"))
         {
-            self.workspace.legacy_launch = Some((key.into(), form.clone()));
+            self.workspace.legacy_launch = Some((source, form.clone()));
         }
     }
     pub(super) fn write_import_binding(&self, launch: &Launch, saved: &mut Value) {
         let environment = &self.environments[launch.profile].environment_id;
-        if let Some((key, form)) = &self.workspace.legacy_launch
-            && (key == "t3oxide-client/new-message" || key.starts_with(&format!("{environment}/")))
+        if let Some((source, form)) = &self.workspace.legacy_launch
+            && (source.environment == *environment || *source == ThreadIdentity::compact_launch())
             && (string(form, "projectId").is_empty() || form["projectId"] == launch.project["id"])
         {
-            saved["importedLaunchKey"] = json!(key);
+            saved["importedLaunchKey"] = json!(source.legacy_key());
             saved["importedLaunchDigest"] = json!(digest(&form.to_string()));
         }
     }

@@ -1,5 +1,3 @@
-// Context-store, dependency-ranking and project-graph source is retained on disk;
-// the terminal delegates those responsibilities to native T3.
 pub mod app;
 pub mod attention;
 pub mod cli;

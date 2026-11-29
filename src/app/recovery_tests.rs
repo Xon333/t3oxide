@@ -332,7 +332,7 @@ fn retained_task_lists_are_read_only_and_keep_original_recovery() {
     fixture
         .app
         .dispatch(Intent::Workspace(workspace::WorkspaceAction::SavedBatch {
-            key: format!("native-test/{source}"),
+            key: ThreadIdentity::new("native-test", source).key(),
             text: text.into(),
         }))
         .unwrap();
@@ -355,13 +355,13 @@ fn retained_task_lists_are_read_only_and_keep_original_recovery() {
 #[test]
 fn imported_launch_is_accessible_and_project_forms_do_not_overwrite_each_other() {
     let mut fixture = Fixture::new();
-    let key = "native-test/project-launch/project-a";
+    let key = ThreadIdentity::new("native-test", "project-launch/project-a").key();
     let imported = json!({"title":"Imported human title","message":"exact original brief","projectId":"project-a"});
     fixture
         .app
         .state
         .update(|v| {
-            v["launchDrafts"][key] = imported.clone();
+            v["launchDrafts"][&key] = imported.clone();
             Ok(())
         })
         .unwrap();
@@ -381,7 +381,7 @@ fn imported_launch_is_accessible_and_project_forms_do_not_overwrite_each_other()
     fixture
         .app
         .dispatch(Intent::Workspace(workspace::WorkspaceAction::SavedLaunch {
-            key: key.into(),
+            key: key.clone(),
             draft: imported,
         }))
         .unwrap();
@@ -404,7 +404,7 @@ fn imported_launch_is_accessible_and_project_forms_do_not_overwrite_each_other()
     fixture.app.create_launch().unwrap();
     assert!(fixture.wait_mutation());
     let state = fixture.app.state.snapshot();
-    assert!(state["launchDrafts"].get(key).is_none());
+    assert!(state["launchDrafts"].get(&key).is_none());
     let remaining = state["rustLaunchForms"].as_object().unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining.values().next().unwrap()["message"], "keep me");
@@ -451,7 +451,8 @@ fn inactive_model_favorites_cannot_mutate_preserved_selections() {
     });
     fixture.app.dispatch(Intent::Model(1)).unwrap();
     assert_eq!(
-        fixture.app.state.snapshot()["modelOverrides"]["native-test/thread-review"]["selection"]["model"],
+        fixture.app.state.snapshot()["modelOverrides"]
+            [ThreadIdentity::new("native-test", "thread-review").key()]["selection"]["model"],
         "fixture-fast"
     );
     assert_eq!(
@@ -860,7 +861,10 @@ fn successful_same_id_recovery_preserves_identical_new_draft_with_or_without_cac
         );
         let persisted: Value =
             serde_json::from_slice(&fs::read(fixture.app.state.path()).unwrap()).unwrap();
-        assert_eq!(persisted["drafts"]["native-test/thread-review"], message);
+        assert_eq!(
+            persisted["drafts"][ThreadIdentity::new("native-test", "thread-review").key()],
+            message
+        );
         assert!(persisted["pending"].get("native-test").is_none());
     }
 }

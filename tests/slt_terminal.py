@@ -12,9 +12,63 @@ import re
 from pathlib import Path
 import tempfile
 
-from rust_terminal import ENTER, ESC, Terminal, fixture, native_payloads, wait_file
+from rust_terminal import ENTER, ESC, Terminal, fixture, native_payloads, private_json, wait_file
 
 CTRL_ENTER = b"\x1b[13;5:1u\x1b[13;5:3u"
+
+
+def draft_key(environment, thread):
+    return json.dumps([environment, thread], ensure_ascii=False, separators=(",", ":"))
+
+
+def slash_identity_recovery(binary, directory):
+    first = fixture(directory / "slash-first", stream=False, environment_id="a/b", extraThreadId="c")
+    second = fixture(directory / "slash-second", stream=False, environment_id="a", extraThreadId="b/c")
+    profiles = []
+    for paths, profile in [(first, "first"), (second, "second")]:
+        environment = json.loads(paths["config"].read_text())["environments"][0]
+        profiles.append({**environment, "id": profile, "label": f"{profile} fixture"})
+    private_json(first["config"], {"version": 1, "environments": profiles})
+    original = "Original draft · 日本語\nSecond line"
+    private_json(first["state"], {"drafts": {"a/b/c": original}, "pending": {}})
+
+    for profile, environment, thread, draft in [
+        ("first", "a/b", "c", "Draft for first source"),
+        ("second", "a", "b/c", "Draft for second source"),
+    ]:
+        terminal = Terminal(binary, first["config"], first["state"], thread=thread, profile=profile)
+        try:
+            terminal.wait("Ready for review")
+            assert "Original draft" not in terminal.text
+            if profile == "first":
+                terminal.send(b"\x10recover\r")
+                terminal.wait("Unassigned · Draft")
+                click(terminal, "Unassigned · Draft", last=True)
+                terminal.wait("Copy saved text")
+                click(terminal, "Copy saved text")
+                expected = b"\x1b]52;c;" + base64.b64encode(original.encode())
+                assert expected in terminal.raw
+            terminal.wait("Prompt")
+            prompt_row, prompt_line = next((row, line) for row, line in enumerate(terminal.lines) if "Prompt" in line)
+            terminal.click(prompt_line.index("Prompt") + 1, prompt_row + 2)
+            terminal.paste(draft)
+            wait_file(terminal, first["state"], lambda saved:
+                      saved.get("drafts", {}).get(draft_key(environment, thread)) == draft)
+            assert terminal.close() == 0
+        finally:
+            terminal.close()
+
+    resumed = Terminal(binary, first["config"], first["state"], thread="c", profile="first")
+    try:
+        resumed.wait("Draft for first source")
+        saved = json.loads(first["state"].read_text())
+        assert saved["drafts"][draft_key("a", "b/c")] == "Draft for second source"
+        assert saved["unboundLegacyThreadState"]["drafts"]["a/b/c"] == original
+        assert not saved["pending"] and not native_payloads(first) and not native_payloads(second)
+        assert resumed.close() == 0
+    finally:
+        resumed.close()
+    return ["slash-containing identities retain separate drafts after restart and ambiguous legacy text can be copied from Recovery"]
 
 
 def ordered_sends(binary, directory):
@@ -28,7 +82,7 @@ def ordered_sends(binary, directory):
             # One PTY write: preceding edits, activation Press/Release, next draft.
             terminal.send(b"first" + CTRL_ENTER + b"second", settle=0.3)
             saved = wait_file(terminal, paths["state"], lambda value:
-                              value.get("drafts", {}).get("fixture-env/thread-a") == "second")
+                              value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "second")
             original = saved["pending"]["fixture-env"]
             assert original["message"] == "first" and original["threadId"] == "thread-a", original
             assert original["environmentId"] == "fixture-env" and original["op"] == "send"
@@ -44,7 +98,7 @@ def ordered_sends(binary, directory):
                 if outcome == "rejected":
                     terminal.wait("Fixture rejected this exact send.")
                 saved = wait_file(terminal, paths["state"], lambda value: not value.get("pending"))
-            assert saved["drafts"]["fixture-env/thread-a"] == "second", saved
+            assert saved["drafts"][draft_key("fixture-env", "thread-a")] == "second", saved
             payloads = native_payloads(paths)
             assert len(payloads) == 1 and payloads[0]["text"] == "first", payloads
             assert payloads[0]["commandId"] == original["id"]
@@ -85,14 +139,14 @@ def commands_pointer_and_copy(binary, directory):
         terminal.send(b"\x10editor-keys\r")
         terminal.wait("Editor keys")
         saved = json.loads(paths["state"].read_text())
-        assert not saved.get("drafts", {}).get("fixture-env/thread-a", ""), "palette query must not enter the prompt draft"
+        assert not saved.get("drafts", {}).get(draft_key("fixture-env", "thread-a"), ""), "palette query must not enter the prompt draft"
         assert not native_payloads(paths)
         terminal.send(ESC)
         terminal.send(b"/help\r")
         terminal.wait("Commands")
         terminal.send(ESC)
         saved = wait_file(terminal, paths["state"], lambda value:
-                          value.get("drafts", {}).get("fixture-env/thread-a") == "/help")
+                          value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "/help")
         assert not saved.get("pending") and not native_payloads(paths)
         # Forwarded Control Press+Release must reach a selected focused textarea.
         click(terminal, "Prompt")
@@ -106,7 +160,7 @@ def commands_pointer_and_copy(binary, directory):
         # The compact composer retains exact edit/send/tail ordering without a Send button.
         terminal.send(b"mouse-first" + CTRL_ENTER + b"mouse-next", settle=0.3)
         saved = wait_file(terminal, paths["state"], lambda value:
-                          value.get("drafts", {}).get("fixture-env/thread-a") == "mouse-next")
+                          value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "mouse-next")
         assert saved["pending"]["fixture-env"]["message"] == "mouse-first"
         wait_file(terminal, paths["state"], lambda value: not value.get("pending"))
         assert [row["text"] for row in native_payloads(paths)] == ["mouse-first"]
@@ -114,13 +168,20 @@ def commands_pointer_and_copy(binary, directory):
         terminal.wait("mouse-next")
         terminal.resize(86, 31)
         terminal.wait("Stop")
+        click(terminal, "Commands")
+        terminal.send(b"Enter command\r")
+        terminal.wait("Continue")
+        terminal.send(b"layout\r")
+        terminal.wait("Unknown action /layout")
+        assert "Workspace layout" not in terminal.text
+        terminal.send(ESC)
         # Exact text before modal save; tail is routed to the next prompt draft.
         click(terminal, "Commands")
         terminal.send(b"Enter command\r")
         terminal.wait("Continue")
         terminal.send(b"latest\x1dTAIL", settle=0.4)
         saved = wait_file(terminal, paths["state"], lambda value:
-                          value.get("drafts", {}).get("fixture-env/thread-a") == "mouse-nextTAIL")
+                          value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "mouse-nextTAIL")
         assert len(native_payloads(paths)) == 1
         assert "Unknown action" not in terminal.text
         click(terminal, "Commands")
@@ -131,13 +192,14 @@ def commands_pointer_and_copy(binary, directory):
         pointer = f"\x1b[<0;{x};{y}M\x1b[<0;{x};{y}m".encode()
         terminal.send(b"latest" + pointer + b"POINTERTAIL", settle=0.4)
         wait_file(terminal, paths["state"], lambda value:
-                  value.get("drafts", {}).get("fixture-env/thread-a") == "mouse-nextTAILPOINTERTAIL")
+                  value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "mouse-nextTAILPOINTERTAIL")
         assert "Unknown action" not in terminal.text and len(native_payloads(paths)) == 1
         assert terminal.close() == 0
     finally:
         terminal.close()
     return ["sidebar Env opens the supported environment scope without dispatching a mutation",
             "batched command Enter consumes without newline/send; compact controls and draft survive resize",
+            "SLT keeps responsive panes and rejects the retired /layout command",
             "batched Ctrl+P/editor-keys/Enter opens compact key reference without changing draft",
             "focused Control select-all/copy Press+Release emits exact clipboard text; unselected Ctrl+C cannot exit",
             "send chord and pointer modal Continue retain exact edit/save/tail ordering"]
@@ -159,13 +221,13 @@ def run(binary, directory):
         terminal.paste(draft.split("\n")[0])
         terminal.send(ENTER)
         terminal.paste("second line")
-        saved = wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get("fixture-env/thread-a") == draft)
+        saved = wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == draft)
         assert not saved.get("pending")
         assert not native_payloads(paths)
         click(terminal, "Finished refactor")
         terminal.wait("Inspect Finished refactor")
         terminal.paste("independent tab draft")
-        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get("fixture-env/thread-review") == "independent tab draft")
+        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-review")) == "independent tab draft")
         click(terminal, "Active implementation")
         terminal.wait("second line▎")  # The painted caret confirms composer focus.
         # Enhanced Ctrl+Enter Press + Release: exactly one native send, no newline.
@@ -201,7 +263,7 @@ def run(binary, directory):
         resumed.wait("independent tab draft")
         saved = json.loads(paths["state"].read_text())
         assert len(saved["sltUi"]["tabs"]) == 2
-        assert saved["drafts"]["fixture-env/thread-a"] == "/help"
+        assert saved["drafts"][draft_key("fixture-env", "thread-a")] == "/help"
         assert json.loads(paths["native"].read_text())["effects"] == 1
         assert resumed.close() == 0
     finally:
@@ -249,7 +311,7 @@ def composer_and_transcript_reflow(binary, directory):
         terminal.wait("TRANSCRIPT TAIL")
         initial_top = prompt_top()
         terminal.paste(draft)
-        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get("fixture-env/thread-a") == draft)
+        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == draft)
         terminal.wait("LASTROW END")
         assert prompt_top() < initial_top - 2, "pasted wrapped rows must grow the composer"
         assert 12 <= terminal.rows - prompt_top() <= 18, "composer growth stays bounded to twelve editor rows plus chrome"
@@ -264,18 +326,18 @@ def composer_and_transcript_reflow(binary, directory):
         assert expected_copy in terminal.raw[start:], "whole-draft copy retains exact Unicode, whitespace and newlines"
         terminal.send("X")
         edited = draft[:-1] + "X" + draft[-1]
-        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get("fixture-env/thread-a") == edited)
+        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == edited)
         click(terminal, "Finished refactor")
         terminal.wait("Inspect Finished refactor")
         terminal.paste("other source draft")
-        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get("fixture-env/thread-review") == "other source draft")
+        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-review")) == "other source draft")
         click(terminal, "Active implementation")
         terminal.wait("LASTROW ENX")
         start = len(terminal.raw)
         terminal.send(copy_draft)
         assert b"\x1b]52;c;" + base64.b64encode(edited.encode()) in terminal.raw[start:]
         terminal.send(select_all + b"\x7f")
-        wait_file(terminal, paths["state"], lambda value: not value.get("drafts", {}).get("fixture-env/thread-a"))
+        wait_file(terminal, paths["state"], lambda value: not value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")))
         terminal.send("/help")
         terminal.wait("Keyboard help")
         completion_row = next(row for row, line in enumerate(terminal.lines) if "Keyboard help" in line)
@@ -283,7 +345,7 @@ def composer_and_transcript_reflow(binary, directory):
         assert completion_row < input_row, "completion belongs above the prompt text"
         terminal.send(ESC)
         terminal.send(select_all + b"\x7f")
-        wait_file(terminal, paths["state"], lambda value: not value.get("drafts", {}).get("fixture-env/thread-a"))
+        wait_file(terminal, paths["state"], lambda value: not value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")))
         click(terminal, "Latest")
         terminal.wait("TRANSCRIPT TAIL")
         click(terminal, "READ-", last=True)
@@ -304,7 +366,7 @@ def composer_and_transcript_reflow(binary, directory):
         terminal.send(b"\x1b[6~\x1b[B")
         assert reading_rows() == before, ("composer arrows and PageDown must not scroll the transcript", before, reading_rows(), terminal.text)
         terminal.paste("held under modal")
-        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get("fixture-env/thread-a") == "held under modal")
+        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "held under modal")
         terminal.command("help")
         terminal.wait("Commands")
         start = len(terminal.raw)
@@ -360,6 +422,7 @@ def main():
         checks.extend(composer_and_transcript_reflow(args.binary.resolve(), Path(directory)))
         checks.extend(ordered_sends(args.binary.resolve(), Path(directory)))
         checks.extend(commands_pointer_and_copy(args.binary.resolve(), Path(directory)))
+        checks.extend(slash_identity_recovery(args.binary.resolve(), Path(directory)))
     print(json.dumps({"scope": "synthetic PTY; native Rex/M4 acceptance remains separate", "checks": checks}, indent=2))
 
 

@@ -182,7 +182,7 @@ impl App {
         let saved = if op == Mutation::Send && retry.is_none() {
             // Hold the autosave cache lock across the durable handoff so an old
             // save cannot resurrect submitted text as the next draft.
-            let key = format!("{}/{}", env.environment_id, string(&fields, "threadId"));
+            let key = ThreadIdentity::new(&env.environment_id, string(&fields, "threadId"));
             let mut cache = self.draft_cache.lock().unwrap();
             let saved = self
                 .state
@@ -300,7 +300,7 @@ impl App {
                                 String::new()
                             };
                             let mut cached = cache.lock().unwrap();
-                            let key = format!("{}/{}", env.environment_id, thread);
+                            let key = ThreadIdentity::new(&env.environment_id, &thread);
                             let preserved = if op == Mutation::Send {
                                 cached
                                     .get(&key)

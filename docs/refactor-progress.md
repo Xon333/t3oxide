@@ -43,6 +43,12 @@ validation and runtime contract fixtures.
 The first review candidate removed a net 2,947 app and adapter source lines.
 Its pinned release passed Rust and PTY checks on M1 Pro and OMV.
 
+## Approved follow-up
+
+- Removed `/layout` and the disconnected Rust Context, graph, and ranking modules. Preserved Swift, current recovery fixtures, shared PTY helpers, and attribution.
+- Moved durable thread keys to versioned pairs. Recovery shows ambiguous original keys and input for manual restoration.
+- Verified the installed companion on M1 Pro and OMV. Both run the same build, so live capability fallbacks remain supported. [Tracking issue](https://github.com/Xon333/t3oxide/issues/18)
+
 ## Engineering properties
 
 | Property | Where the audit changed the design | Regression floor |

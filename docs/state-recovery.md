@@ -23,6 +23,27 @@ fails closed. An existing Rust file always wins, including an intentionally
 empty one. Original files are never overwritten or used as an ongoing second
 state owner. All migration tests use temporary fixtures.
 
+## Thread identity migration
+
+The client writes `threadIdentityVersion: 1` and stores draft, one-message
+model, and imported launch keys as JSON pairs `[environmentId, threadId]`.
+The second field names the original local source for a historical launch or
+batch form. The client migrates an older Rust file under its existing lock and
+publishes the result in one atomic write. The Go main file and sidecars remain
+unchanged. Use a separate copy of the pre-migration file for an older client.
+
+The migration binds a slash-joined key only when it can establish one identity.
+It recognizes older project launch forms with a saved defaults revision and
+exact project source. For ambiguous keys, **Recovery** shows the original key
+and value under **Unassigned**. Copy saved text from there, check its intended
+destination, and restore it manually. The client retains the original record
+and never assigns it using the current profile list.
+
+The migration preserves exact operation payloads and their original lanes,
+including an older Stop saved in the ordinary lane. The host journal and
+native operation identities keep their existing format. An unsupported version
+or an invalid migration reports an error and preserves the original file.
+
 The on-demand host adapter retains its existing `operations-v1/` journal beside
 its host configuration. That journal contains original operation fingerprints
 and durable native receipts. It is recovery state, not disposable cache. Neither

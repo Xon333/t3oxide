@@ -113,17 +113,20 @@ The previous terminal state is imported only when the Rust file is absent, after
 
 Composer autosaves are debounced and versioned. Launch-form autosaves are also debounced; leaving a form, losing focus or quitting flushes applicable edits. Acknowledgements use the current version/text, not a stale editor snapshot. The external editor temporarily restores the terminal, keeps native background events flowing and returns text only to the original draft. Failure or oversized output is retained for recovery rather than silently discarded.
 
+Drafts and one-message model overrides use a typed environment/thread pair.
+The state store encodes the pair as a JSON array key and keeps a format version.
+It migrates unambiguous legacy keys under the state lock. Recovery exposes
+ambiguous original records as unassigned input. The exact saved operation
+payload and original journal lane remain the acknowledgement identity.
+
 Unsent launch forms use `rustLaunchForms`, keyed by canonical `[profileId, environmentId, projectId]` identity, with a local revision and a 40-form bound. When that slot preserves a historical batch form, ordinary native New uses the separate `[profileId, environmentId, projectId, "native-conversation"]` slot. The original form and any unresolved operation remain intact; subsequent saves and acknowledgements retain their exact selected slot. A pending launch carries the exact form key and digest; its acknowledgement retires only that unchanged form in the same atomic transaction. Supported imported launch forms remain reachable through Saved launch forms.
 
 Local project scope, reading anchors and review coordinates describe presentation only. Historical priority fields remain preserved but do not filter or rank native rows. Transcript anchors restore a wrapped offset only when the same source row and content digest remain on the loaded page; diff anchors require the same complete native source hashes. Exact source and content digests prevent an old coordinate or click from becoming a different native action. They neither schedule native work nor replace its state.
 
 ## Reduced ownership and retained history
 
-The active crate excludes the historical `context_store`, `project_graph` and
-`attention_rank` modules and their fael/ascii-dag/petgraph dependencies. No Context
-command handler, local capture/recall, graph construction or dependency synthesis
-runs in the terminal path. Native T3 supplies context, orchestration, questions,
-graphs and queues; terminal rendering never becomes a second authority.
+Native T3 supplies context, orchestration, questions, graphs and queues. The
+terminal has no local Context store, project graph or dependency-ranking pass.
 
 The command catalog omits local priority/preset management and batch creation.
 Existing saved launch forms, batch receipts, drafts and exact uncertain operations
@@ -131,11 +134,9 @@ remain readable/recoverable. They are protected human input and effect evidence,
 not a reason to restart the removed creation loop. Ordinary sends carry reviewed
 human text with no client-owned orchestration suffix.
 
-Historical source modules, prior source commits, optional manually invoked
-Markdown/Mermaid renderers and unique local data are retained. This is a product
-reduction, not a language or rendering-library rewrite. Historical Context controls
-in [context-controls](context-controls.md) describe preserved source, not active
-commands.
+Git history retains the former Rust Context, graph and ranking implementations.
+The optional Markdown and Mermaid renderers remain available. Historical Context
+controls in [context-controls](context-controls.md) document the former commands.
 
 Native previews/annotations are the default shared UI feedback surface. Optional
 Rex image review uses the existing local utility and file/history persistence,
