@@ -120,7 +120,6 @@ pub(super) enum NewPurpose {
     Launch,
     Same,
     Destination,
-    Batch,
     NativeDefaults,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,7 +134,6 @@ pub(super) enum InputTarget {
     LoadedSearch,
     LaunchTitle,
     LaunchMessage,
-    Batch,
     Question,
     Command,
 }
@@ -231,7 +229,6 @@ pub(super) struct Launch {
     message: String,
     selection: Value,
     workspace: Option<String>,
-    batch: Option<(String, String)>,
 }
 #[derive(Clone, Debug)]
 pub(super) struct ModelEdit {
@@ -2122,9 +2119,7 @@ impl App {
                 ),
                 multiline: matches!(
                     d.kind,
-                    DialogKind::Text(
-                        InputTarget::Question | InputTarget::LaunchMessage | InputTarget::Batch
-                    )
+                    DialogKind::Text(InputTarget::Question | InputTarget::LaunchMessage)
                 ),
                 footer: d.footer.clone(),
                 action_stamp: identity.finish(),

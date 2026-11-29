@@ -436,7 +436,6 @@ impl App {
             "new-same" => self.begin_new(NewPurpose::Same)?,
             "destination" => self.destination_menu()?,
             "native-defaults" => self.begin_new(NewPurpose::NativeDefaults)?,
-            "batch" | "file-many" => self.begin_new(NewPurpose::Batch)?,
             "batch-receipts" => self.batch_receipts()?,
             "send" | "literal-send" => self.send_draft()?,
             "stop" => {
@@ -597,7 +596,6 @@ impl App {
                     )?;
                 }
             }
-            "presets" => self.presets()?,
             "runtime" => {
                 let m = self.metadata();
                 self.detail("Effective runtime", format!(

@@ -340,7 +340,6 @@ fn imported_launch_is_accessible_and_project_forms_do_not_overwrite_each_other()
         message: "keep me".into(),
         selection: Value::Null,
         workspace: None,
-        batch: None,
     });
     fixture.app.save_launch().unwrap();
     fixture
@@ -389,23 +388,6 @@ fn inactive_model_favorites_cannot_mutate_preserved_selections() {
         Ok(())
     }).unwrap();
     let before = fixture.app.state.snapshot();
-    fixture.app.presets().unwrap();
-    let old_choice = fixture.app.dialog.as_ref().unwrap().choices[0]
-        .intent
-        .clone();
-    assert!(fixture.app.dispatch(old_choice).is_err());
-    assert!(
-        fixture
-            .app
-            .dispatch(Intent::Workspace(
-                workspace::WorkspaceAction::RemovePreset {
-                    environment: "native-test".into(),
-                    name: "Focused".into(),
-                    selection: json!({"instanceId":"fixture-provider","model":"fixture-model"}),
-                }
-            ))
-            .is_err()
-    );
     assert!(fixture.app.command("presets").is_err());
     assert_eq!(fixture.app.state.snapshot(), before);
 
@@ -525,7 +507,6 @@ fn historical_batch_form_preserves_identity_without_blocking_native_new() {
     let launch = fixture.app.launch.as_mut().unwrap();
     launch.title = "Ordinary native New".into();
     launch.message = "New human brief\n café".into();
-    assert!(launch.batch.is_none());
     fixture.app.save_launch().unwrap();
     let native_form = fixture.app.state.snapshot()["rustLaunchForms"][&native_key].clone();
     assert_eq!(
@@ -712,7 +693,6 @@ fn saved_launch_discard_is_explicit_and_cannot_erase_a_newer_edit() {
         message: "old".into(),
         selection: Value::Null,
         workspace: None,
-        batch: None,
     });
     fixture.app.save_launch().unwrap();
     let key = fixture.app.launch_form_key(0, &json!({"id":"project-a"}));

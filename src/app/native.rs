@@ -2,10 +2,6 @@ use super::*;
 
 impl App {
     pub(super) fn begin_new(&mut self, purpose: NewPurpose) -> Result<()> {
-        ensure!(
-            purpose != NewPurpose::Batch,
-            "Task filing is retained for recovery only; use New for a native conversation"
-        );
         let snapshot = self.state.snapshot();
         let pin = &snapshot["creationDestination"];
         let profile = if let Some(p) = self.creation_profile {
@@ -87,11 +83,7 @@ impl App {
             );
             return Ok(());
         }
-        let imported = if purpose == NewPurpose::Batch {
-            None
-        } else {
-            self.imported_launch(profile, &project)
-        };
+        let imported = self.imported_launch(profile, &project);
         let explicit_import = self.take_import_request();
         ensure!(
             !explicit_import || imported.is_some(),
@@ -104,24 +96,19 @@ impl App {
             !saved["batchBinding"].is_object(),
             "Saved task forms are retained for readback and recovery only"
         );
-        ensure!(
-            purpose != NewPurpose::Batch,
-            "Task filing is retained for recovery only"
-        );
         let restore = !explicit_import && saved["projectId"] == project["id"];
         let previous = self
             .launch
             .take()
             .filter(|l| !explicit_import && l.profile == profile && l.form_key == form_key);
-        let (title, message, selection, workspace, mut batch) = if let Some(l) = previous {
-            (l.title, l.message, l.selection, l.workspace, l.batch)
+        let (title, message, selection, workspace) = if let Some(l) = previous {
+            (l.title, l.message, l.selection, l.workspace)
         } else if restore {
             (
                 string(saved, "title"),
                 string(saved, "message"),
                 saved["selection"].clone(),
                 saved["workspace"].as_str().map(str::to_owned),
-                None,
             )
         } else if let Some(saved) = &imported {
             (
@@ -135,16 +122,12 @@ impl App {
                         "local".into()
                     }
                 }),
-                None,
             )
         } else {
-            (String::new(), String::new(), Value::Null, None, None)
+            (String::new(), String::new(), Value::Null, None)
         };
         if restore {
-            self.restore_launch_bindings(profile, &project, saved);
-            if let Some(binding) = &self.workspace.batch {
-                batch = Some((binding.before.clone(), binding.consumed.clone()));
-            }
+            self.restore_import_binding(saved);
         }
         self.launch = Some(Launch {
             profile,
@@ -155,18 +138,9 @@ impl App {
             message,
             selection,
             workspace,
-            batch,
         });
         if purpose == NewPurpose::NativeDefaults {
             return self.native_defaults();
-        }
-        if purpose == NewPurpose::Batch {
-            let source = self.batch_source(profile, &project);
-            let draft = self
-                .state
-                .draft(&self.environments[profile].environment_id, &source);
-            self.text_dialog("File multiple tasks","One human task per line. Each task receives its own explicit native launch review; this is not a background queue.",InputTarget::Batch,draft);
-            return Ok(());
         }
         self.load_defaults()
     }
@@ -273,11 +247,6 @@ impl App {
                     flag(&value, "available"),
                     "Native model provider unavailable"
                 );
-                let desired = self
-                    .model_edit
-                    .take()
-                    .filter(|edit| edit.catalog.is_null())
-                    .map(|edit| edit.selection);
                 let next_override = if scope == ModelScope::Next {
                     let key = format!(
                         "{}/{}",
@@ -289,12 +258,10 @@ impl App {
                 } else {
                     None
                 };
-                let selection = desired
-                    .or(next_override)
-                    .unwrap_or_else(|| value["current"].clone());
+                let selection = next_override.unwrap_or_else(|| value["current"].clone());
                 ensure!(
                     selection["instanceId"] == value["current"]["instanceId"],
-                    "Favorite belongs to another native provider instance"
+                    "Model override belongs to another native provider instance"
                 );
                 self.model_edit = Some(ModelEdit {
                     source: Some(workspace::ViewSource::active(self)?),
@@ -399,14 +366,13 @@ impl App {
             if l.title.is_empty()
                 && l.message.is_empty()
                 && l.workspace.is_none()
-                && l.batch.is_none()
                 && l.selection == l.defaults["modelSelection"]
                 && self.state.snapshot()["rustLaunchForms"].get(&key).is_none()
             {
                 return Ok(());
             }
             let mut saved = json!({"projectId":l.project["id"],"title":l.title,"message":l.message,"selection":l.selection,"workspace":l.workspace,"defaultsRevision":l.defaults["revision"]});
-            self.save_launch_bindings(l, &mut saved)?;
+            self.write_import_binding(l, &mut saved);
             self.state.update(|v| {
                 if !v["rustLaunchForms"].is_object() {
                     v["rustLaunchForms"] = json!({});
@@ -549,16 +515,6 @@ impl App {
                 self.launch.as_mut().context("Launch form expired")?.message = text.to_owned();
                 self.save_launch()?;
             }
-            InputTarget::Batch => {
-                ensure!(text.len() <= 32 * 1024, "Task list exceeds 32 KiB");
-                let l = self.launch.as_ref().context("Task destination expired")?;
-                let source = self.batch_source(l.profile, &l.project);
-                self.state.set_draft(
-                    &self.environments[l.profile].environment_id,
-                    &source,
-                    text,
-                )?;
-            }
             InputTarget::Question => {
                 let edit = self
                     .request_edit
@@ -589,7 +545,6 @@ impl App {
             }
             InputTarget::LoadedSearch => self.loaded_search(&text)?,
             InputTarget::LaunchTitle | InputTarget::LaunchMessage => self.launch_menu()?,
-            InputTarget::Batch => self.prepare_batch(&text)?,
             InputTarget::Question => self.question_next()?,
             InputTarget::Command => self.command(&text)?,
         }
@@ -928,10 +883,6 @@ impl App {
         }
         Ok(())
     }
-    pub(super) fn presets(&mut self) -> Result<()> {
-        self.favorite_menu()
-    }
-
     pub(super) fn ensure_request(&self, request: &Value) -> Result<()> {
         let a = self.active.as_ref().context("Conversation closed")?;
         ensure!(

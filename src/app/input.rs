@@ -420,7 +420,7 @@ impl App {
             },
             DialogKind::Text(target) => {
                 if key.code == KeyCode::Enter
-                    && !matches!(target, InputTarget::LaunchMessage | InputTarget::Batch)
+                    && !matches!(target, InputTarget::LaunchMessage)
                     && !key.modifiers.contains(KeyModifiers::ALT)
                 {
                     if key.kind != KeyEventKind::Repeat {
