@@ -38,9 +38,10 @@ validation and runtime contract fixtures.
 | `2f562a0` | Moved the source into each displayed navigator row and deleted the extra lookup table. |
 | `6434128` | Added staged checks, PR CI, and release PTY checks using shared source scripts. |
 | `d5f8a6f` | The PTY driver waits for the restored composer caret before the Ctrl+Enter check. |
+| `1eb1e10` | Preserved live diff offsets on command shortcuts and exact saved launch messages at the legacy line limit. |
 
-The app and adapter lost a net 2,947 source lines. The pinned release passed
-Rust and PTY checks on M1 Pro and OMV.
+The first review candidate removed a net 2,947 app and adapter source lines.
+Its pinned release passed Rust and PTY checks on M1 Pro and OMV.
 
 ## Engineering properties
 

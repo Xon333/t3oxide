@@ -1,3 +1,27 @@
+# Independent review fixes
+
+Reviewed head `93d2b1fd20ac817da7efbea9c3c9ad61409aa754`. Fixes tested at
+`1eb1e10d83b91c513d84fb06c4504a01ffe22963` on M1 Pro.
+
+The new SLT controller tests reproduced both findings on the reviewed code.
+Ctrl+P replaced an open diff review while offset 5 was still unsaved. Esc
+returned an editor-limit error for an unchanged launch message with 9,999
+newline separators. The fixed tests verify that Ctrl+P, F1, and Ctrl+F save
+the live diff offset before opening their dialogs. They also check that Esc
+preserves the exact saved legacy message and revision, that changed text over
+the limit is rejected, and that a shortened edit is saved.
+
+| Evidence | Observed result |
+| --- | --- |
+| Rust | `scripts/check-rust.sh` passed with Cargo 1.99.1. Format, strict Clippy, and rustdoc passed. 134 library and 16 integration tests passed. |
+| Adapter and scripts | `scripts/check.sh` passed with Node 24.22.3 and Python 3.15.2. 261 Node and 5 Python tests passed. |
+| Release | `scripts/build-rust.sh` built an ARM64 Mach-O. `codesign --verify --strict` passed. The release passed all 18 checks in `tests/slt_terminal.py` with the pinned PTY requirements. |
+| Staged hook | The tracked pre-commit hook passed on the fix commit. |
+
+Release SHA-256 `c7599381d83e50425f9a3cc2bd7338b3cf467d92a9784f92f723f3a8fa921bd6`.
+
+---
+
 # Architecture refactor — 2026-11-29
 
 Source base `32f7f5be1285f89bc284b99c422f822c64d1d8c5`. Source and check
