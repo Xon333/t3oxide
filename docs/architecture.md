@@ -119,11 +119,8 @@ Local project scope, reading anchors and review coordinates describe presentatio
 
 ## Reduced ownership and retained history
 
-The active crate excludes the historical `context_store`, `project_graph` and
-`attention_rank` modules and their fael/ascii-dag/petgraph dependencies. No Context
-command handler, local capture/recall, graph construction or dependency synthesis
-runs in the terminal path. Native T3 supplies context, orchestration, questions,
-graphs and queues; terminal rendering never becomes a second authority.
+Native T3 supplies context, orchestration, questions, graphs and queues. The
+terminal has no local Context store, project graph or dependency-ranking pass.
 
 The command catalog omits local priority/preset management and batch creation.
 Existing saved launch forms, batch receipts, drafts and exact uncertain operations
@@ -131,11 +128,9 @@ remain readable/recoverable. They are protected human input and effect evidence,
 not a reason to restart the removed creation loop. Ordinary sends carry reviewed
 human text with no client-owned orchestration suffix.
 
-Historical source modules, prior source commits, optional manually invoked
-Markdown/Mermaid renderers and unique local data are retained. This is a product
-reduction, not a language or rendering-library rewrite. Historical Context controls
-in [context-controls](context-controls.md) describe preserved source, not active
-commands.
+Git history retains the former Rust Context, graph and ranking implementations.
+The optional Markdown and Mermaid renderers remain available. Historical Context
+controls in [context-controls](context-controls.md) document the former commands.
 
 Native previews/annotations are the default shared UI feedback surface. Optional
 Rex image review uses the existing local utility and file/history persistence,

@@ -148,7 +148,6 @@ impl App {
                     return Err(e);
                 }
             }
-            Intent::Layout(layout) => self.layout = layout,
             Intent::Open(profile, thread) => self.open(profile, thread)?,
             Intent::NewEnvironment(profile, purpose) => self.choose_project(profile, purpose)?,
             Intent::Project(profile, project, purpose) => {
@@ -610,27 +609,6 @@ impl App {
                 self.flush_draft()?;
                 self.pending_external_edit = true;
             }
-            "layout" => self.menu(
-                "Workspace layout",
-                "Each layout keeps the same session and composer.",
-                vec![
-                    Choice::new(
-                        "Split",
-                        "Conversation list, transcript and composer",
-                        Intent::Layout(LayoutMode::Split),
-                    ),
-                    Choice::new(
-                        "Focus",
-                        "Give the conversation the full workspace",
-                        Intent::Layout(LayoutMode::Focus),
-                    ),
-                    Choice::new(
-                        "Wide",
-                        "Keep native context visible in an inspector",
-                        Intent::Layout(LayoutMode::Wide),
-                    ),
-                ],
-            ),
             "theme" => self.menu(
                 "Appearance",
                 "Saved with this Rust client's UI settings.",

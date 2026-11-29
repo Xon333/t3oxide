@@ -15,14 +15,6 @@ pub enum Focus {
     Inspector,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum LayoutMode {
-    #[default]
-    Split,
-    Focus,
-    Wide,
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct View {
     pub title: String,

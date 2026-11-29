@@ -114,6 +114,13 @@ def commands_pointer_and_copy(binary, directory):
         terminal.wait("mouse-next")
         terminal.resize(86, 31)
         terminal.wait("Stop")
+        click(terminal, "Commands")
+        terminal.send(b"Enter command\r")
+        terminal.wait("Continue")
+        terminal.send(b"layout\r")
+        terminal.wait("Unknown action /layout")
+        assert "Workspace layout" not in terminal.text
+        terminal.send(ESC)
         # Exact text before modal save; tail is routed to the next prompt draft.
         click(terminal, "Commands")
         terminal.send(b"Enter command\r")
@@ -138,6 +145,7 @@ def commands_pointer_and_copy(binary, directory):
         terminal.close()
     return ["sidebar Env opens the supported environment scope without dispatching a mutation",
             "batched command Enter consumes without newline/send; compact controls and draft survive resize",
+            "SLT keeps responsive panes and rejects the retired /layout command",
             "batched Ctrl+P/editor-keys/Enter opens compact key reference without changing draft",
             "focused Control select-all/copy Press+Release emits exact clipboard text; unselected Ctrl+C cannot exit",
             "send chord and pointer modal Continue retain exact edit/save/tail ordering"]

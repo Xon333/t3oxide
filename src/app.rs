@@ -17,7 +17,7 @@ use crate::{
     operation::Mutation,
     projection::Projection,
     state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES, PendingLane, State},
-    ui::{self, Focus, LayoutMode, Mode},
+    ui::{self, Focus, Mode},
     wire::{self, Connection, Packet},
 };
 use anyhow::{Context, Result, anyhow, bail, ensure};
@@ -142,7 +142,6 @@ pub(super) enum Intent {
     Environment(Option<usize>),
     Type(String),
     Theme(String),
-    Layout(LayoutMode),
     Open(usize, String),
     NewEnvironment(usize, NewPurpose),
     Project(usize, Value, NewPurpose),
@@ -290,7 +289,6 @@ pub struct App {
     pub(super) navigation_serial: u64,
     pub(super) mode: Mode,
     pub(super) focus: Focus,
-    pub(super) layout: LayoutMode,
     pub(super) theme: String,
     pub(super) filter: String,
     pub(super) server_search: bool,
@@ -380,7 +378,6 @@ impl App {
             navigation_serial: 0,
             mode,
             focus: Focus::Navigator,
-            layout: LayoutMode::Split,
             theme: theme.clone(),
             filter: String::new(),
             server_search: false,
