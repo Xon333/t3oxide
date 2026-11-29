@@ -8,4 +8,4 @@ Verify source/revision before mutations. Persist exact identities, drafts and un
 
 Use SLT v0.26.0 for terminal/focus/widgets/output; workers never read stdin or own output. Bound rendering; wake on demand. Trace A1–A5, B1–B3, S1–S6. For gaps, evaluate Rust reuse using current fleet provider roles before writing glue; Decision 10a permits permissive equivalents, no uncleared sources.
 
-Checks: `scripts/check-rust.sh`, `scripts/check.sh`, `tests/slt_terminal.py` (pyte 0.8.2); build: `scripts/build-rust.sh` (`tests/rust_terminal.py` cannot certify SLT). Log fixture/cross-check/host evidence in `docs/rust-verification.md`. No source install gate; review capabilities only for installed changes.
+Checks: `scripts/check-rust.sh`, `scripts/check.sh`, `tests/slt_terminal.py` (use `tests/requirements-pty.txt`); build: `scripts/build-rust.sh` (`tests/rust_terminal.py` cannot certify SLT). Log fixture/cross-check/host evidence in `docs/rust-verification.md`. No source install gate; review capabilities only for installed changes.

@@ -45,4 +45,15 @@ scripts/check.sh
 scripts/build-rust.sh
 ```
 
+Run the synthetic release terminal checks after building.
+
+```sh
+uv run --no-project --with-requirements tests/requirements-pty.txt \
+  python tests/slt_terminal.py --binary dist/t3oxide
+```
+
+GitHub Actions runs these checks on Linux and macOS. To check staged Rust
+formatting and script syntax during a local commit, run
+`git -c core.hooksPath=.githooks commit`.
+
 [NOTICE](NOTICE), [dependency notices](LICENSES/rust-third-party.txt) and [locked inventory](docs/dependencies.json) retain source attribution. Restricted selected-source integrations and any replacement work are identified explicitly in the source-reuse record; basic SLT Markdown is not a claim of Mermaid rendering.
