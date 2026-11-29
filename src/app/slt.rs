@@ -783,7 +783,7 @@ impl App {
             Action::Command(command) => {
                 if command == "quit" {
                     self.preserve_open_form()?;
-                } else {
+                } else if command != "refresh" {
                     self.save_review_position()?;
                 }
                 if command == "reviewed" {

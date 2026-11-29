@@ -2682,6 +2682,62 @@ fn command_shortcuts_checkpoint_the_live_native_diff_position() {
 }
 
 #[test]
+fn refresh_keeps_native_diff_open_when_its_position_cannot_be_saved() {
+    use ::slt::{EventBuilder, KeyCode, KeyModifiers};
+
+    let mut fixture = Fixture::new(0);
+    fixture.open(0);
+    fixture.drain_pages();
+    fixture
+        .app
+        .read_review(json!({
+            "threadId": "thread-a",
+            "projectId": "project-a",
+            "sources": [{"kind": "working-tree", "hash": "fixture-diff"}],
+            "diff": (1..=40).map(|line| format!("Review line {line:02}\n\n")).collect::<String>(),
+        }))
+        .unwrap();
+    let mut backend = ::slt::TestBackend::new(86, 18);
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    backend.run_with_events(
+        EventBuilder::new().key_code(KeyCode::PageDown).build(),
+        |ctx| fixture.draw_slt(ctx, &mut surface),
+    );
+    let dialog = fixture.app.dialog.as_ref().unwrap();
+    let offset = dialog.scroll;
+    let detail = dialog.detail.clone();
+    assert!(offset > 0);
+
+    let state_path = fixture.app.state.path().to_owned();
+    let backup = state_path.with_extension("backup");
+    fs::rename(&state_path, &backup).unwrap();
+    fs::create_dir(&state_path).unwrap();
+    assert!(fixture.app.save_review_position().is_err());
+
+    let generation = fixture.app.hosts[0].generation;
+    backend.run_with_events(
+        EventBuilder::new()
+            .key_with(KeyCode::Char('r'), KeyModifiers::CONTROL)
+            .build(),
+        |ctx| fixture.draw_slt(ctx, &mut surface),
+    );
+    assert_eq!(fixture.app.hosts[0].generation, generation + 1);
+    assert!(fixture.app.hosts[0].loading);
+
+    fs::remove_dir(&state_path).unwrap();
+    fs::rename(&backup, &state_path).unwrap();
+    fixture.drain_pages();
+    let dialog = fixture.app.dialog.as_ref().unwrap();
+    assert!(matches!(dialog.kind, DialogKind::Detail));
+    assert_eq!(dialog.detail, detail);
+    assert_eq!(dialog.scroll, offset);
+    assert!(array(&fixture.app.state.snapshot(), "reviewPositions").is_empty());
+}
+
+#[test]
 fn escape_closes_an_unchanged_legacy_launch_message_at_the_old_line_limit() {
     let mut fixture = Fixture::new(0);
     let project = json!({"id":"project-a"});

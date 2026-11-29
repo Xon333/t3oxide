@@ -1,5 +1,11 @@
 # Independent review fixes
 
+The refresh regression test reproduced `Ctrl+R` failing when the state file
+could not save the open diff's position. With the fix, `Ctrl+R` starts the native
+metadata refresh and keeps the same diff and scroll offset. On M1 Pro,
+`scripts/check-rust.sh` passed with 135 library tests and 16 integration tests,
+plus format checks, strict Clippy, and rustdoc with warnings as errors.
+
 Reviewed head `93d2b1fd20ac817da7efbea9c3c9ad61409aa754`. Fixes tested at
 `1eb1e10d83b91c513d84fb06c4504a01ffe22963` on M1 Pro.
 
