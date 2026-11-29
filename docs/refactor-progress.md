@@ -37,6 +37,10 @@ validation and runtime contract fixtures.
 | `7689be7` | Enforced byte and line limits before a paste could replace selected text. |
 | `2f562a0` | Moved the source into each displayed navigator row and deleted the extra lookup table. |
 | `6434128` | Added staged checks, PR CI, and release PTY checks using shared source scripts. |
+| `d5f8a6f` | The PTY driver waits for the restored composer caret before the Ctrl+Enter check. |
+
+The app and adapter lost a net 2,947 source lines. The pinned release passed
+Rust and PTY checks on M1 Pro and OMV.
 
 ## Engineering properties
 

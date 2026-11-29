@@ -15,12 +15,17 @@ was dirty at `e73caac`, with 49 modified and 16 untracked paths.
 | Candidate M1 Pro Node 22 | The official Node 22.23.5 archive passed its published SHA-256 check. 261 Node and 5 Python tests passed, and the same release passed all 18 SLT PTY checks. |
 | Candidate OMV adapter | The exact archive passed `scripts/check.sh` under `t3-check` with Node 24.22.3. 261 Node and 5 Python tests passed. |
 | Candidate OMV Rust first two runs | The default run compiled and ran 132 library tests. 121 passed and 11 mutation fixtures timed out. The two-thread run ended at the 900-second wrapper deadline during compilation. Both used the same source archive. |
+| Candidate OMV Rust | The same archive passed format checks, strict Clippy, and rustdoc with warnings as errors under `t3-check`. With one fixture thread and debug symbols disabled, 132 library and 16 integration tests passed. |
+| Candidate OMV release | `scripts/build-rust.sh` produced an x86-64 ELF binary. The release passed 18 SLT PTY checks. |
+| Final PTY fixture | The first Linux run timed out after a tab return. Focused probes dispatched exactly once. Commit `d5f8a6f` waits for the restored composer caret. The full updated suite passed 18 checks on each release binary. |
 | Dependency notices | The maintained generator reproduced the checked-in inventory and notices for 273 packages. |
 | Staged hook | A disposable index rejected bad Rust formatting and Node syntax while working copies were clean. The tracked hook accepted corrected staged bytes and ran on the CI-floor commit. |
 | Workflow definition | `actionlint` v1.7.7 passed. The workflow runs the release PTY suite on Linux and macOS using the same pinned requirements file. |
 
-M1 Pro release SHA-256
-`bc0ffc4cc9977153faba38da242edf70036b9c36b51d26c86109cd8f56254771`.
+Release SHA-256 values
+
+- M1 Pro `bc0ffc4cc9977153faba38da242edf70036b9c36b51d26c86109cd8f56254771`
+- OMV `f443dedadef81816e51fd7842fe0e7b5b94850d0932def5cd0f0c415d7e2a004`
 
 The SLT checks cover A1–A5 conversation browsing, source-qualified tabs and
 drafts, and ordered sends. They cover B1–B3 native question selection, answer
