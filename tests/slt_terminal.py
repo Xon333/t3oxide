@@ -167,9 +167,9 @@ def run(binary, directory):
         terminal.paste("independent tab draft")
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get("fixture-env/thread-review") == "independent tab draft")
         click(terminal, "Active implementation")
-        terminal.wait("second line")
+        terminal.wait("second line▎")  # The painted caret confirms composer focus.
         # Enhanced Ctrl+Enter Press + Release: exactly one native send, no newline.
-        terminal.send(b"\x1b[13;5:1u\x1b[13;5:3u")
+        terminal.send(CTRL_ENTER)
         wait_file(terminal, paths["native"], lambda value: value["effects"] == 1)
         wait_file(terminal, paths["state"], lambda value: not value.get("pending"))
         sent = native_payloads(paths)
