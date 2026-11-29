@@ -629,6 +629,12 @@ impl App {
         if let Some(focus) = surface.focus {
             self.focus = focus;
         }
+        if let Some(dialog) = &mut self.dialog
+            && matches!(dialog.kind, DialogKind::Detail)
+            && let Some(offset) = surface.modal_read_offset()
+        {
+            dialog.scroll = offset;
+        }
         if let Some(layout) = &surface.transcript_layout {
             self.transcript_layout.clone_from(layout);
             self.transcript_scroll = layout.top;

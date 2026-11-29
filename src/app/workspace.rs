@@ -773,9 +773,10 @@ impl App {
         let previous = array(&saved, "reviewPositions")
             .iter()
             .find(|p| source_matches(p, &source));
-        let offset = review_digest
+        let matching_position = review_digest
             .as_ref()
-            .and_then(|hash| previous.filter(|p| p["digest"] == *hash))
+            .and_then(|hash| previous.filter(|p| p["digest"] == *hash));
+        let offset = matching_position
             .and_then(|p| p["offset"].as_u64())
             .unwrap_or(0)
             .min(1_000_000) as usize;
@@ -801,7 +802,7 @@ impl App {
                 string(pr, "url")
             ));
         }
-        if previous.is_some() && offset == 0 {
+        if previous.is_some() && matching_position.is_none() {
             text.push_str("\n\nSaved reading coordinate was not applied: native diff hashes changed or are incomplete.");
         }
         self.detail("Native changes and pull requests", text);

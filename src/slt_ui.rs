@@ -131,6 +131,11 @@ impl SurfaceState {
             ..Self::default()
         }
     }
+
+    pub(crate) fn modal_read_offset(&self) -> Option<usize> {
+        (self.modal_stamp.is_some() && self.modal_scroll.viewport_height() > 0)
+            .then_some(self.modal_scroll.offset)
+    }
     #[cfg(test)]
     pub(crate) fn composer_cursor(&self) -> (usize, usize) {
         (self.composer.cursor_row, self.composer.cursor_col)
@@ -760,6 +765,7 @@ fn draw_modal(
     if layout_changed {
         state.modal_selected = modal.selected.min(modal.items.len().saturating_sub(1));
         state.modal_scroll = ScrollState::new();
+        state.modal_scroll.offset = modal.scroll;
         ctx.request_frame();
     }
     let searchable = modal.editor && matches!(modal.title.as_str(), "Commands" | "Conversations");

@@ -2545,3 +2545,60 @@ fn stale_approval_click_cannot_activate_the_same_label_for_a_replaced_request() 
     assert!(fixture.app.dialog.is_some());
     assert!(fixture.app.state.pending_records().is_empty());
 }
+
+#[test]
+fn native_diff_reading_position_round_trips_only_for_matching_source_hashes() {
+    let mut fixture = Fixture::new(0);
+    fixture.open(0);
+    let mut backend = crate::slt_ui::tests::ResizableBackend::new(86, 18);
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    let mut review = json!({
+        "threadId": "thread-a",
+        "projectId": "project-a",
+        "workspace": "fixture",
+        "branch": "main",
+        "sources": [{"kind": "working-tree", "hash": "first-diff"}],
+        "diff": (1..=40).map(|line| format!("Review line {line:02}\n\n")).collect::<String>(),
+    });
+    fixture.app.read_review(review.clone()).unwrap();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    backend.assert_contains("Review line 01");
+    let mut keys = ::slt::EventBuilder::new();
+    for _ in 0..3 {
+        keys = keys.key_code(::slt::KeyCode::PageDown);
+    }
+    backend.run_with_events(keys.build(), |ctx| fixture.draw_slt(ctx, &mut surface));
+    backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    assert!(!backend.text().contains("Review line 01"));
+    let scrolled = backend.text();
+
+    backend.run_with_events(
+        ::slt::EventBuilder::new()
+            .key_code(::slt::KeyCode::Esc)
+            .build(),
+        |ctx| fixture.draw_slt(ctx, &mut surface),
+    );
+    assert!(fixture.app.dialog.is_none());
+    let saved = fixture.app.state.snapshot()["reviewPositions"][0].clone();
+    assert_eq!(saved["offset"], 15);
+    assert_eq!(saved["environmentId"], "native-0");
+    assert_eq!(saved["threadId"], "thread-a");
+
+    backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    fixture.app.read_review(review.clone()).unwrap();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    assert_eq!(backend.text(), scrolled);
+    assert_eq!(fixture.app.dialog.as_ref().unwrap().scroll, 15);
+
+    review["sources"][0]["hash"] = json!("changed-diff");
+    fixture.app.read_review(review).unwrap();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    backend.assert_contains("Review line 01");
+    assert_eq!(fixture.app.dialog.as_ref().unwrap().scroll, 0);
+}
