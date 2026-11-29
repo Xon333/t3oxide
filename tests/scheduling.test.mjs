@@ -295,6 +295,26 @@ test('T3 read scope aborts HTTP and interrupts unary RPC without cancelling late
   controller.abort();assert.equal(interrupted,1);
 });
 
+test('metadata timeout names the companion host and preserves the transport code', async t => {
+  t.mock.timers.enable({apis:['setTimeout']});
+  const backend = new T3({baseUrl:'http://127.0.0.1:1',token:'fixture'}, () => {}, {
+    fetch: async (_url, {signal}) => new Promise((_, reject) =>
+      signal.addEventListener('abort', () => reject(new Error('private details')), {once:true})),
+  });
+  const failure = assert.rejects(backend.http('/api/orchestration/shell'), {
+    code: 'transport', message: 'T3 conversation metadata timed out after 20 seconds on the companion host.',
+  });
+  t.mock.timers.tick(20_000);
+  await failure;
+  assert.equal(backend.controllers.size, 0);
+
+  const closed = assert.rejects(backend.http('/.well-known/t3/environment'), {
+    code: 'transport', message: 'T3 environment verification failed on the companion host.',
+  });
+  backend.close();
+  await closed;
+});
+
 
 test('read cancellation emits exact native Interrupt and late RPC exit is harmless', async()=>{
   class Socket extends EventTarget {

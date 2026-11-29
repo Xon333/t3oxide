@@ -1,3 +1,23 @@
+# Companion metadata and composer footer
+
+The installed M4 client reproduced the OMV metadata failure from an SSH
+shell. On OMV, the configured Node runtime read the environment descriptor
+over loopback in 42 ms. An authenticated shell read exceeded six seconds.
+A subsequent completed read returned about 11.3 MB in 6.5 seconds. Later
+M4 doctor reads succeeded in 21.6 seconds and 3.0 seconds overall. This
+isolates the failure path to the companion's native read and shows variation
+between requests. The original companion installation provided these live
+results.
+
+The transport fixture advances the existing 20-second deadline and checks the
+host-scoped metadata message. It also verifies that caller cancellation stays
+distinct from a host timeout. The SLT fixture checks footer spacing at column
+widths 80, 86, and 140, including a visible Stop control at 80 columns.
+On M1 Pro, strict Rust checks passed all 155 tests, the script suite passed
+262 Node and 5 Python tests, and the signed release passed 20 SLT PTY checks.
+
+---
+
 # Rex interaction and companion support floor
 
 Source candidate `8409fae0052a9bd06ab0f23b117e7d8ff7fc2d92`. M1 Pro produced
