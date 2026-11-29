@@ -669,7 +669,7 @@ impl App {
     fn send_draft(&mut self) -> Result<()> {
         let text = self.text();
         ensure!(
-            !text.trim().is_empty() && text.len() <= 64 * 1024,
+            !text.trim().is_empty() && text.len() <= MAX_DRAFT_BYTES,
             "Message must contain text and fit 64 KiB"
         );
         let a = self.active.as_ref().context("Open a conversation first")?;

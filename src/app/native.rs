@@ -489,7 +489,7 @@ impl App {
     }
     pub(super) fn preserve_form_edit(&mut self, target: &InputTarget, text: &str) -> Result<()> {
         ensure!(
-            text.len() <= 64 * 1024 && text.lines().count() <= 9999,
+            text.len() <= MAX_DRAFT_BYTES && text.split('\n').count() <= MAX_EDITOR_LINES,
             "Input exceeds the editor limit"
         );
         match target {
@@ -558,7 +558,7 @@ impl App {
             !l.title.trim().is_empty() && l.title.len() <= 512,
             "A title is required"
         );
-        ensure!(l.message.len() <= 64 * 1024, "Message exceeds 64 KiB");
+        ensure!(l.message.len() <= MAX_DRAFT_BYTES, "Message exceeds 64 KiB");
         ensure!(
             l.defaults["revision"].is_string(),
             "Review native defaults before creating"

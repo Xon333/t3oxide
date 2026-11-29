@@ -3,6 +3,7 @@
 
 mod navigation;
 
+use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES};
 use crate::{domain, reports, ui};
 use serde_json::Value;
 use slt::{
@@ -67,6 +68,7 @@ pub enum Action {
     Stop,
     DraftChanged,
     ModalEditChanged,
+    EditorLimitReached,
     ModalChoice(usize),
     ModalSubmit,
     CloseModal,
@@ -128,6 +130,8 @@ impl SurfaceState {
             internal_tabs: true,
             projects_global: true,
             transcript: ScrollState::new().stick_to_bottom(true),
+            composer: bounded_editor(),
+            modal_editor: bounded_editor(),
             ..Self::default()
         }
     }
@@ -140,6 +144,10 @@ impl SurfaceState {
     pub(crate) fn composer_cursor(&self) -> (usize, usize) {
         (self.composer.cursor_row, self.composer.cursor_col)
     }
+}
+
+fn bounded_editor() -> TextareaState {
+    TextareaState::new().with_text_limits(MAX_DRAFT_BYTES, MAX_EDITOR_LINES)
 }
 
 /// Render a frame and return source-bound actions without dispatching native writes.
@@ -164,7 +172,7 @@ pub fn draw(
         state.composer = state
             .tab_editors
             .remove(&state.active_key)
-            .unwrap_or_default();
+            .unwrap_or_else(bounded_editor);
         state.composer_key = state.active_key.clone();
         state.transcript = ScrollState::new().stick_to_bottom(true);
         state.controller_scroll = None;
@@ -661,6 +669,9 @@ fn draw_composer(
                 }
                 actions.push(Action::DraftChanged);
             }
+            if state.composer.take_limit_rejection() {
+                actions.push(Action::EditorLimitReached);
+            }
         });
     ctx.row(|ctx| {
         if state.run_active == Some(true) {
@@ -850,6 +861,9 @@ fn draw_modal(
                                 }
                             }
                         }
+                    }
+                    if state.modal_editor.take_limit_rejection() {
+                        actions.push(Action::EditorLimitReached);
                     }
                     actions.extend(editor_actions);
                 }
@@ -1346,6 +1360,41 @@ pub(crate) mod tests {
                 "missing {expected:?}:\n{}",
                 self.text()
             );
+        }
+    }
+
+    #[test]
+    fn oversized_paste_preserves_exact_draft_and_selection() {
+        for paste in [
+            "界".repeat(MAX_DRAFT_BYTES / 3 + 1),
+            "\n".repeat(MAX_EDITOR_LINES),
+        ] {
+            let original = "keep 日本語\nsecond line";
+            let mut editor = original.to_owned();
+            let mut modal_editor = String::new();
+            let mut state = SurfaceState::new();
+            state.active_key = "env/thread".into();
+            let mut backend = slt::TestBackend::new(86, 31);
+            let view = ui::View::default();
+            for _ in 0..4 {
+                backend.render(|ctx| {
+                    draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+                });
+            }
+            let mut actions = Vec::new();
+            backend.run_with_events(
+                slt::EventBuilder::new()
+                    .key_with(KeyCode::Char('a'), KeyModifiers::CONTROL)
+                    .paste(paste)
+                    .build(),
+                |ctx| {
+                    actions = draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+                },
+            );
+            assert_eq!(editor.len(), original.len());
+            assert_eq!(editor, original);
+            assert_eq!(state.composer.selected_text().as_deref(), Some(original));
+            assert!(matches!(actions.as_slice(), [Action::EditorLimitReached]));
         }
     }
 

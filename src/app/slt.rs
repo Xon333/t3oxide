@@ -842,6 +842,9 @@ impl App {
                 self.focus = Focus::Composer;
                 self.changed_draft();
             }
+            Action::EditorLimitReached => {
+                self.notice = "Edit exceeds 64 KiB or 9,999 lines. Existing text retained.".into();
+            }
             Action::ModalEditChanged => {
                 if self
                     .dialog

@@ -16,7 +16,7 @@ use crate::{
     domain::{self, Thread, ThreadPage, array, flag, plain, string},
     operation::Mutation,
     projection::Projection,
-    state::{PendingLane, State},
+    state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES, PendingLane, State},
     ui::{self, Focus, LayoutMode, Mode},
     wire::{self, Connection, Packet},
 };
@@ -480,7 +480,7 @@ impl App {
         }
         let mut bytes = Vec::new();
         if let Err(error) = std::fs::File::open(file.path())
-            .and_then(|f| f.take(64 * 1024 + 1).read_to_end(&mut bytes))
+            .and_then(|f| f.take((MAX_DRAFT_BYTES + 1) as u64).read_to_end(&mut bytes))
         {
             let (_, path) = file.keep()?;
             bail!(
@@ -488,7 +488,7 @@ impl App {
                 path.display()
             )
         }
-        if bytes.len() > 64 * 1024 {
+        if bytes.len() > MAX_DRAFT_BYTES {
             let (_, path) = file.keep()?;
             bail!(
                 "Edited draft exceeds 64 KiB; preserved at {}",
@@ -505,7 +505,7 @@ impl App {
                 )
             }
         };
-        if text.lines().count() > 9999 {
+        if text.split('\n').count() > MAX_EDITOR_LINES {
             let (_, path) = file.keep()?;
             bail!(
                 "Edited draft exceeds the supported line limit; preserved at {}",

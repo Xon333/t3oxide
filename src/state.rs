@@ -16,6 +16,7 @@ use std::sync::Mutex;
 
 pub const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_DRAFT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_EDITOR_LINES: usize = 9_999;
 const MAX_THREAD_READS: usize = 1024;
 
 #[derive(Clone, Debug)]

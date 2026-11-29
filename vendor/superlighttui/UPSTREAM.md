@@ -28,6 +28,12 @@ reflow against the last-full-page bound. At the unchanged upstream commit above,
 this file's SHA-256 is
 `851e45d042eebb9624606e0d44fc7e8f694c7bcc3fe4d17012d3a5296ed12a70`.
 
+Patch `textarea-text-limits-v1` adds opt-in UTF-8 byte and logical line
+limits in `src/widgets/text_input.rs` and
+`src/context/widgets/text_input/textarea.rs`. It checks replacements before
+editing the selection or undo history. The same guard covers accessible text
+replacement. The application tests oversized Unicode paste through SLT.
+
 This standalone package retains upstream src/, README and both licence files. Cargo.toml
 retains the upstream library dependencies/features and lints, removes the wasm
 workspace, examples/bench targets and dev-only dependencies, and records the
