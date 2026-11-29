@@ -32,6 +32,14 @@ SLT owns Tab/Shift+Tab focus, mouse hit tests, text selection and terminal input
 
 Commands and F1 open the same compact, searchable action list. Each action shows its supported shortcut on the same line; the selected action supplies its description. Editor keys lists selection, copy, newline and focus gestures. Unbound actions have no placeholder shortcut.
 
+Closing Commands returns to the pane you were using, including after a resize.
+The conversation switcher ranks recently opened matches first when scores tie.
+It accepts project and environment IDs as well as names and thread IDs.
+
+Rex shows pane status for a running attached conversation or a supported
+native request. When the source leaves its live view, t3oxide clears that
+status. Drafts, transcripts and request text stay out of the status report.
+
 The application accepts richer send key events when the terminal forwards them. Physical Ctrl+Enter on M1 Rex dispatches once without creating a pane. Existing Rex Cmd+Enter creates a pane; its global binding is preserved. M4 finished-client verification remains a separate acceptance gate. Ctrl+I is Tab in legacy terminals; use Copy ID there.
 
 For Mac editor selection/copy on configured Rex clients, open View → Command Palette… (Cmd+Shift+P) and choose **Enter T3oxide Editing**. Cmd+A must visibly select the focused editor text before Cmd+C. Escape exits this manual, client-wide mode; exit before switching panes or leaving the editor. Ordinary terminal selection/copy and pane shortcuts resume outside the mode. Native M1 acceptance verified palette focus return and exact multiline Unicode clipboard bytes; no automatic editor-focus integration is claimed.

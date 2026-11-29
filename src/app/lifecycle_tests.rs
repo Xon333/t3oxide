@@ -2290,7 +2290,11 @@ fn live_switcher_keeps_cancelled_draft_and_opens_equal_id_on_exact_environment()
         .replace_text("résumé 🙂\n  keep exactly  ".into());
     fixture.app.flush_draft().unwrap();
     fixture.app.switcher();
-    fixture.app.modal_editor = "Fixture 1".into();
+    assert!(
+        matches!(&fixture.app.dialog.as_ref().unwrap().choices[0].intent,
+        Intent::Open(0, id) if id == "thread-a")
+    );
+    fixture.app.modal_editor = "profile-1 project-a thread-a".into();
     fixture.app.filter_switcher();
     let selected = fixture
         .app

@@ -218,6 +218,8 @@ def run(binary, directory):
     draft = "/help stays literal · café 日本語\nsecond line"
     try:
         terminal.wait("Ready for review")
+        terminal.wait("Ctrl+Enter send")
+        assert b"\x1b]7501;state=working:" in terminal.raw
         terminal.paste(draft.split("\n")[0])
         terminal.send(ENTER)
         terminal.paste("second line")
@@ -226,6 +228,7 @@ def run(binary, directory):
         assert not native_payloads(paths)
         click(terminal, "Finished refactor")
         terminal.wait("Inspect Finished refactor")
+        assert b"\x1b]7501;state=clear\x1b\\" in terminal.raw
         terminal.paste("independent tab draft")
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-review")) == "independent tab draft")
         click(terminal, "Active implementation")
@@ -360,6 +363,13 @@ def composer_and_transcript_reflow(binary, directory):
         before = reading_rows()
         terminal.send(b"\x1b[5~")
         assert reading_rows() != before, "transcript keyboard focus survives real resize"
+        terminal.send(b"\x1bOP")
+        terminal.wait("Commands")
+        terminal.resize(112, 39)
+        terminal.send(ESC)
+        before = reading_rows()
+        terminal.send(b"\x1b[6~")
+        assert reading_rows() != before, ("closing Commands after resize returns to transcript focus", before, reading_rows(), terminal.text)
         before = reading_rows()
         row = prompt_top()
         terminal.click(terminal.lines[row].index("Prompt") + 1, row + 2)
@@ -391,6 +401,7 @@ def answers(binary, directory):
         click(terminal, "Question to answer")
         terminal.wait("What should happen next?")
         terminal.wait("Ready for review")
+        assert b"\x1b]7501;state=blocked:" in terminal.raw
         click(terminal, "Answer")
         terminal.wait("Question 1 / 1")
         click(terminal, "Continue")

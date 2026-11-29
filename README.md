@@ -29,7 +29,7 @@ The revised presentation preferences live under `sltUi`; old presentation prefer
 
 ## Input
 
-Plain Enter inserts a newline. Typing `/` at the prompt opens completion; Enter selects the command. Esc retains unsent text, `//` stays literal, and pasted slash text stays literal. Cmd+Enter is preferred when delivered; Ctrl+Enter, Shift+Enter and Cmd+Shift+Enter are supported alternatives. The portable Ctrl+] / Ctrl+\ path remains available. Ctrl+S is the independent Stop action. Physical Rex checks on M1 and the adopted M4 route verified one Ctrl+Enter send without creating a pane. Rex Cmd+Enter retains its pane action. On configured Rex clients, use the native **Enter T3oxide Editing** palette action for Mac selection/copy and Escape to leave its client-wide mode.
+Plain Enter inserts a newline. In Rex, Ctrl+Enter sends and Cmd+Enter opens a pane. Ctrl+] and Ctrl+\ are portable send alternatives. Ctrl+S requests Stop independently. Typing `/` opens completion. Esc retains unsent text, `//` stays literal, and paste stays literal. On configured Rex clients, use **Enter T3oxide Editing** for Mac selection and copy. Esc exits that client-wide mode.
 
 F1 opens the compact searchable Commands/keybind menu. F3 toggles conversation navigation, including in narrow terminals; F4 toggles context and F6 cycles the visible panes.
 

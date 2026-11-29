@@ -58,6 +58,14 @@ The focused editor's command layer uses public SLT `key_presses_when` and `consu
 
 Internal tabs retain exact conversation identity and independent autosaved drafts. Closing a tab never deletes draft or operation recovery. `sltUi` replaces old presentation defaults while preserving displaced values. Native pop-out is unimplemented until a draft-safe supported handoff is established; internal tabs remain the supported setting.
 
+## Rex interaction
+
+- The current Rex Lua editing mode forwards Cmd+A and Cmd+C as editor keys. Esc leaves that client mode. t3oxide keeps Ctrl+Enter as the Rex send key and preserves Rex's Cmd+Enter pane action. [Fleet interaction configuration](https://github.com/Xon333/fleet-terminal/blob/main/dotfiles/shared/rex/interaction.lua)
+- The switcher uses native source and project identities. Recent matches break ties. Commands and Help use the same picker and restore the named SLT pane after the overlay closes. [Fleet Launcher and focused help](https://github.com/Xon333/fleet-terminal/pull/170)
+- SLT sends `OSC 7501` changes for the attached native run or supported request. Rex owns pane and session presentation. t3oxide sends fixed status messages and clears stale state on source changes, reconnect, or exit. [Rex Program Status](https://www.superlogical.com/rex/docs/build/program-status)
+- Loupe and the Rex chat prototype distinguish formal human requests from activity. t3oxide uses exact native offers for that distinction. It keeps the existing authenticated companion and bounded Activity view. [Loupe](https://github.com/Xon333/t3oxide/issues/16) · [Rex chat](https://github.com/Xon333/fleet-terminal/issues/188)
+- The terminal-browser Rex adapter informs resize and pane checks. t3oxide uses Rex block identities for qualification and SLT for text rendering. [Rex adapter reference](https://github.com/Xon333/fleet-terminal/issues/189) · [Octopus comparison](deferred-octopus-comparison.md)
+
 ## Source identity and independent hosts
 
 A native thread ID is meaningful only within its environment. Profiles must have unique client IDs and native environment IDs. Navigator keys qualify a native thread by profile; item display keys also contain the attached thread and connection generation. Drawn navigator actions carry exact source identities through row reordering. Native source thread/item IDs are retained separately and are the IDs sent to the companion.
