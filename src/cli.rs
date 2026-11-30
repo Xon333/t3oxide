@@ -46,6 +46,7 @@ Options:
   --env ID            exact configured profile
   --thread ID         exact native conversation; requires --env
   --no-mouse          keep native terminal selection
+  --theme NAME        rex-native, violet, cyan, lime or custom
   --json              machine-readable read results
   --json-envelope     versioned threads page with completeness and continuation
   --scope NAME        threads: active, all, completed or failed
@@ -198,10 +199,9 @@ impl Args {
             ["", "a", "b", "dev", "developer", "agentbox"].contains(&result.mode.as_str()),
             "unsupported legacy mode"
         );
-        ensure!(
-            ["", "terminal", "violet", "cyan", "lime"].contains(&result.theme.as_str()),
-            "theme must be terminal, violet, cyan or lime"
-        );
+        if !result.theme.is_empty() {
+            result.theme.parse::<crate::theme::Choice>()?;
+        }
         ensure!(
             ["active", "all", "completed", "failed"].contains(&result.scope.as_str()),
             "invalid conversation scope"

@@ -10,6 +10,9 @@ use std::{
 
 #[derive(Debug, Default)]
 pub(super) struct State {
+    navigated: bool,
+    pins_expanded: bool,
+    attention_expanded: bool,
     collapsed: BTreeSet<String>,
     list: ListState,
     keys: Vec<String>,
@@ -22,6 +25,8 @@ pub(super) struct State {
 #[derive(Debug, PartialEq, Eq)]
 enum Entry {
     Heading(&'static str),
+    MorePins(usize),
+    Attention(usize),
     Project { key: String, title: String },
     Thread(usize),
 }
@@ -29,11 +34,18 @@ enum Entry {
 fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
     let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
     let mut positions = BTreeMap::new();
+    let browse = view.lane == "Browse";
+    let pin_shelf = browse || view.lane == "Pins";
     let mut pinned_hubs = Vec::new();
+    let mut pinned_threads = Vec::new();
     let mut needs_you = Vec::new();
     for (index, row) in view.rows.iter().enumerate() {
         if row.hub {
             pinned_hubs.push(Entry::Thread(index));
+            continue;
+        }
+        if pin_shelf && row.pinned {
+            pinned_threads.push(Entry::Thread(index));
             continue;
         }
         if row.needs_you {
@@ -61,9 +73,29 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
         entries.push(Entry::Heading("Pinned hubs"));
         entries.extend(pinned_hubs);
     }
+    if !pinned_threads.is_empty() {
+        const PIN_PREVIEW: usize = 3;
+        entries.push(Entry::Heading("Pinned threads"));
+        if browse && pinned_threads.len() > PIN_PREVIEW {
+            let remaining = pinned_threads.split_off(PIN_PREVIEW);
+            entries.extend(pinned_threads);
+            entries.push(Entry::MorePins(remaining.len()));
+            if state.navigation.pins_expanded {
+                entries.extend(remaining);
+            }
+        } else {
+            entries.extend(pinned_threads);
+        }
+    }
     if !needs_you.is_empty() {
-        entries.push(Entry::Heading("Needs you"));
-        entries.extend(needs_you);
+        if browse {
+            entries.push(Entry::Attention(needs_you.len()));
+        } else {
+            entries.push(Entry::Heading("Needs you"));
+        }
+        if !browse || state.navigation.attention_expanded {
+            entries.extend(needs_you);
+        }
     }
     for (key, title, indices) in groups {
         let collapsed = state.navigation.collapsed.contains(&key);
@@ -78,6 +110,8 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
 fn entry_key(entry: &Entry, view: &ui::View) -> String {
     match entry {
         Entry::Heading(title) => format!("section:{title}"),
+        Entry::MorePins(_) => "section:more-pins".into(),
+        Entry::Attention(_) => "section:attention".into(),
         Entry::Project { key, .. } => format!("project:{key}"),
         Entry::Thread(index) => format!("thread:{}", view.rows[*index].key),
     }
@@ -108,41 +142,60 @@ pub(super) fn draw_navigator(
         let keys: Vec<_> = entries.iter().map(|entry| entry_key(entry, view)).collect();
         let layout_changed = keys != state.navigation.keys;
         if layout_changed {
-            let previous = state
+            let initial_browse = view.lane == "Browse" && !state.navigation.navigated;
+            let selected = if initial_browse {
+                entries
+                    .iter()
+                    .position(|entry| !matches!(entry, Entry::Heading(_)))
+            } else {
+                state
+                    .navigation
+                    .list
+                    .selected_index()
+                    .and_then(|index| state.navigation.keys.get(index))
+                    .and_then(|key| keys.iter().position(|item| item == key))
+                    .or_else(|| {
+                        let row = view.rows.get(view.selected)?;
+                        let thread_key = format!("thread:{}", row.key);
+                        let project_key = format!("project:{}", row.source.project_key());
+                        keys.iter()
+                            .position(|key| key == &thread_key || key == &project_key)
+                    })
+            };
+            if initial_browse {
+                // Background pages can add the first hubs after another host loads.
+                state.navigation.list = ListState::new(keys.clone());
+            } else {
+                state.navigation.list.set_items(keys.clone());
+            }
+            state
                 .navigation
                 .list
-                .selected_index()
-                .and_then(|index| state.navigation.keys.get(index));
-            let selected = previous
-                .and_then(|key| keys.iter().position(|item| item == key))
-                .or_else(|| {
-                    view.rows.get(view.selected).and_then(|row| {
-                        keys.iter().position(|key| {
-                            key == &format!("thread:{}", row.key)
-                                || key == &format!("project:{}", row.source.project_key())
-                        })
-                    })
-                });
-            state.navigation.list.set_items(keys.clone());
-            state.navigation.list.set_item_heights(vec![1; keys.len()]);
+                .set_selected_index(selected.unwrap_or(0));
             state.navigation.keys = keys;
-            if let Some(index) = selected {
-                state.navigation.list.set_selected_index(index);
-            }
         }
         let clicked = Cell::new(None);
         let selected = state.navigation.list.selected_index();
         let collapsed = &state.navigation.collapsed;
+        let pins_expanded = state.navigation.pins_expanded;
+        let attention_expanded = state.navigation.attention_expanded;
         ctx.register_focusable_named("navigator");
-        let response = ctx.virtual_list_variable(
+        let response = ctx.virtual_list(
             &mut state.navigation.list,
             height.saturating_sub(5).max(1),
             |ctx, index| {
                 let label = match &entries[index] {
                     Entry::Heading(title) => {
-                        ctx.text(*title).dim().bold();
+                        let primary = ctx.theme().primary;
+                        ctx.text(*title).fg(primary).bold().truncate();
                         return;
                     }
+                    Entry::MorePins(count) if pins_expanded => format!("▾ More pins ({count})"),
+                    Entry::MorePins(count) => format!("▸ More pins ({count})"),
+                    Entry::Attention(count) if attention_expanded => {
+                        format!("▾ Needs you ({count})")
+                    }
+                    Entry::Attention(count) => format!("▸ Needs you ({count})"),
                     Entry::Project { key, title } => format!(
                         "{} {title}",
                         if collapsed.contains(key) {
@@ -185,11 +238,13 @@ pub(super) fn draw_navigator(
                 }
             },
         );
-        if response.changed
-            && let Some(index) = state.navigation.list.selected_index()
-            && let Entry::Thread(source) = entries[index]
-        {
-            actions.push(Action::Highlight(view.rows[source].source.clone()));
+        if response.changed {
+            state.navigation.navigated = true;
+            if let Some(index) = state.navigation.list.selected_index()
+                && let Entry::Thread(source) = entries[index]
+            {
+                actions.push(Action::Highlight(view.rows[source].source.clone()));
+            }
             ctx.request_frame();
         }
         let activated = clicked.get().or_else(|| {
@@ -198,9 +253,18 @@ pub(super) fn draw_navigator(
                 .flatten()
         });
         if let Some(index) = activated {
+            state.navigation.navigated = true;
             state.navigation.list.set_selected_index(index);
             match &entries[index] {
                 Entry::Heading(_) => {}
+                Entry::MorePins(_) => {
+                    state.navigation.pins_expanded = !state.navigation.pins_expanded;
+                    ctx.request_frame();
+                }
+                Entry::Attention(_) => {
+                    state.navigation.attention_expanded = !state.navigation.attention_expanded;
+                    ctx.request_frame();
+                }
                 Entry::Project { key, .. } => {
                     toggle_project(&mut state.navigation, key);
                     ctx.request_frame();

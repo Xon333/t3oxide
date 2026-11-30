@@ -1,3 +1,15 @@
+# Hub-first Browse and Rex themes
+
+On M1 Pro, formatting, strict Clippy, rustdoc and all 170 Rust tests passed.
+The adapter checks passed 265 Node tests and five Python tests. The HTTP,
+WebSocket and stdio fixture passed all 12 recovery cases.
+
+The release build passed all 24 SLT PTY checks. At 60 columns, all five
+fixture hubs appeared above the pin preview and 26 collapsed attention rows.
+The picker applied a preset and a custom palette in place, kept the previous
+theme on invalid input, and restored the saved theme after restart. The Node
+fixture put an exact pinned hub on the first page ahead of 200 ordinary pins.
+
 # Native metadata recovery
 
 On OMV, T3 nightly `0.1.14-nightly.20261130.5492` returned 12.23 MB

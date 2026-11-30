@@ -10,8 +10,8 @@ use crate::{
 };
 use serde_json::Value;
 use slt::{
-    Border, ButtonVariant, Color, Context, KeyCode, KeyModifiers, ListState, ScrollState,
-    SpinnerState, TextareaState, WidgetColors,
+    Border, ButtonVariant, Context, KeyCode, KeyModifiers, ListState, ScrollState, SpinnerState,
+    TextareaState, WidgetColors,
 };
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
@@ -121,27 +121,6 @@ impl SurfaceState {
     }
 }
 
-pub(crate) fn terminal_theme() -> slt::Theme {
-    let mut theme = slt::Theme::default();
-    theme.primary = Color::Reset;
-    theme.secondary = Color::Reset;
-    theme.accent = Color::Reset;
-    theme.text = Color::Reset;
-    theme.text_dim = Color::Reset;
-    theme.border = Color::DarkGray;
-    theme.bg = Color::Reset;
-    theme.success = Color::Green;
-    theme.warning = Color::Yellow;
-    theme.error = Color::Red;
-    theme.selected_bg = Color::DarkGray;
-    theme.selected_fg = Color::LightWhite;
-    theme.selection_bg = Some(Color::DarkGray);
-    theme.surface = Color::Reset;
-    theme.surface_hover = Color::DarkGray;
-    theme.surface_text = Color::Reset;
-    theme
-}
-
 fn bounded_editor() -> TextareaState {
     TextareaState::new().with_text_limits(MAX_DRAFT_BYTES, MAX_EDITOR_LINES)
 }
@@ -232,7 +211,9 @@ pub fn draw(
     }
     use crate::rex::PaneView;
     ctx.disabled(overlay, |ctx| {
-        ctx.container().grow(1).col(|ctx| {
+        let background = ctx.theme().bg;
+        let layout = ctx.container().w(width).h(height).bg(background);
+        layout.col(|ctx| {
             match state.pane {
                 PaneView::Browse => {
                     navigation::draw_navigator(ctx, view, state, width, height, &mut actions)

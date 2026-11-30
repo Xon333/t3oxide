@@ -92,6 +92,17 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     }
   }
   const browse = options.browsePriority === true;
+  const hubTitles = new Map();
+  if (browse && options.browseHubs !== undefined) {
+    requireThat(Array.isArray(options.browseHubs), 'Invalid Browse hub list.');
+    for (const target of options.browseHubs) {
+      requireThat(Array.isArray(target) && target.length === 2, 'Invalid Browse hub.');
+      const projectId = identifier(target[0], 'Browse hub project id');
+      const title = identifier(target[1], 'Browse hub title');
+      if (!hubTitles.has(projectId)) hubTitles.set(projectId, new Set());
+      hubTitles.get(projectId).add(title);
+    }
+  }
   const activity = new Map(), priority = new Map();
   const activityFor = t => {
     if (!activity.has(t)) activity.set(t, meaningfulActivity(t));
@@ -101,9 +112,9 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     if (!priority.has(t)) {
       const runtime = shellRuntime(t, pendingChildRequests.has(t.id));
       const request = t.pendingRuntimeRequest;
-      priority.set(t, pinned(t) ? 0
-        : runtime.attention || (request && request.kind !== 'auth_refresh') ? 1
-        : t.settledOverride !== 'settled' ? 2 : 3);
+      priority.set(t, pinned(t) ? (hubTitles.get(t.projectId)?.has(t.title) ? 0 : 1)
+        : runtime.attention || (request && request.kind !== 'auth_refresh') ? 2
+        : t.settledOverride !== 'settled' ? 3 : 4);
     }
     return priority.get(t);
   };
@@ -111,7 +122,7 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     || left.id.localeCompare(right.id);
   const order = browse
     ? (left, right) => browseRank(left) - browseRank(right)
-      || (browseRank(left) === 0 ? comparePins(left, right) : byActivity(left, right))
+      || (browseRank(left) <= 1 ? comparePins(left, right) : byActivity(left, right))
     : byActivity;
   const matchesType = t => filter === 'all' || threadType(t) === ({main:'main',subagents:'subagent',forks:'fork'}[filter]);
   // Filter rows before pagination without losing the lineage used for counts.

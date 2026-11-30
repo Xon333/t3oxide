@@ -82,7 +82,8 @@ def fixture(directory, mixed=False, *, environment_id="fixture-env", **options):
 
 
 class Terminal:
-    def __init__(self, binary, config, state, thread="thread-a", mode=None, columns=140, rows=38, environment=None, profile="fixture"):
+    def __init__(self, binary, config, state, thread="thread-a", mode=None, columns=140, rows=38,
+                 environment=None, profile="fixture", *, view=None, theme=None):
         import pty
         self.master, slave = pty.openpty()
         self.columns, self.rows = columns, rows
@@ -100,6 +101,10 @@ class Terminal:
             arguments.extend(["--thread", thread])
         if mode:
             arguments.extend(["--mode", mode])
+        if view:
+            arguments.extend(["--view", view])
+        if theme:
+            arguments.extend(["--theme", theme])
         def terminal_session():
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)

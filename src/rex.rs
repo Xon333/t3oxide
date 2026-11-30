@@ -408,6 +408,9 @@ fn layout(
             thread.to_owned(),
         ]);
     }
+    if !args.theme.is_empty() {
+        command.extend(["--theme".into(), args.theme.clone()]);
+    }
     if args.no_mouse {
         command.push("--no-mouse".into());
     }

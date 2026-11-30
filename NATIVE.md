@@ -106,6 +106,31 @@ Use `--read-only` in place of `--enable-writes` for read-only access. The instal
 
 This is a host-local installation step, not a prerequisite for compiling or exercising fixture tests. The installer does not install Node, start T3 or replace native services.
 
+## Themes
+
+**Rex Native** inherits the terminal palette. Search for **Theme** in Actions
+or use `/theme` to switch to Rex Native, Violet, Cyan, Lime or Custom. The
+picker saves your choice in the client state for new panes. Use
+`--theme rex-native|violet|cyan|lime|custom` to override it for a launch.
+`--theme terminal` also selects Rex Native.
+
+To add a custom theme, create `theme.json` beside `environments.json` (or your
+`--config` file) and select **Custom**. Choose Custom again to reload the file.
+Use ANSI color names such as `cyan`, `lightblue` and `black`, hex colors such as
+`#55aacc`, or `reset` for the terminal default. Omitted roles use Rex Native.
+
+```json
+{
+  "primary": "lightblue",
+  "accent": "#55aacc",
+  "selected_bg": "#55aacc",
+  "selected_fg": "black"
+}
+```
+
+Other roles are `secondary`, `text`, `text_dim`, `border`, `bg`, `success`,
+`warning`, `error`, `surface`, `surface_hover` and `surface_text`.
+
 ## Interaction
 
 Use the A/B buttons or F2 to switch between conversations and actual human questions. Both modes retain the same source identities and drafts. Internal tabs keep conversations available. B is a direct native-question list; local Context and graph surfaces are inactive. The layout adapts to terminal size. Tab and Shift+Tab move focus, and mouse capture supports navigation, scrolling and Unicode-aware editor selection. Use `--no-mouse` or **Toggle mouse** for native terminal text selection.
