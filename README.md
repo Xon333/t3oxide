@@ -1,6 +1,6 @@
 # t3oxide
 
-Work with existing T3 Code conversations from the terminal. Browse threads, answer native questions, and keep separate conversations open in writable Rex panes.
+A native terminal workspace for T3 Code. Keep conversations open side by side in Rex, answer agent questions, and resume drafts where you left off.
 
 [Install](NATIVE.md) · [Build and connect](#build-and-connect) · [Work in Rex](#work-in-rex) · [Shortcuts](docs/shortcuts.md)
 
