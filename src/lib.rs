@@ -9,5 +9,6 @@ pub mod reports;
 pub mod rex;
 pub mod slt_ui;
 pub mod state;
+mod theme;
 pub mod ui;
 pub mod wire;

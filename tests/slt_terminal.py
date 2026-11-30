@@ -544,6 +544,88 @@ def prompt_recall(binary, directory):
     return ["Prompt recall restores the original source text and keeps the newer scratch draft without sending either"]
 
 
+def browse_and_themes(binary, directory):
+    paths = fixture(directory / "browse-themes", stream=False, browseFixture=True)
+    config, state = paths["config"], paths["state"]
+    routing = config.with_name("hub-routing.json")
+    custom = config.with_name("theme.json")
+    private_json(routing, {
+        "hubs": {f"hub-{index}": {"name": f"Hub {index}", "pin": f"Fixture hub {index}",
+                                 "project": "fixture"} for index in range(1, 6)},
+        "projects": {"fixture": {"id": "project-a", "environment": "fixture"}},
+    })
+    environment = {"T3OXIDE_HUB_ROUTING": str(routing)}
+    terminal = Terminal(binary, config, state, thread=None, columns=60, rows=18,
+                        view="browse", environment=environment)
+    try:
+        terminal.wait("Needs you (26)")
+        assert "Pinned hubs" in terminal.lines[1], terminal.text
+        for index in range(1, 6):
+            assert f"Hub {index}" in terminal.lines[1 + index], terminal.text
+        assert "Pinned threads" in terminal.text and "Ordinary pin 1" in terminal.text
+        assert "Ordinary pin 4" not in terminal.text and "Failed fixture" not in terminal.text
+        assert terminal.screen.buffer[2][6].bg == "cyan"
+        assert terminal.screen.buffer[0][terminal.columns - 1].bg == "default"
+
+        click(terminal, "More pins (1)")
+        terminal.wait("Ordinary pin 4")
+        click(terminal, "More pins (1)")
+        terminal.wait("▸ More pins (1)")
+        click(terminal, "Needs you (26)")
+        terminal.wait("Failed fixture")
+        terminal.send(ENTER)
+        terminal.wait("▸ Needs you (26)")
+        assert "Failed fixture" not in terminal.text
+
+        terminal.command("theme")
+        terminal.choose("Violet")
+        wait_file(terminal, state, lambda value: value.get("sltTheme") == "violet")
+        terminal.pump()
+        assert terminal.screen.buffer[0][terminal.columns - 1].bg == "1e1e2e"
+
+        private_json(custom, {"bg": "not-a-color"})
+        terminal.command("theme")
+        terminal.choose("Custom")
+        terminal.wait("invalid color for bg")
+        assert json.loads(state.read_text())["sltTheme"] == "violet"
+        assert terminal.screen.buffer[0][terminal.columns - 1].bg == "1e1e2e"
+
+        terminal.command("theme")
+        terminal.choose("Rex Native")
+        wait_file(terminal, state, lambda value: value.get("sltTheme") == "rex-native")
+        terminal.pump()
+        assert terminal.screen.buffer[0][terminal.columns - 1].bg == "default"
+
+        private_json(custom, {"bg": "#102030", "selected_bg": "#55aacc", "selected_fg": "black"})
+        terminal.command("theme")
+        terminal.choose("Custom")
+        wait_file(terminal, state, lambda value: value.get("sltTheme") == "custom")
+        terminal.pump()
+        assert terminal.screen.buffer[0][terminal.columns - 1].bg == "102030"
+        assert terminal.close() == 0
+    finally:
+        terminal.close()
+
+    routing.unlink()
+    for theme, background in [(None, "102030"), ("terminal", "default")]:
+        reopened = Terminal(binary, config, state, thread=None, columns=60, rows=18,
+                            view="browse", theme=theme)
+        try:
+            reopened.wait("Ordinary pin 1")
+            assert "Pinned threads" in reopened.lines[1], reopened.text
+            assert "Failed fixture" not in reopened.text
+            assert reopened.screen.buffer[0][reopened.columns - 1].bg == background
+            assert reopened.close() == 0
+        finally:
+            reopened.close()
+    assert json.loads(state.read_text())["sltTheme"] == "custom"
+    assert not native_payloads(paths)
+    return [
+        "narrow Browse opens with five routed hubs and a short pin shelf above 26 collapsed attention rows",
+        "theme picker applies presets and custom colors live, restores the preference and honors the terminal CLI override",
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -557,6 +639,7 @@ def main():
         checks.extend(slash_identity_recovery(args.binary.resolve(), Path(directory)))
         checks.extend(prompt_recall(args.binary.resolve(), Path(directory)))
         checks.extend(concurrent_writable_processes(args.binary.resolve(), Path(directory)))
+        checks.extend(browse_and_themes(args.binary.resolve(), Path(directory)))
     print(json.dumps({"scope": "synthetic PTY; native Rex/M4 acceptance remains separate", "checks": checks}, indent=2))
 
 

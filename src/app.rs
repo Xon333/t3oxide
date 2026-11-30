@@ -21,6 +21,7 @@ use crate::{
         LegacyThreadInput, MAX_DRAFT_BYTES, MAX_EDITOR_LINES, PendingLane, State, StateLease,
         ThreadIdentity,
     },
+    theme,
     ui::{self, Focus, Mode},
     wire::{self, Connection, Packet},
 };
@@ -145,6 +146,7 @@ pub(super) enum Intent {
     Workspace(workspace::WorkspaceAction),
     Command(String),
     Lane(String),
+    Theme(theme::Choice),
     Environment(Option<usize>),
     Type(String),
     Open(usize, String),
@@ -324,6 +326,7 @@ pub struct App {
     pub(super) notice: String,
     pub(super) quit: bool,
     pub(super) mouse: bool,
+    theme: theme::Selection,
     pub(super) transcript_scroll: usize,
     pub(super) follow: bool,
     transcript_layout: ui::TranscriptLayout,
@@ -377,6 +380,7 @@ impl App {
         let hubs = domain::HubRouting::load(&args.config)?;
         Ok(Self {
             mouse: !args.no_mouse,
+            theme: theme::Selection::default(),
             args,
             environments,
             state,
@@ -772,12 +776,17 @@ impl App {
         host.loading = true;
         host.refresh_loaded = refresh_loaded;
         let env = self.environments[profile].clone();
+        let hubs = if browse_priority {
+            json!(self.hubs.targets(&env.id))
+        } else {
+            json!([])
+        };
         let tx = self.tx.clone();
         host.request = Some((append, search, query.clone(), refresh_loaded));
         let task=self.metadata_pool.submit(move||{
             let result=(||->Result<Value>{let c=Connection::start(env)?;let result=(||{
                 c.hello()?;
-                let mut value=c.request("list",json!({"query":if search{query.clone()}else{String::new()},"serverSearch":search,"limit":200,"cursor":cursor,"lifecycle":"all","grouped":false,"includeChildren":true,"navigationPinsOnly":navigation_pins_only,"browsePriority":browse_priority,"includeThreadId":include_thread}),None)?;
+                let mut value=c.request("list",json!({"query":if search{query.clone()}else{String::new()},"serverSearch":search,"limit":200,"cursor":cursor,"lifecycle":"all","grouped":false,"includeChildren":true,"navigationPinsOnly":navigation_pins_only,"browsePriority":browse_priority,"browseHubs":hubs,"includeThreadId":include_thread}),None)?;
                 value["_clientQuery"]=json!(if search{query}else{String::new()});
                 value["_clientBrowsePriority"]=json!(browse_priority);Ok(value)
             })();c.close();result})();

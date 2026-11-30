@@ -112,6 +112,16 @@ impl App {
         match intent {
             Intent::Workspace(action) => self.workspace_dispatch(action)?,
             Intent::Command(command) => self.command(&command)?,
+            Intent::Theme(choice) => {
+                let theme = choice.load(&self.args.config)?;
+                self.state.update(|saved| {
+                    saved["sltTheme"] = json!(choice.name());
+                    Ok(())
+                })?;
+                self.theme = theme;
+                self.args.theme.clear();
+                self.notice = format!("Theme set to {}.", choice.label());
+            }
             Intent::Lane(lane) => {
                 self.set_lane(lane)?;
             }
@@ -303,6 +313,21 @@ impl App {
                 self.mode = Mode::Dev;
                 self.save_ui()?;
                 self.rebuild();
+            }
+            "theme" => {
+                let choices = theme::Choice::ALL
+                    .into_iter()
+                    .map(|choice| {
+                        let mut item = Choice::new(
+                            choice.label(),
+                            choice.description(),
+                            Intent::Theme(choice),
+                        );
+                        item.checked = choice == self.theme.choice;
+                        item
+                    })
+                    .collect();
+                self.menu("Theme", "", choices);
             }
             "views" => {
                 let choices = ["Browse", "Open", "Running", "Pins", "Settled"]
@@ -921,6 +946,7 @@ pub(super) fn companion_command(name: &str) -> bool {
             | "search"
             | "settled"
             | "switch"
+            | "theme"
             | "views"
     )
 }

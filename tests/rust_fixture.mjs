@@ -31,7 +31,7 @@ const serverConfig = {
 const wrap = (threadId, item) => ({ sourceThreadId: threadId, sourceItemId: item.id,
   visibility: 'local', position: 0, item: { threadId, ...item } });
 
-function initialState(extraThreadId) {
+function initialState({ extraThreadId, browseFixture }) {
   const rows = new Map();
   const make = (id, title, status, relationshipToParent = null) => {
     const runId = `run-${id}`;
@@ -78,6 +78,17 @@ function initialState(extraThreadId) {
   const fork = make('thread-fork', 'Alternative design', 'completed', 'fork');
   fork.visibleTurnItems[1].item.text += '\nA server-only-marker lives inside this native message.';
   make('thread-settled', 'Settled work', 'completed').thread.settledOverride = 'settled';
+  if (browseFixture) {
+    for (let index = 0; index < 24; index++)
+      make(`failed-${index}`, `Failed fixture ${index}`, 'failed');
+    for (const [prefix, count, order] of [['Fixture hub', 5, 'b'], ['Ordinary pin', 4, 'a']]) {
+      for (let index = 1; index <= count; index++) {
+        const { thread } = make(`${order}-${index}`, `${prefix} ${index}`, 'completed');
+        thread.pinnedAt = new Date(initialTime).toISOString();
+        thread.pinOrderKey = `${order}${index}`;
+      }
+    }
+  }
   return { sequence: 10, effects: 0, dropped: false, receipts: {},
     projects: [{ id: 'project-a', title: 'Fixture project', workspaceRoot: '/fixture/project' },
       { id: 'project-empty', title: 'Empty project', workspaceRoot: '/fixture/empty' }],
@@ -90,7 +101,7 @@ export function createFixture(config, emit) {
   if (!Number.isSafeInteger(ackDelayMs) || ackDelayMs < 0 || ackDelayMs > 2000)
     throw new Fault('invalid_request', 'Fixture acknowledgement delay must be 0–2000ms.');
   let state = options.stateFile && existsSync(options.stateFile)
-    ? JSON.parse(readFileSync(options.stateFile, 'utf8')) : initialState(options.extraThreadId);
+    ? JSON.parse(readFileSync(options.stateFile, 'utf8')) : initialState(options);
   const timers = new Set(), streams = new Set();
   const log = value => { if (options.logFile) appendFileSync(options.logFile, JSON.stringify(value) + '\n', { mode: 0o600 }); };
   const persist = () => {

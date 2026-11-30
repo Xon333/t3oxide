@@ -2,7 +2,7 @@
 
 Mode: `dev`. Follow [PROJECT-STANDARD](https://github.com/Xon333/t3/blob/main/docs/policy/PROJECT-STANDARD.md). Isolate work; merge/install/deploy only with authorization.
 
-Read `README.md`, `docs/architecture.md` and `docs/state-recovery.md`. T3 owns execution/state; Node adapter owns versioned boundary/host journal. Add no runtime/server/scheduler/state authority. Preserve deprecated Swift source/state; do not develop/build/test it.
+Read `README.md`, `docs/architecture.md` and `docs/state-recovery.md`. T3 owns execution/state; Node adapter owns versioned boundary/host journal. Add no runtime/server/scheduler/state authority. Preserve existing client state and recovery records.
 
 Verify source/revision before mutations. Persist exact identities, drafts and uncertain writes before dispatch; never auto-retry mutations or erase recovery records. Stop is independent. Preserve unknown fields/original migrations; keep credentials, host paths and transcripts outside Git.
 

@@ -125,3 +125,22 @@ test('thread paging computes the activity marker once per source before sorting'
   assert.equal(first.threads[0].inbox.activityKind, 'reply');
   assert.equal(observed, count + first.threads.length);
 });
+
+test('Browse ranks verified pinned hub targets before pagination', () => {
+  const pins = Array.from({length: 200}, (_, index) => ({
+    ...thread(`pin-${index}`), pinnedAt: '2026-10-22T12:00:00Z',
+    pinOrderKey: `a${String(index).padStart(3, '0')}`,
+  }));
+  const hub = {...thread('hub'), title: 'Fixture hub', pinnedAt: pins[0].pinnedAt, pinOrderKey: 'z'};
+  const wrongProject = {...pins[10], id: 'other-project', projectId: 'other', title: hub.title};
+  const unpinned = {...thread('title-only'), title: hub.title, status: 'failed'};
+  const data = shell([...pins, wrongProject, unpinned, hub]);
+  const options = {lifecycle: 'all', includeChildren: true, browsePriority: true,
+    browseHubs: [['project', hub.title]], limit: 200};
+  const first = threadList(data, '', options);
+  assert.deepEqual(ids(first).slice(0, 2), ['hub', 'pin-0']);
+  const second = threadList(data, '', {...options, cursor: first.nextCursor});
+  assert.equal(ids(second).at(-1), 'title-only');
+  assert.equal(second.nextCursor, null);
+  assert.equal(new Set([...ids(first), ...ids(second)]).size, data.threads.length);
+});

@@ -96,6 +96,21 @@ impl HubRouting {
         Ok(routing)
     }
 
+    /// Give the companion exact hub targets so pagination keeps them on the first page.
+    pub(crate) fn targets(&self, profile_id: &str) -> Vec<(&str, &str)> {
+        self.hubs
+            .values()
+            .filter_map(|hub| {
+                let project = self.projects.get(&hub.project)?;
+                project
+                    .environment
+                    .as_deref()
+                    .is_none_or(|environment| environment == profile_id)
+                    .then_some((project.id.as_str(), hub.pin.as_str()))
+            })
+            .collect()
+    }
+
     /// Resolve the same project ID and pin title used by Fleet's hubPin lookup.
     pub fn hub_name(&self, thread: &Thread, profile_id: &str) -> Option<&str> {
         if !thread.pinned() {
@@ -823,6 +838,12 @@ pub const ACTIONS: &[Action] = &[
         label: "Browse",
         description: "Open pinned hubs, requests and projects",
         key: "F3",
+    },
+    Action {
+        name: "theme",
+        label: "Theme",
+        description: "Choose Rex Native, a built-in preset or a custom theme",
+        key: "",
     },
     Action {
         name: "details",

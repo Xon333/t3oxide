@@ -39,6 +39,19 @@ impl App {
                 self.args.thread.clone(),
             )?;
         }
+        let selected_theme = if self.args.theme.is_empty() {
+            self.state.snapshot()["sltTheme"]
+                .as_str()
+                .and_then(|name| name.parse::<theme::Choice>().ok())
+                .unwrap_or_default()
+        } else {
+            self.args.theme.parse()?
+        };
+        match selected_theme.load(&self.args.config) {
+            Ok(theme) => self.theme = theme,
+            Err(error) if self.args.theme.is_empty() => self.error(error),
+            Err(error) => return Err(error),
+        }
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_io()
             .enable_time()
@@ -60,7 +73,6 @@ impl App {
             };
             let config = ::slt::RunConfig::default()
                 .title("T3oxide")
-                .theme(slt_ui::terminal_theme())
                 .mouse(mouse)
                 .kitty_keyboard(true)
                 // The reader otherwise exits on Ctrl+C before a focused editor
@@ -112,6 +124,8 @@ impl App {
                         });
                         let mut surface = std::mem::take(state.get_mut(ui));
                         app.populate_surface(&mut surface);
+                        ui.set_theme(app.theme.colors);
+                        ui.set_dark_mode(app.theme.colors.is_dark);
                         let view = app.view();
                         let modal = app.modal();
                         let App {
