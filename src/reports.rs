@@ -1,5 +1,6 @@
 //! Source-qualified Markdown reports and bounded TermiFlow flowcharts (A4, B3).
 
+use crate::theme::surface_button;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
 use slt::{Context, Style};
@@ -161,13 +162,11 @@ impl Cache {
                                     theme.warning
                                 },
                             );
-                            if ctx
-                                .button(if expanded { "Hide source" } else { "Source" })
-                                .clicked
-                            {
+                            let source_label = if expanded { "Hide source" } else { "Source" };
+                            if surface_button(ctx, source_label, theme.primary) {
                                 expanded = !expanded;
                             }
-                            if ctx.button("Copy source").clicked {
+                            if surface_button(ctx, "Copy source", theme.primary) {
                                 ctx.copy_to_clipboard(original);
                             }
                         });

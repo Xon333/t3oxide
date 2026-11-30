@@ -534,7 +534,7 @@ fn layout_row(node: &mut LayoutNode, area: Rect, depth: usize) {
     // Opt-in flex-wrap (#258): a row whose children overflow `area.width`
     // flows the overflow onto subsequent lines. Default-off rows take the
     // single-line path below, byte-identical to pre-#258 behavior.
-    if node.wrap_children {
+    if node.wraps_children() {
         layout_row_wrapped(node, area, depth);
     } else {
         layout_row_line(

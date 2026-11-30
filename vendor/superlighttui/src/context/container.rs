@@ -47,6 +47,7 @@ pub struct ContainerBuilder<'a> {
     pub(crate) border_sides: BorderSides,
     pub(crate) border_style: Style,
     pub(crate) bg: Option<Color>,
+    pub(crate) content_bg: bool,
     pub(crate) text_color: Option<Color>,
     pub(crate) dark_bg: Option<Color>,
     pub(crate) dark_border_style: Option<Style>,
@@ -1042,6 +1043,17 @@ impl<'a> ContainerBuilder<'a> {
     /// Set the background color.
     pub fn bg(mut self, color: Color) -> Self {
         self.bg = Some(color);
+        self.content_bg = false;
+        self
+    }
+
+    /// Paint the background through the last occupied content column, plus the container's right padding.
+    ///
+    /// Uses the laid-out children, including wrapped text, before viewport clipping.
+    /// The fill never exceeds the container's width.
+    pub fn content_bg(mut self, color: Color) -> Self {
+        self.bg = Some(color);
+        self.content_bg = true;
         self
     }
 
@@ -2320,6 +2332,10 @@ impl<'a> ContainerBuilder<'a> {
         }
         if let Some(basis) = self.basis {
             self.ctx.commands.push(Command::BasisMarker(basis));
+        }
+
+        if self.content_bg {
+            self.ctx.commands.push(Command::ContentBackgroundMarker);
         }
 
         let begin_index = self.ctx.commands.len();

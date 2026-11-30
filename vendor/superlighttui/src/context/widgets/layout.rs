@@ -234,6 +234,7 @@ impl Context {
             border_sides: BorderSides::all(),
             border_style: Style::new().fg(border),
             bg: None,
+            content_bg: false,
             text_color: None,
             dark_bg: None,
             dark_border_style: None,

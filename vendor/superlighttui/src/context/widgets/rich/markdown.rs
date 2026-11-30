@@ -403,7 +403,7 @@ impl Context {
         code_style: Style,
     ) {
         self.container().gap(0).row(|ui| {
-            ui.styled(marker, text_style);
+            ui.styled(marker, text_style.fg(ui.theme.secondary));
             ui.container().grow(1).col(|ui| {
                 ui.render_md_inline(text, text_style, bold_style, code_style);
             });

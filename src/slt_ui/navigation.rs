@@ -1,12 +1,13 @@
 //! Compact source-qualified conversation and native-question navigation.
 use super::{
-    Action, AttentionItem, Border, Context, KeyCode, ListState, ScrollState, SurfaceState,
-    choice_row, control, reports, ui,
+    Action, AttentionItem, Border, BorderSides, Context, KeyCode, ListState, ScrollState,
+    SurfaceState, choice_row, choice_row_content, control, reports, ui,
 };
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
 };
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Default)]
 pub(super) struct State {
@@ -29,6 +30,15 @@ enum Entry {
     Attention(usize),
     Project { key: String, title: String },
     Thread(usize),
+}
+
+impl Entry {
+    fn starts_section(&self) -> bool {
+        matches!(
+            self,
+            Self::Heading(_) | Self::Attention(_) | Self::Project { .. }
+        )
+    }
 }
 
 fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
@@ -70,12 +80,12 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
     }
     let mut entries = Vec::new();
     if !pinned_hubs.is_empty() {
-        entries.push(Entry::Heading("Pinned hubs"));
+        entries.push(Entry::Heading("PINNED HUBS"));
         entries.extend(pinned_hubs);
     }
     if !pinned_threads.is_empty() {
         const PIN_PREVIEW: usize = 3;
-        entries.push(Entry::Heading("Pinned threads"));
+        entries.push(Entry::Heading("PINNED THREADS"));
         if browse && pinned_threads.len() > PIN_PREVIEW {
             let remaining = pinned_threads.split_off(PIN_PREVIEW);
             entries.extend(pinned_threads);
@@ -91,7 +101,7 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
         if browse {
             entries.push(Entry::Attention(needs_you.len()));
         } else {
-            entries.push(Entry::Heading("Needs you"));
+            entries.push(Entry::Heading("NEEDS YOU"));
         }
         if !browse || state.navigation.attention_expanded {
             entries.extend(needs_you);
@@ -131,158 +141,203 @@ pub(super) fn draw_navigator(
     height: u32,
     actions: &mut Vec<Action>,
 ) {
-    ctx.container().w(width).col(|ctx| {
-        ctx.row(|ctx| {
-            ctx.text("Browse").bold().grow(1);
-            if !view.lane.is_empty() && view.lane != "Browse" {
-                ctx.text(&view.lane).dim().truncate();
-            }
-        });
-        let entries = entries(view, state);
-        let keys: Vec<_> = entries.iter().map(|entry| entry_key(entry, view)).collect();
-        let layout_changed = keys != state.navigation.keys;
-        if layout_changed {
-            let initial_browse = view.lane == "Browse" && !state.navigation.navigated;
-            let selected = if initial_browse {
-                entries
-                    .iter()
-                    .position(|entry| !matches!(entry, Entry::Heading(_)))
-            } else {
+    let theme = *ctx.theme();
+    // Leave a canvas cell between the row and the sidebar's border.
+    let row_width = width.saturating_sub(2);
+    ctx.container()
+        .w(width)
+        .border(Border::Single)
+        .border_sides(BorderSides {
+            right: true,
+            ..BorderSides::none()
+        })
+        .col(|ctx| {
+            ctx.container().px(2).row(|ctx| {
+                ctx.text("Browse").bold().grow(1);
+                if !view.lane.is_empty() && view.lane != "Browse" {
+                    ctx.text(&view.lane).dim().truncate();
+                }
+            });
+            let entries = entries(view, state);
+            let keys: Vec<_> = entries.iter().map(|entry| entry_key(entry, view)).collect();
+            let layout_changed = keys != state.navigation.keys;
+            if layout_changed {
+                let initial_browse = view.lane == "Browse" && !state.navigation.navigated;
+                let selected = if initial_browse {
+                    entries
+                        .iter()
+                        .position(|entry| !matches!(entry, Entry::Heading(_)))
+                } else {
+                    state
+                        .navigation
+                        .list
+                        .selected_index()
+                        .and_then(|index| state.navigation.keys.get(index))
+                        .and_then(|key| keys.iter().position(|item| item == key))
+                        .or_else(|| {
+                            let row = view.rows.get(view.selected)?;
+                            let thread_key = format!("thread:{}", row.key);
+                            let project_key = format!("project:{}", row.source.project_key());
+                            keys.iter()
+                                .position(|key| key == &thread_key || key == &project_key)
+                        })
+                };
+                if initial_browse {
+                    // Background pages can add the first hubs after another host loads.
+                    state.navigation.list = ListState::new(keys.clone());
+                } else {
+                    state.navigation.list.set_items(keys.clone());
+                }
                 state
                     .navigation
                     .list
-                    .selected_index()
-                    .and_then(|index| state.navigation.keys.get(index))
-                    .and_then(|key| keys.iter().position(|item| item == key))
-                    .or_else(|| {
-                        let row = view.rows.get(view.selected)?;
-                        let thread_key = format!("thread:{}", row.key);
-                        let project_key = format!("project:{}", row.source.project_key());
-                        keys.iter()
-                            .position(|key| key == &thread_key || key == &project_key)
-                    })
-            };
-            if initial_browse {
-                // Background pages can add the first hubs after another host loads.
-                state.navigation.list = ListState::new(keys.clone());
-            } else {
-                state.navigation.list.set_items(keys.clone());
+                    .set_selected_index(selected.unwrap_or(0));
+                state.navigation.list.set_item_heights(
+                    entries
+                        .iter()
+                        .enumerate()
+                        .map(|(index, entry)| 1 + u32::from(index > 0 && entry.starts_section()))
+                        .collect(),
+                );
+                state.navigation.keys = keys;
             }
-            state
-                .navigation
-                .list
-                .set_selected_index(selected.unwrap_or(0));
-            state.navigation.keys = keys;
-        }
-        let clicked = Cell::new(None);
-        let selected = state.navigation.list.selected_index();
-        let collapsed = &state.navigation.collapsed;
-        let pins_expanded = state.navigation.pins_expanded;
-        let attention_expanded = state.navigation.attention_expanded;
-        ctx.register_focusable_named("navigator");
-        let response = ctx.virtual_list(
-            &mut state.navigation.list,
-            height.saturating_sub(5).max(1),
-            |ctx, index| {
-                let label = match &entries[index] {
-                    Entry::Heading(title) => {
-                        let primary = ctx.theme().primary;
-                        ctx.text(*title).fg(primary).bold().truncate();
-                        return;
+            let clicked = Cell::new(None);
+            let selected = state.navigation.list.selected_index();
+            let collapsed = &state.navigation.collapsed;
+            let pins_expanded = state.navigation.pins_expanded;
+            let attention_expanded = state.navigation.attention_expanded;
+            let focused = ctx.register_focusable_named("navigator");
+            let response = ctx.virtual_list_variable(
+                &mut state.navigation.list,
+                height.saturating_sub(4).max(2),
+                |ctx, index| {
+                    if index > 0 && entries[index].starts_section() {
+                        ctx.text(" ");
                     }
-                    Entry::MorePins(count) if pins_expanded => format!("▾ More pins ({count})"),
-                    Entry::MorePins(count) => format!("▸ More pins ({count})"),
-                    Entry::Attention(count) if attention_expanded => {
-                        format!("▾ Needs you ({count})")
+                    let key = &state.navigation.keys[index];
+                    let selected = focused && selected == Some(index);
+                    let clicked_row = match &entries[index] {
+                        Entry::Heading(title) => {
+                            ctx.text(format!("  {title}"))
+                                .fg(theme.text_dim)
+                                .dim()
+                                .truncate();
+                            false
+                        }
+                        Entry::Thread(row) => {
+                            let row = &view.rows[*row];
+                            let attached = row.key == state.active_key;
+                            choice_row_content(ctx, key, row_width, attached || selected, |ctx| {
+                                let (marker, color) = match row.status.as_str() {
+                                    "failed" => ("! ", theme.error),
+                                    _ if row.needs_you => ("● ", theme.warning),
+                                    "running" | "starting" | "preparing" => ("● ", theme.success),
+                                    _ if row.hub => ("◆ ", theme.secondary),
+                                    _ if row.pinned => ("▪ ", theme.text_dim),
+                                    _ if row.section == "Unread" => ("● ", theme.secondary),
+                                    _ => ("  ", theme.text_dim),
+                                };
+                                ctx.text(marker).w(2).fg(color);
+                                let title_color = if attached || selected {
+                                    theme.selected_fg
+                                } else if row.hub {
+                                    theme.secondary
+                                } else {
+                                    theme.text_dim
+                                };
+                                let title = ctx.text(&row.title).grow(1).truncate().fg(title_color);
+                                if attached || row.hub {
+                                    title.bold();
+                                }
+                                if row.host_badge {
+                                    let host = &row.source.environment_label;
+                                    let host_width = (row_width / 3).max(1) as usize;
+                                    let host = super::elide(host, host_width);
+                                    ctx.text(format!(" {host} "))
+                                        .w(host.width() as u32 + 2)
+                                        .fg(theme.secondary);
+                                }
+                            })
+                        }
+                        entry => {
+                            let (expanded, label, color) = match entry {
+                                Entry::MorePins(count) => (
+                                    pins_expanded,
+                                    format!("More pins ({count})"),
+                                    theme.text_dim,
+                                ),
+                                Entry::Attention(count) => (
+                                    attention_expanded,
+                                    format!("NEEDS YOU ({count})"),
+                                    theme.warning,
+                                ),
+                                Entry::Project { key, title } => {
+                                    (!collapsed.contains(key), title.clone(), theme.text_dim)
+                                }
+                                _ => unreachable!("section labels and threads are styled above"),
+                            };
+                            choice_row_content(ctx, key, row_width, selected, |ctx| {
+                                let text = ctx
+                                    .text(format!("{} {label}", if expanded { "▾" } else { "▸" }))
+                                    .fg(color)
+                                    .grow(1)
+                                    .truncate();
+                                if !selected && matches!(entry, Entry::Project { .. }) {
+                                    text.dim();
+                                }
+                            })
+                        }
+                    };
+                    if clicked_row && !layout_changed {
+                        clicked.set(Some(index));
                     }
-                    Entry::Attention(count) => format!("▸ Needs you ({count})"),
-                    Entry::Project { key, title } => format!(
-                        "{} {title}",
-                        if collapsed.contains(key) {
-                            "▸"
-                        } else {
-                            "▾"
-                        },
-                    ),
-                    Entry::Thread(row) => {
-                        let row = &view.rows[*row];
-                        let marker = match row.status.as_str() {
-                            "failed" => "!",
-                            "running" | "starting" | "preparing" => "·",
-                            _ if row.pinned => "◆",
-                            _ if row.section == "Unread" => "●",
-                            _ => " ",
-                        };
-                        let title = if row.host_badge {
-                            // Keep the disambiguating host visible when the title clips.
-                            let host = &row.source.environment_label;
-                            let allowed = (width as usize).saturating_sub(
-                                unicode_width::UnicodeWidthStr::width(host.as_str()) + 7,
-                            );
-                            format!("{} · {host}", super::elide(&row.title, allowed.max(3)))
-                        } else {
-                            row.title.clone()
-                        };
-                        format!("{marker} {title}")
-                    }
-                };
-                if choice_row(
-                    ctx,
-                    &state.navigation.keys[index],
-                    &label,
-                    width,
-                    selected == Some(index),
-                ) && !layout_changed
+                },
+            );
+            if response.changed {
+                state.navigation.navigated = true;
+                if let Some(index) = state.navigation.list.selected_index()
+                    && let Entry::Thread(source) = entries[index]
                 {
-                    clicked.set(Some(index));
+                    actions.push(Action::Highlight(view.rows[source].source.clone()));
                 }
-            },
-        );
-        if response.changed {
-            state.navigation.navigated = true;
-            if let Some(index) = state.navigation.list.selected_index()
-                && let Entry::Thread(source) = entries[index]
-            {
-                actions.push(Action::Highlight(view.rows[source].source.clone()));
+                ctx.request_frame();
             }
-            ctx.request_frame();
-        }
-        let activated = clicked.get().or_else(|| {
-            (!layout_changed && response.focused && ctx.consume_key_code(KeyCode::Enter))
-                .then(|| state.navigation.list.selected_index())
-                .flatten()
+            let activated = clicked.get().or_else(|| {
+                (!layout_changed && response.focused && ctx.consume_key_code(KeyCode::Enter))
+                    .then(|| state.navigation.list.selected_index())
+                    .flatten()
+            });
+            if let Some(index) = activated {
+                state.navigation.navigated = true;
+                state.navigation.list.set_selected_index(index);
+                match &entries[index] {
+                    Entry::Heading(_) => {}
+                    Entry::MorePins(_) => {
+                        state.navigation.pins_expanded = !state.navigation.pins_expanded;
+                        ctx.request_frame();
+                    }
+                    Entry::Attention(_) => {
+                        state.navigation.attention_expanded = !state.navigation.attention_expanded;
+                        ctx.request_frame();
+                    }
+                    Entry::Project { key, .. } => {
+                        toggle_project(&mut state.navigation, key);
+                        ctx.request_frame();
+                    }
+                    Entry::Thread(source) => {
+                        actions.push(Action::OpenSource(view.rows[*source].source.clone()))
+                    }
+                }
+            }
+            if view.rows.is_empty() {
+                ctx.text(if view.loading {
+                    "Loading conversations…"
+                } else {
+                    "No conversations"
+                })
+                .dim();
+            }
         });
-        if let Some(index) = activated {
-            state.navigation.navigated = true;
-            state.navigation.list.set_selected_index(index);
-            match &entries[index] {
-                Entry::Heading(_) => {}
-                Entry::MorePins(_) => {
-                    state.navigation.pins_expanded = !state.navigation.pins_expanded;
-                    ctx.request_frame();
-                }
-                Entry::Attention(_) => {
-                    state.navigation.attention_expanded = !state.navigation.attention_expanded;
-                    ctx.request_frame();
-                }
-                Entry::Project { key, .. } => {
-                    toggle_project(&mut state.navigation, key);
-                    ctx.request_frame();
-                }
-                Entry::Thread(source) => {
-                    actions.push(Action::OpenSource(view.rows[*source].source.clone()))
-                }
-            }
-        }
-        if view.rows.is_empty() {
-            ctx.text(if view.loading {
-                "Loading conversations…"
-            } else {
-                "No conversations"
-            })
-            .dim();
-        }
-    });
 }
 
 pub(super) fn draw_attention(

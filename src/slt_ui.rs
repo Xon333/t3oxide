@@ -6,15 +6,24 @@ mod navigation;
 use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES};
 use crate::{
     domain, reports,
+    theme::surface_button,
     ui::{self, Source},
 };
 use serde_json::Value;
 use slt::{
-    Border, ButtonVariant, Context, KeyCode, KeyModifiers, ListState, ScrollState, SpinnerState,
-    TextareaState, WidgetColors,
+    Border, BorderSides, Context, KeyCode, KeyModifiers, ListState, ScrollState, SpinnerState,
+    TextareaState,
 };
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
+
+const QUILL: &str = "✒";
+const COMPOSER_GUTTER: u32 = 2;
+const TRANSCRIPT_INSET: u32 = 4;
+const MESSAGE_INSET: u32 = 2;
+const CARD_RIGHT_PADDING: u32 = 1;
+const MESSAGE_WIDTH: u32 = 86;
 
 /// Source-qualified native question; reports and diagrams are supporting content only.
 #[derive(Clone, Debug, Default)]
@@ -60,6 +69,7 @@ pub struct SurfaceState {
     pub composer_model: String,
     pub composer_effort: String,
     pub composer_override: bool,
+    pub(crate) delivery: String,
     pub program_status: Option<::slt::ProgramStatus>,
     navigation: navigation::State,
     pub browse_open: bool,
@@ -178,7 +188,11 @@ pub fn draw(
     let width = ctx.width();
     let height = ctx.height();
     state.navigator_shown = width >= 65 && state.navigator_visible.unwrap_or(true);
-    state.composer.wrap_width = Some(pane_width(width, state).saturating_sub(3).max(1));
+    state.composer.wrap_width = Some(
+        pane_width(width, state)
+            .saturating_sub(3 + COMPOSER_GUTTER)
+            .max(1),
+    );
     let conversation_height = height.saturating_sub(3 + u32::from(!view.notice.is_empty()));
     let rows = editor_rows(&mut state.composer, conversation_height);
     let completion_rows = if state.command_open {
@@ -240,7 +254,7 @@ pub fn draw(
                             .w(pane_width(width, state))
                             .grow(1)
                             .col(|ctx| {
-                                ctx.row(|ctx| {
+                                ctx.container().px(1).gap(1).row(|ctx| {
                                     ctx.text(&view.title).bold().truncate().grow(1);
                                     if !state.navigator_shown && control(ctx, "Browse") {
                                         actions.push(Action::Command("browse".into()));
@@ -376,44 +390,53 @@ fn draw_details(
 }
 
 fn control(ctx: &mut Context, label: &str) -> bool {
-    let colors = WidgetColors {
-        bg: Some(ctx.theme().bg),
-        fg: Some(ctx.theme().text),
-        accent: Some(ctx.theme().surface_hover),
-        ..WidgetColors::default()
-    };
-    ctx.button(label)
-        .variant(ButtonVariant::Primary)
-        .colors(&colors)
-        .clicked
+    surface_button(ctx, label, ctx.theme().primary)
 }
 
-// Adapted selection layout from Codex OSS TUI list_selection_view.rs (Apache-2.0).
-// SLT owns hit testing and paints the full-width terminal-native row.
 fn choice_row(ctx: &mut Context, key: &str, label: &str, width: u32, selected: bool) -> bool {
     let theme = *ctx.theme();
-    let mut row = ctx
-        .group(key)
-        .h(1)
-        .w(width.max(1))
-        .hover_bg(theme.surface_hover)
-        .px(1);
-    if selected {
-        row = row.bg(theme.selected_bg);
-    }
-    row.row(|ctx| {
+    choice_row_content(ctx, key, width, selected, |ctx| {
         ctx.text(label).truncate().grow(1).fg(if selected {
             theme.selected_fg
         } else {
             theme.text
         });
     })
+}
+
+// Adapted selection layout from Codex OSS TUI list_selection_view.rs (Apache-2.0).
+// SLT owns hit testing and paints the full-width terminal-native row.
+fn choice_row_content(
+    ctx: &mut Context,
+    key: &str,
+    width: u32,
+    selected: bool,
+    draw: impl FnOnce(&mut Context),
+) -> bool {
+    let theme = *ctx.theme();
+    let mut row = ctx
+        .group(key)
+        .h(1)
+        .w(width.max(1))
+        .hover_bg(theme.surface_hover);
+    if selected {
+        row = row.bg(theme.selected_bg);
+    }
+    row.row(|ctx| {
+        ctx.text(if selected { "▎ " } else { "  " })
+            .w(2)
+            .fg(theme.primary);
+        draw(ctx);
+    })
     .clicked
 }
 
 fn draw_transcript(ctx: &mut Context, view: &ui::View, state: &mut SurfaceState) {
+    let pane_inner_width = pane_width(ctx.width(), state).saturating_sub(TRANSCRIPT_INSET);
     let geometry = reports::Geometry {
-        width: pane_width(ctx.width(), state).saturating_sub(4).max(1),
+        width: pane_inner_width
+            .saturating_sub(MESSAGE_INSET)
+            .clamp(1, MESSAGE_WIDTH),
         height: ctx.height().saturating_sub(14).max(3),
     };
     if view.messages.is_empty() {
@@ -439,7 +462,7 @@ fn draw_transcript(ctx: &mut Context, view: &ui::View, state: &mut SurfaceState)
     }
     let group = format!("t3oxide.transcript:{}", state.active_key);
     let measured = ctx.measured_layout_rect(&group);
-    let same_width = measured.is_some_and(|rect| rect.width.saturating_sub(4) == geometry.width);
+    let same_width = measured.is_some_and(|rect| rect.width == pane_width(ctx.width(), state));
     let items: Option<Vec<_>> = measured.and_then(|viewport| {
         view.messages
             .iter()
@@ -534,39 +557,39 @@ fn draw_transcript(ctx: &mut Context, view: &ui::View, state: &mut SurfaceState)
         let head = offset.saturating_sub(visible.saturating_mul(2));
         let tail = offset.saturating_add(visible.saturating_mul(3));
         let may_skip = same_width && visible > 0 && state.transcript_jump.is_none();
-        viewport.grow(1).border(Border::Rounded).px(1).col(|ctx| {
-            let mut last_role = "";
-            for message in view.messages.iter() {
-                let group = transcript_message_group(message);
-                let first_by_role = message.role != last_role;
-                last_role = &message.role;
-                if may_skip
-                    && let Some(viewport) = measured
-                    && let Some(rect) = ctx.measured_layout_rect(&group)
-                {
-                    let top = rect.y.saturating_sub(viewport.y + 1) as usize;
-                    if top.saturating_add(rect.height as usize) <= head || top >= tail {
-                        ctx.group(&group).h(rect.height).col(|_| {});
-                        continue;
+        viewport
+            .grow(1)
+            .border(Border::Single)
+            .border_sides(BorderSides {
+                top: true,
+                ..BorderSides::none()
+            })
+            .px(TRANSCRIPT_INSET / 2)
+            .col(|ctx| {
+                let mut last_role = None;
+                for message in view.messages.iter() {
+                    let group = transcript_message_group(message);
+                    let starts_turn = last_role != Some(message.role.as_str());
+                    let turn_gap = starts_turn && last_role.is_some();
+                    last_role = Some(&message.role);
+                    if may_skip
+                        && let Some(viewport) = measured
+                        && let Some(rect) = ctx.measured_layout_rect(&group)
+                    {
+                        let top = rect.y.saturating_sub(viewport.y + 1) as usize;
+                        if top.saturating_add(rect.height as usize) <= head || top >= tail {
+                            ctx.group(&group).h(rect.height).col(|_| {});
+                            continue;
+                        }
                     }
+                    ctx.group(&group).col(|ctx| {
+                        if turn_gap {
+                            ctx.text(" ");
+                        }
+                        draw_message(ctx, message, starts_turn, state, geometry, pane_inner_width);
+                    });
                 }
-                ctx.group(&group).col(|ctx| {
-                    if first_by_role {
-                        ctx.text(&message.role).bold();
-                    }
-                    let revision = message_revision(message);
-                    state
-                        .reports
-                        .draw(ctx, &message.key, &revision, &message.text, geometry);
-                    if message.truncated {
-                        ctx.text("Excerpt").dim();
-                    }
-                    if message.streaming {
-                        ctx.spinner(&state.spinner);
-                    }
-                });
-            }
-        });
+            });
     });
     if let (Some(items), Some(rect)) = (items, measured)
         && state.transcript.viewport_height() > 0
@@ -594,7 +617,7 @@ fn draw_transcript(ctx: &mut Context, view: &ui::View, state: &mut SurfaceState)
             #[cfg(test)]
             visible: state.transcript.viewport_height() as usize,
             max,
-            width: u16::try_from(rect.width.saturating_sub(4)).unwrap_or(u16::MAX),
+            width: u16::try_from(rect.width.saturating_sub(TRANSCRIPT_INSET)).unwrap_or(u16::MAX),
         });
         if jumped {
             state.transcript_jump = None;
@@ -603,6 +626,61 @@ fn draw_transcript(ctx: &mut Context, view: &ui::View, state: &mut SurfaceState)
     } else {
         ctx.request_frame();
     }
+}
+
+fn draw_message(
+    ctx: &mut Context,
+    message: &ui::MessageView,
+    starts_turn: bool,
+    state: &mut SurfaceState,
+    mut geometry: reports::Geometry,
+    pane_inner_width: u32,
+) {
+    let mut theme = *ctx.theme();
+    let you = message.role == "You";
+    let role_color = match message.role.as_str() {
+        "You" => theme.primary,
+        "Agent" | "Agent · fork" | "Subagent" => theme.accent,
+        _ => theme.text_dim,
+    };
+    let mut frame = ctx
+        .container()
+        .w(geometry.width + MESSAGE_INSET)
+        .border(if you { Border::Inset } else { Border::Thick })
+        .border_sides(BorderSides {
+            left: true,
+            ..BorderSides::none()
+        })
+        .border_fg(role_color)
+        .pl(1);
+    if you {
+        let card_width =
+            (geometry.width + MESSAGE_INSET + CARD_RIGHT_PADDING).min(pane_inner_width);
+        geometry.width = card_width
+            .saturating_sub(MESSAGE_INSET + CARD_RIGHT_PADDING)
+            .max(1);
+        theme.text = theme.surface_text;
+        frame = frame
+            .w(card_width)
+            .pr(CARD_RIGHT_PADDING)
+            .content_bg(theme.surface)
+            .theme(theme);
+    }
+    frame.col(|ctx| {
+        if starts_turn {
+            ctx.text(&message.role).fg(role_color).bold();
+        }
+        let revision = message_revision(message);
+        state
+            .reports
+            .draw(ctx, &message.key, &revision, &message.text, geometry);
+        if message.truncated {
+            ctx.text("Excerpt").dim();
+        }
+        if message.streaming {
+            ctx.spinner(&state.spinner);
+        }
+    });
 }
 
 fn message_revision(message: &ui::MessageView) -> std::borrow::Cow<'_, str> {
@@ -687,15 +765,20 @@ fn draw_composer(
             }
         }
     }
+    let focused = ctx.register_focusable_named("composer");
+    let typed_slash = ctx
+        .key_presses_when(focused)
+        .any(|(_, key)| key.code == KeyCode::Char('/') && key.modifiers == KeyModifiers::NONE);
+    composer_keys(ctx, focused, state, actions);
+    let theme = *ctx.theme();
+    let width = pane_width(ctx.width(), state);
+    let edge = if focused { theme.primary } else { theme.border };
     ctx.container()
+        .w(width)
         .border(Border::Rounded)
-        .title("Prompt")
-        .col(|ctx| {
-            let focused = ctx.register_focusable_named("composer");
-            let typed_slash = ctx.key_presses_when(focused).any(|(_, key)| {
-                key.code == KeyCode::Char('/') && key.modifiers == KeyModifiers::NONE
-            });
-            composer_keys(ctx, focused, state, actions);
+        .border_fg(edge)
+        .row(|ctx| {
+            ctx.text(QUILL).fg(edge).w(COMPOSER_GUTTER);
             if ctx.textarea(&mut state.composer, rows).changed {
                 *text = state.composer.value();
                 state.command_selected = 0;
@@ -718,66 +801,113 @@ fn draw_composer_footer(
     state: &SurfaceState,
     actions: &mut Vec<Action>,
 ) {
-    let width = pane_width(ctx.width(), state);
-    ctx.container().w(width).gap(1).row(|ctx| {
-        let running = state
-            .program_status
-            .as_ref()
-            .is_some_and(|status| status.state == slt::ProgramState::Working);
+    let width = pane_width(ctx.width(), state) as usize;
+    let theme = *ctx.theme();
+    let running = state
+        .program_status
+        .as_ref()
+        .is_some_and(|status| status.state == slt::ProgramState::Working);
+    let stop = running || state.action_context.running;
+    let show_send_hint = !stop && !text.is_empty() && width >= 41 && view.requests == 0;
+    let reserved = 1
+        + usize::from(running) * 2
+        + usize::from(view.requests > 0) * chip_width("Needs you")
+        + usize::from(view.pending > 0) * chip_width("Recovery")
+        + usize::from(stop) * chip_width("Stop")
+        + usize::from(show_send_hint) * 16;
+    ctx.container().w(width as u32).gap(1).row(|ctx| {
         if running && !ctx.is_disabled() {
             ctx.text(state.spinner.frame(ctx.tick() / 8).to_string())
-                .dim();
+                .fg(theme.success);
             ctx.request_frame_after(std::time::Duration::from_millis(120));
         }
         if !state.active_key.is_empty() {
-            let model = if state.composer_model.is_empty() {
-                "Model".into()
-            } else {
-                [
-                    state.composer_model.as_str(),
-                    state.composer_effort.as_str(),
-                ]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ")
-            };
-            let label = if state.composer_override {
-                format!("Next · {model}")
-            } else {
-                model
-            };
-            if control(ctx, &elide(&label, (width / 3).max(10) as usize)) {
-                actions.push(Action::Command(
-                    if state.composer_override {
-                        "model next"
-                    } else {
-                        "model"
-                    }
-                    .into(),
-                ));
-            }
+            draw_composer_settings(ctx, state, width, width.saturating_sub(reserved), actions);
         }
-        if view.requests > 0 && control(ctx, "Needs you") {
+        if view.requests > 0 && surface_button(ctx, "Needs you", theme.warning) {
             actions.push(Action::Command("requests".into()));
         }
-        if view.pending > 0 && control(ctx, "Recovery") {
+        if view.pending > 0 && surface_button(ctx, "Recovery", theme.warning) {
             actions.push(Action::Command("recover".into()));
         }
         ctx.spacer();
-        if running || state.action_context.running {
+        if stop {
             ctx.register_focusable_named("stop");
-            if control(ctx, "Stop") {
+            if surface_button(ctx, "Stop", theme.error) {
                 actions.push(Action::Stop);
             }
-        } else if !text.is_empty() && width >= 41 && view.requests == 0 {
+        } else if show_send_hint {
             ctx.text("Ctrl+Enter send").dim();
         }
     });
 }
 
+fn chip_width(label: &str) -> usize {
+    // SLT's filled button adds a space on each side, plus one layout gap.
+    label.width() + 3
+}
+
+fn draw_composer_settings(
+    ctx: &mut Context,
+    state: &SurfaceState,
+    pane_width: usize,
+    mut available: usize,
+    actions: &mut Vec<Action>,
+) {
+    if available < chip_width("Model") {
+        return;
+    }
+    let theme = *ctx.theme();
+    let model = if state.composer_model.is_empty() {
+        "Model"
+    } else {
+        &state.composer_model
+    };
+    let label = if state.composer_override {
+        format!("Next · {model}")
+    } else {
+        model.to_owned()
+    };
+    let label = elide(
+        &label,
+        (pane_width / 3).max(10).min(available - chip_width("")),
+    );
+    if surface_button(ctx, &label, theme.accent) {
+        actions.push(Action::Command(
+            if state.composer_override {
+                "model next"
+            } else {
+                "model"
+            }
+            .into(),
+        ));
+    }
+    available -= chip_width(&label);
+    let effort = &state.composer_effort;
+    if !effort.is_empty() && chip_width(effort) <= available {
+        if surface_button(ctx, effort, theme.secondary) {
+            actions.push(Action::Command(
+                if state.composer_override {
+                    "effort next"
+                } else {
+                    "effort"
+                }
+                .into(),
+            ));
+        }
+        available -= chip_width(effort);
+    }
+    let mode = match state.delivery.as_str() {
+        "queue" => "Delivery · Queue",
+        "steer" => "Delivery · Steer",
+        _ => "Delivery · Auto",
+    };
+    if chip_width(mode) <= available && surface_button(ctx, mode, theme.secondary) {
+        actions.push(Action::Command("delivery".into()));
+    }
+}
+
 fn elide(text: &str, width: usize) -> String {
-    use unicode_width::UnicodeWidthStr;
     if text.width() <= width {
         return text.to_owned();
     }
@@ -1413,7 +1543,7 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 state.composer.wrap_width,
-                Some(pane_width(width, &state) - 3)
+                Some(pane_width(width, &state) - 3 - COMPOSER_GUTTER)
             );
             let rows = editor_rows(&mut state.composer, height - 3);
             assert!(rows <= 12 && rows <= (height - 3) / 3);
@@ -1466,9 +1596,9 @@ pub(crate) mod tests {
         let completion = backend
             .find_text("/model")
             .expect("slash completion visible");
-        let cursor = backend.find_text("▎").expect("composer caret visible");
+        let quill = backend.find_text(QUILL).expect("composer visible");
         assert!(
-            completion.1 < cursor.1,
+            completion.1 < quill.1,
             "completion stays above the editable prompt"
         );
         backend.run_with_events(
@@ -1708,6 +1838,60 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn you_card_surface_follows_the_longest_rendered_line() {
+        let theme = crate::theme::Selection::default().colors;
+        let mut state = SurfaceState::new();
+        for (text, pane_width, longest) in [
+            (
+                "Tiny\nA **longer** [行](https://example.test/long-destination)",
+                40,
+                11,
+            ),
+            ("hello world cats", 15, 11),
+        ] {
+            let mut backend = slt::TestBackend::new(pane_width, 8);
+            let message = ui::MessageView {
+                key: "you".into(),
+                role: "You".into(),
+                text: text.into(),
+                ..Default::default()
+            };
+            backend.render(|ctx| {
+                ctx.set_theme(theme);
+                draw_message(
+                    ctx,
+                    &message,
+                    true,
+                    &mut state,
+                    reports::Geometry {
+                        width: pane_width - MESSAGE_INSET,
+                        height: 8,
+                    },
+                    pane_width,
+                );
+            });
+            let pad = MESSAGE_INSET + longest;
+            for y in 0..3 {
+                let rail = backend.buffer().get(0, y);
+                assert_eq!(rail.symbol.as_str(), "▎", "rail on row {y} of {text:?}");
+                assert_eq!(rail.style.fg, Some(theme.primary));
+                let padding = backend.buffer().get(pad, y);
+                assert_eq!(padding.symbol.as_str(), " ");
+                assert_eq!(
+                    padding.style.bg,
+                    Some(theme.surface),
+                    "right padding on row {y} of {text:?}"
+                );
+                assert_eq!(
+                    backend.buffer().get(pad + 1, y).style.bg,
+                    None,
+                    "canvas beyond the card on row {y} of {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn responsive_primary_controls_are_visible_and_addressable() {
         for (width, height) in [(48, 20), (60, 20), (65, 22), (110, 31), (140, 38)] {
             let mut backend = slt::TestBackend::new(width, height);
@@ -1721,9 +1905,10 @@ pub(crate) mod tests {
                     draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
                 });
             }
-            for label in ["Browse", "Actions", "Prompt", "Model", "retained draft"] {
+            for label in ["Browse", "Actions", QUILL, "Model", "retained draft"] {
                 backend.assert_contains(label);
             }
+            backend.assert_contains(" Model ");
             backend.assert_not_contains("[ Model ]");
             backend.assert_not_contains("Stop");
             assert_eq!(state.navigator_shown, width >= 65);
@@ -2016,7 +2201,7 @@ pub(crate) mod tests {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
             });
         }
-        backend.assert_contains("Prompt");
+        backend.assert_contains(QUILL);
         backend.assert_contains("Browse");
         backend.assert_contains("Ctrl+Enter send");
         state.attention_mode = true;
@@ -2532,7 +2717,7 @@ pub(crate) mod tests {
             state.transcript_layout.as_ref().unwrap().width,
             before + sidebar_width(86) as u16
         );
-        assert_eq!(state.composer.wrap_width, Some(83));
+        assert_eq!(state.composer.wrap_width, Some(86 - 3 - COMPOSER_GUTTER));
         assert_eq!(editor, draft);
     }
 }

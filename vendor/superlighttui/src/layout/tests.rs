@@ -1713,7 +1713,7 @@ fn flex_wrap_two_lines_on_overflow() {
     compute(&mut tree, area);
 
     let row = &tree.children[0];
-    assert!(row.wrap_children);
+    assert!(row.wraps_children());
     assert_eq!(row.children.len(), 3);
     // Line 0: children 0 and 1 share the top line.
     assert_eq!(row.children[0].pos.1, area.y);
@@ -1740,7 +1740,7 @@ fn flex_wrap_off_is_single_line() {
     compute(&mut tree, area);
 
     let row = &tree.children[0];
-    assert!(!row.wrap_children);
+    assert!(!row.wraps_children());
     for child in &row.children {
         assert_eq!(child.pos.1, area.y);
     }
