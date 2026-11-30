@@ -4,7 +4,7 @@ A native terminal workspace for T3 Code. Keep conversations open side by side in
 
 [Install](NATIVE.md) · [Build and connect](#build-and-connect) · [Work in Rex](#work-in-rex) · [Shortcuts](docs/shortcuts.md)
 
-![t3oxide in Rex with a pinned hub, sample release conversation, and draft composer](docs/screenshots/rex-native/conversation-110.png)
+![t3oxide with the Rex Native theme, pinned hubs at the top of Browse, and two Rex tabs with sample conversations](docs/screenshots/rex-native/rex-window.png)
 
 T3 Code owns runs and orchestration. t3oxide provides the Rust terminal client. SLT v0.26.0 handles terminal input and rendering, and the Node adapter connects the client to native T3 data and durable operations.
 
