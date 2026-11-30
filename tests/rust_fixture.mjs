@@ -3,7 +3,7 @@
 // It runs the REAL companion admission, T3 projection, stream reducer and host
 // journal. Only native HTTP/RPC endpoints are replaced; no T3 service is used.
 // Configure through a private --config host.json. Optional fixture fields:
-// { stateFile, logFile, dropAckOnce, rejectSend, ackDelayMs, disconnectAfterMs, unavailable, stream }.
+// { stateFile, logFile, dropAckOnce, rejectSend, ackDelayMs, shellPauseFile, disconnectAfterMs, unavailable, stream }.
 import { readFileSync, writeFileSync, appendFileSync, existsSync, realpathSync, renameSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { run } from '../adapter/main.mjs';
@@ -225,7 +225,11 @@ export function createFixture(config, emit) {
       if (path === '/.well-known/t3/environment') value = { environmentId: config.environmentId, serverVersion: options.serverVersion ?? '0.1.8-nightly.20261104.4179',
         orchestrationProtocolVersion: 2, platform: { machine: 'server' }, capabilities: { serverResolvedCommandContext: true, threadPinning: true } };
       else if (path === '/api/auth/websocket-ticket') value = { ticket: 'fixture-ticket' };
-      else if (path === '/api/orchestration/shell') value = { snapshotSequence: state.sequence, projects: state.projects, threads: Object.values(state.projections).map(p => p.thread) };
+      else if (path === '/api/orchestration/shell') {
+        while (options.shellPauseFile && existsSync(options.shellPauseFile))
+          await new Promise(resolve => later(resolve, 25));
+        value = { snapshotSequence: state.sequence, projects: state.projects, threads: Object.values(state.projections).map(p => p.thread) };
+      }
       else if (path.endsWith('/bounded')) value = snapshot(decodeURIComponent(path.split('/')[4]));
       else if (path.endsWith('/history')) {
         const id = decodeURIComponent(path.split('/')[4]);

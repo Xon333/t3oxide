@@ -135,27 +135,20 @@ impl Context {
             } else if let Some(item) = trimmed
                 .strip_prefix("- ")
                 .or_else(|| trimmed.strip_prefix("* "))
+                .or_else(|| trimmed.strip_prefix("+ "))
             {
-                self.line_wrap(|ui| {
-                    ui.styled("  • ", text_style);
-                    Self::render_md_inline_into(ui, item, text_style, bold_style, code_style);
-                });
-            } else if trimmed.starts_with(|c: char| c.is_ascii_digit()) && trimmed.contains(". ") {
-                let parts: Vec<&str> = trimmed.splitn(2, ". ").collect();
-                if parts.len() == 2 {
-                    self.line_wrap(|ui| {
-                        let mut prefix = String::with_capacity(4 + parts[0].len());
-                        prefix.push_str("  ");
-                        prefix.push_str(parts[0]);
-                        prefix.push_str(". ");
-                        ui.styled(prefix, text_style);
-                        Self::render_md_inline_into(
-                            ui, parts[1], text_style, bold_style, code_style,
-                        );
-                    });
-                } else {
-                    self.text(trimmed);
-                }
+                self.render_md_list_item("  • ", item, text_style, bold_style, code_style);
+            } else if let Some((ordinal, item)) = trimmed.split_once(". ")
+                && !ordinal.is_empty()
+                && ordinal.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                self.render_md_list_item(
+                    &format!("  {ordinal}. "),
+                    item,
+                    text_style,
+                    bold_style,
+                    code_style,
+                );
             } else if let Some(lang) = trimmed.strip_prefix("```") {
                 in_code_block = true;
                 code_block_lang = lang.trim().to_string();
@@ -399,6 +392,24 @@ impl Context {
         segments
     }
 
+    /// Keep the marker outside the text's wrap area so every line aligns
+    /// with the start of the item, including items with interactive links.
+    fn render_md_list_item(
+        &mut self,
+        marker: &str,
+        text: &str,
+        text_style: Style,
+        bold_style: Style,
+        code_style: Style,
+    ) {
+        self.container().gap(0).row(|ui| {
+            ui.styled(marker, text_style);
+            ui.container().grow(1).col(|ui| {
+                ui.render_md_inline(text, text_style, bold_style, code_style);
+            });
+        });
+    }
+
     /// Render a markdown line with link/image support.
     ///
     /// Parses `[text](url)` as clickable OSC 8 links and `![alt](url)` as
@@ -457,8 +468,7 @@ impl Context {
     /// Emit inline markdown segments into an existing context.
     ///
     /// Unlike `render_md_inline` which wraps in its own `line_wrap`,
-    /// this emits raw commands into `ui` so callers can prepend a bullet
-    /// or prefix before calling this inside their own `line_wrap`.
+    /// this emits raw commands into `ui` for callers that own cell layout.
     fn render_md_inline_into(
         ui: &mut Context,
         text: &str,

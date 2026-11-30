@@ -197,14 +197,7 @@ impl State {
     /// Reserve the writable prompt and native request form for one exact source.
     pub(crate) fn claim_draft(&self, source: &ThreadIdentity) -> Result<Arc<StateLease>> {
         ensure!(source.is_valid(), "Draft ownership needs an exact source");
-        let identity = source.key();
-        let lease = StateLease::source(
-            &self.path,
-            "draft",
-            &identity,
-            "This conversation already has a writable pane",
-        )?
-        .advertise(&self.path, &identity)?;
+        let lease = StateLease::draft(&self.path, &source.key())?;
         self.refresh(&mut self.saved.lock().unwrap())?;
         Ok(Arc::new(lease))
     }

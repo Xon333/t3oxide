@@ -270,13 +270,25 @@ pub fn draw(
                                 });
                                 draw_transcript(ctx, view, state);
                                 if state.writable {
-                                    draw_composer(ctx, view, composer, state, rows, &mut actions);
+                                    draw_composer(ctx, composer, state, rows, &mut actions);
                                 }
                             });
                     });
+                    if !view.notice.is_empty() {
+                        ctx.text(&view.notice).dim().truncate();
+                    }
+                    if state.writable {
+                        // Keep the footer fixed while a full-width notice appears or clears.
+                        ctx.row(|ctx| {
+                            if state.navigator_shown {
+                                ctx.container().w(sidebar_width(width)).h(1).col(|_| {});
+                            }
+                            draw_composer_footer(ctx, view, composer, state, &mut actions);
+                        });
+                    }
                 }
             };
-            if !view.notice.is_empty() {
+            if state.pane != PaneView::Conversation && !view.notice.is_empty() {
                 ctx.text(&view.notice).dim().truncate();
             }
         });
@@ -657,7 +669,6 @@ fn editor_rows(editor: &mut TextareaState, height: u32) -> u32 {
 
 fn draw_composer(
     ctx: &mut Context,
-    view: &ui::View,
     text: &mut String,
     state: &mut SurfaceState,
     rows: u32,
@@ -717,12 +728,21 @@ fn draw_composer(
                 actions.push(Action::EditorLimitReached);
             }
         });
-    ctx.container().gap(1).row(|ctx| {
+}
+
+fn draw_composer_footer(
+    ctx: &mut Context,
+    view: &ui::View,
+    text: &str,
+    state: &SurfaceState,
+    actions: &mut Vec<Action>,
+) {
+    let width = pane_width(ctx.width(), state);
+    ctx.container().w(width).gap(1).row(|ctx| {
         let running = state
             .program_status
             .as_ref()
             .is_some_and(|status| status.state == slt::ProgramState::Working);
-        let width = pane_width(ctx.width(), state);
         if running && !ctx.is_disabled() {
             ctx.text(state.spinner.frame(ctx.tick() / 8).to_string())
                 .dim();
@@ -765,6 +785,7 @@ fn draw_composer(
         }
         ctx.spacer();
         if running || state.action_context.running {
+            ctx.register_focusable_named("stop");
             if control(ctx, "Stop") {
                 actions.push(Action::Stop);
             }
@@ -834,7 +855,8 @@ fn draw_modal(
             .bg(background)
             .w(width)
             .max_h(height)
-            .p(1)
+            .border(Border::Rounded)
+            .px(1)
             .col(|ctx| {
                 ctx.row(|ctx| {
                     ctx.text(&modal.title).bold().grow(1);
@@ -902,7 +924,7 @@ fn draw_modal(
                             ctx.text(&modal.description).wrap().dim();
                         }
                         if !modal.detail.is_empty() {
-                            reports::draw_markdown(ctx, &modal.detail, width.saturating_sub(2));
+                            reports::draw_markdown(ctx, &modal.detail, width.saturating_sub(4));
                         }
                         let limit = if searchable {
                             body_height.saturating_sub(1).clamp(1, 8) as usize
@@ -930,7 +952,7 @@ fn draw_modal(
                             } else {
                                 item.label.clone()
                             };
-                            if choice_row(ctx, &name, &label, width.saturating_sub(2), selected)
+                            if choice_row(ctx, &name, &label, width.saturating_sub(4), selected)
                                 && !layout_changed
                             {
                                 actions.push(Action::ModalChoice(index));
@@ -2244,14 +2266,14 @@ pub(crate) mod tests {
     }
     #[test]
     fn compact_commands_keep_editor_choices_and_close_reachable() {
-        let mut backend = slt::TestBackend::new(40, 12);
+        let mut backend = slt::TestBackend::new(65, 12);
         let mut state = SurfaceState::new();
         state.active_key = "env/thread".into();
         let view = ui::View::default();
         let mut editor = "keep my draft".to_owned();
         let mut modal_editor = String::new();
         let modal = ui::Modal {
-            title: "Commands".into(),
+            title: "Actions".into(),
             editor: true,
             action_stamp: 20,
             description: "Long guidance ".repeat(30),
@@ -2280,7 +2302,10 @@ pub(crate) mod tests {
                 );
             });
         }
-        backend.assert_contains("Commands");
+        backend.assert_contains("Actions");
+        let (left, top) = backend.find_text("╭").expect("rounded top border");
+        assert_eq!(backend.find_text("×").unwrap().1, top + 1);
+        assert_eq!(backend.buffer().get(left, top + 1).symbol, "│");
         backend.assert_contains("×");
         backend.assert_contains("Esc close");
         let mut actions = Vec::new();

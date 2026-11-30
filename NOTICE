@@ -3,7 +3,7 @@ t3oxide third-party attribution
 The active SLT runtime is a maintained vendored SuperLightTUI 0.26.0 (MIT),
 base d4537d74f4b42188e06cb224fbfe7684397897fb with ordered-activation-v2,
 textarea-word-wrap-v1, textarea-viewport-v1, textarea-text-limits-v1 and
-program-status-kind-v1.
+program-status-kind-v1 and markdown-list-indent-v1.
 vendor/superlighttui/UPSTREAM.md identifies packaging and modified files;
 vendor/superlighttui/LICENSE retains the complete upstream MIT notice.
 
@@ -26,6 +26,15 @@ wrapping patterns from openai/codex, Apache-2.0,
 83086188ae0614bd882818ff1aa23f3194962012, and responsive layout from
 maria-rcks/t1code, MIT, aeb4ce033e6e66f8c286734f5a5fba85f601c475.
 See LICENSES/codex-tui-LICENSE.txt and LICENSES/t1code-LICENSE.txt.
+
+Codex upstream NOTICE:
+
+OpenAI Codex
+Copyright 2025 OpenAI
+
+This project includes code derived from [Ratatui](https://github.com/ratatui/ratatui), licensed under the MIT license.
+Copyright (c) 2016-2022 Florian Dehau
+Copyright (c) 2023-2025 The Ratatui Developers
 
 src/rex.rs adapts stable pane targeting from zenbu-labs/terminal-browser
 (MIT, 690f59f2d98cafc5f36f2c1db4c764a1b5f3aa39). The complete license is

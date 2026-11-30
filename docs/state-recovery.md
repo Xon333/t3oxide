@@ -21,7 +21,8 @@ An OS lock reserves each exact native `[environmentId, threadId]` editor.
 It also reserves that source's question form and model override. The lock
 releases when the process releases the source or exits. Launch forms have
 locks on their exact form keys. Rex can focus a verified pane using the writer's
-live owner record. Read-only floats skip editor ownership. Older clients take
+live owner record. A short per-source admission lock keeps an ownership probe
+from blocking the editor claim. Read-only floats skip editor ownership. Older clients take
 the original state lock exclusively. Compatible clients hold it shared while
 using a separate transaction lock.
 

@@ -11,6 +11,7 @@ import json
 import re
 from pathlib import Path
 import tempfile
+import time
 
 from rust_terminal import ENTER, ESC, Terminal, fixture, native_payloads, private_json, wait_file
 
@@ -432,7 +433,9 @@ def answers(binary, directory):
 
 
 def concurrent_writable_processes(binary, directory):
-    paths = fixture(directory / "concurrent-panes", stream=False, dropAckOnce=True, ackDelayMs=1200)
+    pause = directory / "concurrent-panes" / "pause-shell"
+    paths = fixture(directory / "concurrent-panes", stream=False, dropAckOnce=True, ackDelayMs=1200,
+                    shellPauseFile=str(pause))
     state = paths["state"]
     first = Terminal(binary, paths["config"], state, columns=60, rows=22)
     second = None
@@ -472,12 +475,23 @@ def concurrent_writable_processes(binary, directory):
         assert first.close() == 0
         assert second.process.poll() is None
 
+        pause.touch()
         first = Terminal(binary, paths["config"], state, columns=60, rows=22)
         first.wait("Ready for review")
         prompt_row = next(row for row, line in enumerate(first.lines) if "Prompt" in line)
         assert original_text in first.lines[prompt_row + 1]
         assert len(native_payloads(paths)) == 2, "reattaching must never replay an uncertain send"
-        click(first, "Stop", last=True)
+        first.wait("Stop")
+        assert "Refreshing native conversation metadata" in first.text
+        x, y = next((line.index("Stop") + 1, row + 1) for row, line in enumerate(first.lines)
+                    if line.rstrip().endswith("Stop"))
+        pause.unlink()
+        deadline = time.monotonic() + 8
+        while "Refreshing native conversation metadata" in first.text and time.monotonic() < deadline:
+            first.pump()
+        assert "Refreshing native conversation metadata" not in first.text
+        # Use the painted position from before the asynchronous notice disappears.
+        first.click(x, y)
         wait_file(first, paths["native"], lambda value: value["effects"] == 3)
         wait_file(first, state, lambda value: not value.get("pendingStops"))
         stop = native_payloads(paths)[-1]
@@ -495,6 +509,7 @@ def concurrent_writable_processes(binary, directory):
         assert restored["drafts"][draft_key("fixture-env", "thread-review")] == next_text
         assert first.close() == second.close() == 0
     finally:
+        pause.unlink(missing_ok=True)
         first.close()
         if second is not None:
             second.close()

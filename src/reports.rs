@@ -892,6 +892,30 @@ mod tests {
     }
 
     #[test]
+    fn list_markers_stay_on_the_first_row_and_continuations_align() {
+        let mut backend = TestBackend::new(40, 16);
+        let source = "- First body words continuation\n- [linked item wraps here](https://example.test/path) followed by prose\n12. Ordered body continuation";
+        backend.render(|ctx| draw_markdown(ctx, source, 20));
+
+        let (first_x, first_y) = backend.find_text("First body words").unwrap();
+        assert_eq!(backend.buffer().get(first_x - 2, first_y).symbol, "•");
+        assert_eq!(
+            backend.find_text("continuation"),
+            Some((first_x, first_y + 1))
+        );
+
+        let (link_x, link_y) = backend.find_text("linked item").unwrap();
+        assert_eq!(backend.buffer().get(link_x - 2, link_y).symbol, "•");
+        assert_eq!(
+            backend.buffer().get(link_x, link_y).hyperlink.as_deref(),
+            Some("https://example.test/path"),
+        );
+        let (ordered_x, ordered_y) = backend.find_text("Ordered body").unwrap();
+        assert_eq!(backend.find_text("12."), Some((ordered_x - 4, ordered_y)));
+        assert_eq!(backend.buffer().get(ordered_x, ordered_y + 1).symbol, "c");
+    }
+
+    #[test]
     fn narrow_markdown_keeps_the_full_url_target() {
         // Adapted from Codex OSS TUI wrapping.rs, Apache-2.0.
         let url = "https://example.test/a-very-long-path-with-many-segments-and-query?x=1&y=2";

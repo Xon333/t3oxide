@@ -34,6 +34,20 @@ to the task process, so the native tab chrome and notification banner could
 not be captured on screen. Rex's native API verified the layout and status
 records. The task closed its Rex sessions after verification.
 
+## PR #22 review follow-up
+
+The old release lost a Stop click when metadata finished loading after reopen.
+The notice disappeared and the button moved one row. The PTY fixture now
+pauses the metadata read, records the painted Stop position, then releases
+the read and clicks that position while the second pane stays live. The old
+release failed this case. The fixed M1 release passed 12 consecutive cases
+with one native Stop effect each, same-ID recovery and intact drafts.
+[Original macOS CI failure](https://github.com/Xon333/t3oxide/actions/runs/46387180128)
+
+The refreshed Rex captures show the rounded Actions popup and the aligned
+Markdown bullet continuations at 65 columns.
+[Actions](screenshots/rex-native/actions-65.png) · [Conversation](screenshots/rex-native/conversation-65.png)
+
 # Companion metadata and composer footer
 
 The installed M4 client reproduced the OMV metadata failure from an SSH

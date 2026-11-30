@@ -43,19 +43,27 @@ impl StateLease {
     }
 
     pub(super) fn source(path: &Path, kind: &str, identity: &str, busy: &str) -> Result<Self> {
-        let directory = sibling(path, ".leases");
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&directory)?;
-        ensure!(
-            fs::symlink_metadata(&directory)?.is_dir(),
-            "state lease directory must be a real directory"
-        );
+        prepare_lease_directory(path)?;
         Self::exclusive(&source_path(path, kind, identity), busy)
     }
 
-    pub(super) fn advertise(mut self, path: &Path, identity: &str) -> Result<Self> {
+    pub(super) fn draft(path: &Path, identity: &str) -> Result<Self> {
+        let _admission = Self::draft_admission(path, identity)?;
+        Self::exclusive(
+            &source_path(path, "draft", identity),
+            "This conversation already has a writable pane",
+        )?
+        .advertise(path, identity)
+    }
+
+    fn draft_admission(path: &Path, identity: &str) -> Result<Self> {
+        prepare_lease_directory(path)?;
+        // A lookup can briefly lock a vacant draft. Serialize that probe
+        // with editor admission so it cannot look like another writer.
+        Self::transaction(&source_path(path, "draft-admission", identity))
+    }
+
+    fn advertise(mut self, path: &Path, identity: &str) -> Result<Self> {
         let owner = source_path(path, "draft", identity).with_extension("owner");
         match fs::remove_file(&owner) {
             Ok(()) => {}
@@ -78,6 +86,7 @@ impl StateLease {
     }
 
     pub(super) fn lookup_draft_owner(path: &Path, identity: &str) -> Result<Option<Value>> {
+        let _admission = Self::draft_admission(path, identity)?;
         let path = source_path(path, "draft", identity);
         if !path.try_exists()? {
             return Ok(None);
@@ -107,6 +116,19 @@ impl Drop for StateLease {
         }
         let _ = self.file.unlock();
     }
+}
+
+fn prepare_lease_directory(path: &Path) -> Result<()> {
+    let directory = sibling(path, ".leases");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)?;
+    ensure!(
+        fs::symlink_metadata(&directory)?.is_dir(),
+        "state lease directory must be a real directory"
+    );
+    Ok(())
 }
 
 fn source_path(path: &Path, kind: &str, identity: &str) -> PathBuf {
@@ -145,6 +167,38 @@ pub(super) fn sibling(path: &Path, suffix: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    #[test]
+    fn starting_editor_waits_for_an_owner_probe() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("state.json");
+        let identity = "same source";
+        let admission = StateLease::draft_admission(&path, identity).unwrap();
+        let probe = StateLease::exclusive(&source_path(&path, "draft", identity), "busy").unwrap();
+
+        thread::scope(|scope| {
+            let (ready, started) = mpsc::channel();
+            let (result, claimed) = mpsc::channel();
+            scope.spawn(move || {
+                ready.send(()).unwrap();
+                result.send(StateLease::draft(&path, identity)).unwrap();
+            });
+            started.recv().unwrap();
+            let attempt = claimed.recv_timeout(Duration::from_millis(50));
+            drop(probe);
+            drop(admission);
+            assert!(matches!(attempt, Err(mpsc::RecvTimeoutError::Timeout)));
+            assert!(
+                claimed
+                    .recv_timeout(Duration::from_secs(1))
+                    .unwrap()
+                    .is_ok()
+            );
+        });
+    }
 
     #[test]
     fn an_inherited_descriptor_cannot_extend_a_finished_lease_or_unlock_the_next_owner() {
