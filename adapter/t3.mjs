@@ -15,6 +15,7 @@ import { projectPage, resolveDefaults, launchProjectCommand, launchWorkspaceMatc
 // new content promptly without turning a busy stream into snapshot polling.
 export const SCHEDULING = Object.freeze({ frameMs: 80, structureMs: 120, refreshIntervalMs: 400, probeReceiptMs: 5000 });
 const HTTP_TIMEOUT_MS = 20_000;
+const SHELL_PATH = '/api/orchestration/shell';
 
 // The journal fingerprint already binds these values to the original operation.
 // Qualify legacy durable receipts too; never derive an answer from newer controls.
@@ -168,7 +169,7 @@ export class T3 {
         if (['authorization','identity_mismatch','incompatible'].includes(error.code)) {this.probeReceipt = null;this.providerIdentities.clear();}
         throw error;
       }
-      const resource = path === '/api/orchestration/shell' ? 'T3 conversation metadata' :
+      const resource = path === SHELL_PATH ? 'T3 conversation metadata' :
         path === '/.well-known/t3/environment' ? 'T3 environment verification' : 'T3 request';
       throw new Fault('transport', controller.signal.reason === deadline ?
         `${resource} timed out after ${HTTP_TIMEOUT_MS / 1000} seconds on the companion host.` :
@@ -274,11 +275,41 @@ export class T3 {
     const kind = this.descriptor?.platform?.machine;
     return ['server','cloud','linux','desktop','laptop','mac-mini','mac-studio'].includes(kind) ? kind : 'unknown';
   }
-  async list(query = '', options = {}) {
-    // Ordinary metadata browsing needs no WebSocket or transcript subscription.
+  async projectSnapshot() {
     if (!this.descriptor) await this.probe();
-    const shell = await this.http('/api/orchestration/shell');
+    const path = this.descriptor.capabilities?.shellThreadFamilies === true ? '/api/projects' : SHELL_PATH;
+    const snapshot = await this.http(path);
+    requireThat(Array.isArray(snapshot?.projects), 'Unsupported native project snapshot.', 'incompatible');
+    return snapshot;
+  }
+  async exactShell(threadId, {includeProjects = false} = {}) {
+    identifier(threadId);
+    if (!this.descriptor) await this.probe();
+    if (this.descriptor.capabilities?.shellThreadFamilies !== true) return this.http(SHELL_PATH);
+
+    await this.connect();
+    const [family, projects] = await Promise.all([
+      this.readCall('orchestration.getThreadFamily', {threadId}).promise,
+      includeProjects ? this.projectSnapshot() : null
+    ]);
+    requireThat(Number.isSafeInteger(family?.snapshotSequence) && family.snapshotSequence >= 0 &&
+      Array.isArray(family.threads), 'Unsupported native thread family.', 'incompatible');
+    const seen = new Set();
+    for (const thread of family.threads) {
+      const id = identifier(thread?.id, 'native family thread');
+      requireThat(!seen.has(id), 'Duplicate native family thread.', 'incompatible');
+      seen.add(id);
+    }
+    return {...family, projects:projects?.projects ?? []};
+  }
+  async list(query = '', options = {}) {
+    if (!this.descriptor) await this.probe();
     const sourceThreadId = options.includeThreadId ? identifier(options.includeThreadId) : undefined;
+    const exact = options.threadId && options.serverSearch !== true &&
+      (sourceThreadId === undefined || sourceThreadId === options.threadId);
+    // A family read needs an exact ID. Only the complete shell can discover
+    // every pin and attention row and count every family across Browse.
+    const shell = exact ? await this.exactShell(options.threadId, {includeProjects:true}) : await this.http(SHELL_PATH);
     let sourceThread;
     if (sourceThreadId) {
       try { sourceThread=threadSummary(shell,sourceThreadId,this.providerIdentities).row; }
@@ -300,10 +331,10 @@ export class T3 {
       // Join message hits by both IDs and retain the shell's own name matches.
       const projects = new Map(shell.projects.map(p => [p.id,p.title]));
       const nameQuery = q.toLocaleLowerCase();
-      const matches = shell.threads.filter(t => ids.get(t.id) === t.projectId ||
-        `${t.title} ${projects.get(t.projectId) ?? ''}`.toLocaleLowerCase().includes(nameQuery));
-      const projected = threadList({...shell,threads:matches},'',
-        {...options,providerIdentities:this.providerIdentities,activeOnly:true,lifecycle:'all',includeChildren:true});
+      const matchIds = new Set(shell.threads.filter(t => ids.get(t.id) === t.projectId ||
+        `${t.title} ${projects.get(t.projectId) ?? ''}`.toLocaleLowerCase().includes(nameQuery)).map(t => t.id));
+      const projected = threadList(shell,'',
+        {...options,providerIdentities:this.providerIdentities,activeOnly:true,lifecycle:'all',includeChildren:true}, matchIds);
       // This native API returns a capped matches array and no exhaustive/next
       // marker. Never relabel a zero or full page as a complete global search.
       return {...projected,sourceThreadId,sourceThread,machineKind:this.machineKind(),query:q,serverSearch:true,
@@ -335,7 +366,7 @@ export class T3 {
     identifier(a.projectId,'settings project');
     requireThat(['project','environment'].includes(a.scope ?? 'project'), 'Invalid native defaults scope.');
     await this.connect();
-    const shell=await this.http('/api/orchestration/shell');
+    const shell=await this.projectSnapshot();
     const config=await this.readCall('server.getConfig',{}).promise;
     if (!config.settings) config.settings=await this.readCall('server.getSettings',{}).promise;
     const report=nativeDefaultsReport(shell,config,a.projectId,a.scope ?? 'project');
@@ -348,15 +379,14 @@ export class T3 {
     return this.modelCatalog(p);
   }
   async projects(a = {}) {
-    if (!this.descriptor) await this.probe();
-    return projectPage(await this.http('/api/orchestration/shell'), a);
+    return projectPage(await this.projectSnapshot(), a);
   }
   async launchDefaults(a) {
     identifier(a.projectId, 'project');
     await this.connect();
     requireThat(this.descriptor?.capabilities?.serverResolvedCommandContext === true,
       'Native launch defaults are unavailable on this host.', 'unsupported');
-    const shell = await this.http('/api/orchestration/shell');
+    const shell = await this.http(SHELL_PATH);
     const config = await this.readCall('server.getConfig', {}).promise;
     if (!config.settings) config.settings = await this.readCall('server.getSettings', {}).promise;
     const project = shell.projects?.find(p=>p.id===a.projectId && !p.deletedAt);
@@ -392,7 +422,7 @@ export class T3 {
   async reviewThread(a) {
     identifier(a.threadId,'review thread');
     await this.connect();
-    const shell=await this.http('/api/orchestration/shell');
+    const shell=await this.exactShell(a.threadId, {includeProjects:true});
     const thread=shell.threads?.find(t=>t.id===a.threadId && !t.deletedAt && !t.archivedAt);
     requireThat(thread,'Native review thread is unavailable.','unavailable');
     requireThat(!a.revision || a.revision===nativeRevision(thread),'Thread changed; open its current review.','stale');
@@ -401,8 +431,8 @@ export class T3 {
     requireThat(typeof cwd==='string' && cwd.startsWith('/') && Buffer.byteLength(cwd)<=4096 && !/[\x00-\x1f\x7f]/u.test(cwd),
       'Native review workspace is unavailable.','unsupported');
     const result=await this.readCall('review.getDiffPreview',{cwd}).promise;
-    const fresh=await this.http('/api/orchestration/shell');
-    const current=fresh.threads?.find(t=>t.id===thread.id);
+    const fresh=await this.exactShell(thread.id);
+    const current=fresh.threads?.find(t=>t.id===thread.id && !t.deletedAt && !t.archivedAt);
     requireThat(current && nativeRevision(current)===nativeRevision(thread), 'Thread changed during review; reopen it.', 'stale');
     return reviewResult(thread,project,result);
   }
@@ -716,7 +746,7 @@ export class T3 {
     // A failed read cannot revoke an authentic ACK or trigger a resend. This
     // also refreshes metadata for an explicitly reconciled durable receipt.
     try {
-      const shell=await this.http('/api/orchestration/shell');
+      const shell=await this.exactShell(a.threadId, {includeProjects:true});
       requireThat(!Number.isSafeInteger(shell.snapshotSequence) || shell.snapshotSequence>=accepted.sequence,
         'Shell has not reached the acknowledged action.', 'stale');
       const fresh=threadSummary(shell,a.threadId,this.providerIdentities);
@@ -769,7 +799,7 @@ export class T3 {
             const p = targetThread(await this.bounded(identifier(a.threadId)), a.threadId);
             if (op === 'answer') validateQuestionAnswers(a, p);
             if (op === 'thread-action') {
-              const shell=await this.http('/api/orchestration/shell');
+              const shell=await this.exactShell(a.threadId);
               receipt.payload=threadActionCommand(a,p,shell.threads?.find(t=>t.id===a.threadId));
             } else {
               const choices = op === 'select-model' || ['send', 'launch'].includes(op) && a.modelSelection !== undefined

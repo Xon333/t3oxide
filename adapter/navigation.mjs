@@ -43,7 +43,7 @@ function comparePins(left, right) {
   return (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0) || left.id.localeCompare(right.id);
 }
 
-export function threadList(shell, query = '', options = {}) {
+export function threadList(shell, query = '', options = {}, matchIds = null) {
   requireThat(Array.isArray(shell?.threads) && Array.isArray(shell?.projects), 'Unsupported T3 shell.', 'incompatible');
   const filter = options.typeFilter ?? 'all';
   requireThat(['all', 'main', 'subagents', 'forks'].includes(filter), 'Unknown thread type filter.');
@@ -114,9 +114,9 @@ export function threadList(shell, query = '', options = {}) {
       || (browseRank(left) === 0 ? comparePins(left, right) : byActivity(left, right))
     : byActivity;
   const matchesType = t => filter === 'all' || threadType(t) === ({main:'main',subagents:'subagent',forks:'fork'}[filter]);
-  // Apply exact-source and navigation membership before page limits, including
-  // settled threads and children from the untrimmed shell.
-  const matches = eligible.filter(t => (!options.threadId || t.id===options.threadId) &&
+  // Filter rows before pagination without losing the lineage used for counts.
+  const matches = eligible.filter(t => (matchIds === null || matchIds.has(t.id)) &&
+    (!options.threadId || t.id===options.threadId) &&
     (options.navigationPinsOnly!==true || (browse ? pinned(t) : navigationPinned(t))) &&
     matchesType(t) && (!q || `${t.title} ${projects.get(t.projectId) ?? ''}`.toLocaleLowerCase().includes(q)));
   const found = new Set(matches.map(t => t.id));

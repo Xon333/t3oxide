@@ -32,8 +32,23 @@ async def main():
                             'runtimeMode': 'approval-required', 'interactionMode': 'default', 'worktreePath': None},
                   'runs': [{'id': 'run-a', 'status': 'running'}], 'visibleTurnItems': [row('first', 'Fixture response')],
                   'turnItems': [question], 'runtimeRequests': [{'id': 'request-a', 'status': 'pending', 'responseCapability': {'type': 'live', 'providerSessionId': 'p'}}]}
+    stamp = '2026-11-30T00:00:00.000Z'
+    root = dict(projection['thread'], status='running', latestRunId='run-a', activeRunId='run-a',
+                lineage={'rootThreadId': 'thread-a', 'parentThreadId': None, 'relationshipToParent': None})
+    child = dict(root, id='idle-pin', title='Idle child pin', status='completed',
+                 activeRunId=None, latestRunId='child-run', settledOverride='settled', updatedAt=stamp,
+                 lineage={'rootThreadId': 'thread-a', 'parentThreadId': 'thread-a', 'relationshipToParent': 'subagent'},
+                 tags=['t3oxide:navigation-pin'])
+    failed = dict(child, id='failed-child', title='Failed child', status='failed', tags=[])
+    plan = dict(child, id='plan-review', title='Plan ready to review', tags=[],
+                interactionMode='plan', hasActionableProposedPlan=True)
+    old = dict(root, id='old-pin', title='Older settled pin', status='completed', activeRunId=None,
+               lineage={'rootThreadId': 'old-pin', 'parentThreadId': None, 'relationshipToParent': None},
+               tags=['t3oxide:navigation-pin'], settledOverride='settled', updatedAt=stamp)
+    projects = [{'id': 'project-a', 'title': 'Fixture project', 'workspaceRoot': '/fixture/project'}]
     descriptor = {'environmentId': 'env-a', 'orchestrationProtocolVersion': 2, 'serverVersion': '0.0.0-fixture',
-                  'capabilities': {'serverResolvedCommandContext': True}}
+                  'capabilities': {'serverResolvedCommandContext': True, 'shellThreadFamilies': True,
+                                   'shellOlderSettled': True}}
 
     async def broadcast(kind, payload):
         state['sequence'] += 1
@@ -74,6 +89,23 @@ async def main():
                         state['sockets'][socket] = rid
                         await socket.send_json([{'_tag': 'Chunk', 'requestId': rid, 'values': [{'kind': 'synchronized'}]}])
                         continue
+                    if tag == 'orchestration.getThreadFamily':
+                        thread_id = payload['threadId']
+                        state.setdefault('family_reads', []).append(thread_id)
+                        if thread_id in {row['id'] for row in (root, child, failed, plan)}:
+                            threads = [root, child, failed, plan]
+                        else:
+                            threads = [old] if thread_id == old['id'] else []
+                        result = {'snapshotSequence': state['sequence'], 'threads': threads}
+                        await socket.send_json({'_tag': 'Exit', 'requestId': rid,
+                                                'exit': {'_tag': 'Success', 'value': result}})
+                        continue
+                    if tag == 'orchestration.searchThreads':
+                        assert payload == {'query': 'search text', 'limit': 50}
+                        result = {'matches': [{'threadId': 'thread-a', 'projectId': 'project-a'}]}
+                        await socket.send_json({'_tag': 'Exit', 'requestId': rid,
+                                                'exit': {'_tag': 'Success', 'value': result}})
+                        continue
                     assert tag == 'orchestration.dispatchCommand'
                     cid = payload['commandId']
                     state['dispatches'] += 1
@@ -113,9 +145,17 @@ async def main():
         assert request.headers.get('x-t3-orchestration-protocol') == '2'
         if request.path == '/api/auth/websocket-ticket':
             return web.json_response({'ticket': 'fixture-ticket'})
+        if request.path == '/api/projects':
+            state['project_reads'] = state.get('project_reads', 0) + 1
+            return web.json_response({'projects': projects})
         if request.path == '/api/orchestration/shell':
-            return web.json_response({'threads': [dict(projection['thread'], status='running')],
-                                      'projects': [{'id': 'project-a', 'title': 'Fixture project'}]})
+            state['shell_reads'] = state.get('shell_reads', 0) + 1
+            threads = [root]
+            if request.query.get('omitIdleSubagents') != '1':
+                threads += [child, failed, plan]
+            if request.query.get('omitOlderSettled') != '1':
+                threads.append(old)
+            return web.json_response({'threads': threads, 'projects': projects, 'snapshotSequence': state['sequence']})
         if request.path.endswith('/bounded'):
             return web.json_response({'snapshotSequence': state['sequence'], 'projection': copy.deepcopy(projection),
                                       'historyCursor': 'opaque-fixture', 'hasMoreHistory': True})
@@ -192,7 +232,32 @@ async def main():
             assert process.returncode == 0
         try:
             assert (await request('hello'))['environmentId'] == 'env-a'
-            assert (await request('list'))['threads'][0]['id'] == 'thread-a'
+            browse = await request('list', browsePriority=True, lifecycle='all', includeChildren=True,
+                                   includeThreadId='idle-pin')
+            browse_rows = {row['id']: row for row in browse['threads']}
+            assert browse['sourceThread']['id'] == 'idle-pin'
+            assert browse_rows['idle-pin']['inbox']['navigationPinned']
+            assert browse_rows['old-pin']['inbox']['navigationPinned']
+            assert browse_rows['failed-child']['inbox']['attention']
+            assert browse_rows['plan-review']['inbox']['pendingReview']
+            assert browse_rows['thread-a']['knownChildCount'] == 3
+            assert state['shell_reads'] == 1 and not state['sockets']
+            for thread_id in ('idle-pin', 'old-pin', 'thread-a', 'missing'):
+                exact = await request('list', threadId=thread_id, includeThreadId=thread_id,
+                                      lifecycle='all', includeChildren=True)
+                expected = browse_rows.get(thread_id)
+                # loadedChildCount describes the requested page, so it can differ.
+                if expected:
+                    expected = dict(expected, loadedChildCount=0)
+                assert exact['sourceThread'] == expected
+                assert exact['threads'] == ([expected] if expected else [])
+            assert await request('projects') == {
+                'projects': projects, 'more': False, 'cursor': 0, 'nextCursor': None}
+            assert state['family_reads'] == ['idle-pin', 'old-pin', 'thread-a', 'missing']
+            assert state['shell_reads'] == 1 and state['project_reads'] == 5
+            search = await request('list', serverSearch=True, query='search text')
+            assert [row['id'] for row in search['threads']] == ['thread-a']
+            assert search['threads'][0]['knownChildCount'] == 3
             await request('watch', threadId='thread-a')
             initial = await until_view(lambda view: view.get('live'))
             assert initial['state'] == 'live'
