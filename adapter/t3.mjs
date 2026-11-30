@@ -14,6 +14,7 @@ import { projectPage, resolveDefaults, launchProjectCommand, launchWorkspaceMatc
 // Structural reads have a separate sustained-rate ceiling: a burst can reveal
 // new content promptly without turning a busy stream into snapshot polling.
 export const SCHEDULING = Object.freeze({ frameMs: 80, structureMs: 120, refreshIntervalMs: 400, probeReceiptMs: 5000 });
+const HTTP_TIMEOUT_MS = 20_000;
 
 // The journal fingerprint already binds these values to the original operation.
 // Qualify legacy durable receipts too; never derive an answer from newer controls.
@@ -141,7 +142,8 @@ export class T3 {
     const abort = () => controller.abort();
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) controller.abort();
-    const timeout = setTimeout(() => controller.abort(), 20000);
+    const deadline = new Error('Companion HTTP deadline reached');
+    const timeout = setTimeout(() => controller.abort(deadline), HTTP_TIMEOUT_MS);
     try {
       const response = await this.fetch(new URL(path, this.config.baseUrl), {
         method, redirect: 'error', signal: controller.signal,
@@ -166,7 +168,11 @@ export class T3 {
         if (['authorization','identity_mismatch','incompatible'].includes(error.code)) {this.probeReceipt = null;this.providerIdentities.clear();}
         throw error;
       }
-      throw new Fault('transport', 'Could not read the local T3 endpoint. No server was started or changed.');
+      const resource = path === '/api/orchestration/shell' ? 'T3 conversation metadata' :
+        path === '/.well-known/t3/environment' ? 'T3 environment verification' : 'T3 request';
+      throw new Fault('transport', controller.signal.reason === deadline ?
+        `${resource} timed out after ${HTTP_TIMEOUT_MS / 1000} seconds on the companion host.` :
+        `${resource} failed on the companion host.`);
     } finally { clearTimeout(timeout); signal?.removeEventListener('abort', abort); this.controllers.delete(controller); }
   }
   probeBinding() {

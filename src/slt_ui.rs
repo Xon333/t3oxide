@@ -661,7 +661,7 @@ fn draw_composer(
                 actions.push(Action::EditorLimitReached);
             }
         });
-    ctx.row(|ctx| {
+    ctx.container().gap(1).row(|ctx| {
         if state
             .program_status
             .as_ref()
@@ -673,7 +673,7 @@ fn draw_composer(
         }
         let width = pane_width(ctx.width(), state);
         let show_send_hint = width >= 52 && !state.active_key.is_empty();
-        let controls_width = if show_send_hint { 34 } else { 16 };
+        let controls_width = if show_send_hint { 38 } else { 20 };
         let available = width.saturating_sub(controls_width).max(8) as usize;
         let model_label = if state.composer_override {
             format!("Next: {}", state.composer_model)
@@ -1737,7 +1737,7 @@ pub(crate) mod tests {
 
     #[test]
     fn compact_and_normal_controls_are_visible_and_addressable() {
-        for (width, height) in [(86, 31), (140, 38)] {
+        for (width, height) in [(80, 24), (86, 31), (140, 38)] {
             let mut backend = slt::TestBackend::new(width, height);
             let mut state = SurfaceState::new();
             state.active_key = "env/thread".into();
@@ -1753,6 +1753,11 @@ pub(crate) mod tests {
                 "Inbox", "Active", "Pins", "Settled", "Scope", "Env", "Model ?", "Effort ?", "Stop",
             ] {
                 backend.assert_contains(label);
+            }
+            backend.assert_contains("[ Model ? ] [ Effort ? ]");
+            backend.assert_contains("[ Stop ]");
+            if width == 140 {
+                backend.assert_contains("Ctrl+Enter send [ Stop ]");
             }
             let (x, y) = backend
                 .find_text("Env")
