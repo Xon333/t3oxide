@@ -159,6 +159,13 @@ class Terminal:
                 raise AssertionError(f"Client exited {self.process.returncode} waiting for {text!r}\n{self.text}")
         raise AssertionError(f"Timed out waiting for {text!r}\n{self.text}")
 
+    def wait_bytes(self, expected, *, since=0, timeout=8):
+        deadline = time.monotonic() + timeout
+        while self.raw.find(expected, since) < 0:
+            if self.process.poll() is not None or time.monotonic() >= deadline:
+                raise AssertionError(f"Missing terminal output {expected!r}\n{self.text}")
+            self.pump()
+
     def send(self, data, settle=0.12):
         if isinstance(data, str):
             data = data.encode()

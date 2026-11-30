@@ -44,6 +44,10 @@ release failed this case. The fixed M1 release passed 12 consecutive cases
 with one native Stop effect each, same-ID recovery and intact drafts.
 [Original macOS CI failure](https://github.com/Xon333/t3oxide/actions/runs/46387180128)
 
+A later push run also showed that the transcript can paint before the native
+program status arrives. The PTY fixture now waits for the exact OSC bytes
+with a deadline. [macOS status assertion](https://github.com/Xon333/t3oxide/actions/runs/46390093450/job/141750093553)
+
 The refreshed Rex captures show the rounded Actions popup and the aligned
 Markdown bullet continuations at 65 columns.
 [Actions](screenshots/rex-native/actions-65.png) · [Conversation](screenshots/rex-native/conversation-65.png)

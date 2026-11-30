@@ -53,7 +53,7 @@ def slash_identity_recovery(binary, directory):
                 terminal.wait("Copy saved text")
                 click(terminal, "Copy saved text")
                 expected = b"\x1b]52;c;" + base64.b64encode(original.encode())
-                assert expected in terminal.raw
+                terminal.wait_bytes(expected)
             terminal.wait("Prompt")
             prompt_row, prompt_line = next((row, line) for row, line in enumerate(terminal.lines) if "Prompt" in line)
             terminal.click(prompt_line.index("Prompt") + 1, prompt_row + 2)
@@ -160,7 +160,7 @@ def commands_pointer_and_copy(binary, directory):
         terminal.send(b"\x1b[97;5:1u\x1b[97;5:3u\x1b[99;5:1u\x1b[99;5:3u")
         assert terminal.process.poll() is None
         expected = b"\x1b]52;c;" + base64.b64encode(b"/help")
-        assert expected in terminal.raw, "selected editor copy must emit its exact OSC52 text"
+        terminal.wait_bytes(expected)
         terminal.send(b"\x7f")
         terminal.send(b"\x03")  # No selection: no copied text and no reader-level exit.
         assert terminal.process.poll() is None
@@ -226,16 +226,17 @@ def run(binary, directory):
     draft = "/help stays literal · café 日本語\nsecond line"
     try:
         terminal.wait("Ready for review")
-        assert b"\x1b]7501;state=working:" in terminal.raw
+        terminal.wait_bytes(b"\x1b]7501;state=working:")
         terminal.paste(draft.split("\n")[0])
         terminal.send(ENTER)
         terminal.paste("second line")
         saved = wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == draft)
         assert not saved.get("pending")
         assert not native_payloads(paths)
+        status_start = len(terminal.raw)
         click(terminal, "Finished refactor")
         terminal.wait("Inspect Finished refactor")
-        assert b"\x1b]7501;state=done:" in terminal.raw
+        terminal.wait_bytes(b"\x1b]7501;state=done:", since=status_start)
         terminal.paste("independent conversation draft")
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-review")) == "independent conversation draft")
         click(terminal, "Active implementation")
@@ -332,7 +333,7 @@ def composer_and_transcript_reflow(binary, directory):
         start = len(terminal.raw)
         terminal.send(copy_draft)
         expected_copy = b"\x1b]52;c;" + base64.b64encode(draft.encode())
-        assert expected_copy in terminal.raw[start:], "whole-draft copy retains exact Unicode, whitespace and newlines"
+        terminal.wait_bytes(expected_copy, since=start)
         terminal.send("X")
         edited = draft[:-1] + "X" + draft[-1]
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == edited)
@@ -344,7 +345,7 @@ def composer_and_transcript_reflow(binary, directory):
         terminal.wait("LASTROW ENX")
         start = len(terminal.raw)
         terminal.send(copy_draft)
-        assert b"\x1b]52;c;" + base64.b64encode(edited.encode()) in terminal.raw[start:]
+        terminal.wait_bytes(b"\x1b]52;c;" + base64.b64encode(edited.encode()), since=start)
         terminal.send(select_all + b"\x7f")
         wait_file(terminal, paths["state"], lambda value: not value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")))
         terminal.send("/help")
@@ -410,7 +411,7 @@ def answers(binary, directory):
         click(terminal, "Question to answer")
         terminal.wait("What should happen next?")
         terminal.wait("Ready for review")
-        assert b"\x1b]7501;state=blocked:kind=question:app=t3oxide:" in terminal.raw
+        terminal.wait_bytes(b"\x1b]7501;state=blocked:kind=question:app=t3oxide:")
         click(terminal, "Answer")
         terminal.wait("Question 1 / 1")
         click(terminal, "Continue")
