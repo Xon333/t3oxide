@@ -132,21 +132,39 @@ def commands_pointer_and_copy(binary, directory):
         terminal.wait("Ready for review")
         for label in ["Browse", "Fixture project", "Actions", "Stop"]:
             terminal.wait(label)
-        assert "[ Stop ]" not in terminal.text
-        click(terminal, "[ fixture-model ]")
+        for label, color in [("Actions", "brightcyan"), ("fixture-model", "brightmagenta"),
+                             ("medium", "brightblue"), ("Delivery · Auto", "brightblue"),
+                             ("Stop", "brightred")]:
+            terminal.wait(label)
+            assert f"[ {label} ]" not in terminal.text
+            row, column = next((row, line.index(label)) for row, line in enumerate(terminal.lines)
+                               if label in line)
+            cells = terminal.screen.buffer[row]
+            assert cells[column].fg == color
+            for edge in (column - 1, column + len(label)):
+                assert cells[edge].data == " " and cells[edge].bg == "1f2227"
+            assert cells[column - 2].bg == "default"
+        row = composer_row(terminal)
+        column = terminal.lines[row].index(QUILL)
+        assert terminal.screen.buffer[row][column + 2].bg == "default"
+        row = next(row for row, line in enumerate(terminal.lines) if "Inspect Active implementation." in line)
+        column = terminal.lines[row].index("Inspect Active implementation.")
+        assert terminal.screen.buffer[row][column].bg == "1f2227"
+        assert terminal.screen.buffer[row][column - 3].bg == "default"
+        click(terminal, " fixture-model ")
         terminal.wait("Reasoning: Medium")
         terminal.send(ESC)
-        click(terminal, "[ medium ]")
+        click(terminal, " medium ")
         terminal.wait("Effort")
         terminal.send(ESC)
-        click(terminal, "[ Delivery · Auto ]")
+        click(terminal, " Delivery · Auto ")
         terminal.wait("Native automatic delivery")
         terminal.send(DOWN + ENTER)
-        terminal.wait("[ Delivery · Queue ]")
-        click(terminal, "[ Delivery · Queue ]")
+        terminal.wait(" Delivery · Queue ")
+        click(terminal, " Delivery · Queue ")
         terminal.wait("Native automatic delivery")
         terminal.send(ENTER)
-        terminal.wait("[ Delivery · Auto ]")
+        terminal.wait(" Delivery · Auto ")
         assert not native_payloads(paths), "opening settings and changing delivery must not send a draft"
         terminal.command("env")
         terminal.wait("Environment scope")
@@ -218,7 +236,7 @@ def commands_pointer_and_copy(binary, directory):
         assert terminal.close() == 0
     finally:
         terminal.close()
-    return ["model, effort and delivery chips open their matching controls without sending",
+    return ["padded controls retain color and transparent gaps; settings open without sending",
             "searchable environment scope opens without dispatching a mutation",
             "batched command Enter consumes without newline/send; compact controls and draft survive resize",
             "SLT keeps responsive panes and rejects the retired /layout command",
@@ -586,7 +604,7 @@ def browse_and_themes(binary, directory):
         assert "Ordinary pin 4" not in terminal.text and "Failed fixture" not in terminal.text
         active = terminal.screen.buffer[2]
         assert active[0].data == "▎" and active[0].fg == "brightcyan"
-        assert active[6].bg == "black"
+        assert active[6].bg == "1f2227"
         attention = next(row for row, line in enumerate(terminal.lines) if "Needs you (26)" in line)
         assert terminal.screen.buffer[attention][4].fg == "brightbrown"
         assert terminal.screen.buffer[0][terminal.columns - 1].bg == "default"

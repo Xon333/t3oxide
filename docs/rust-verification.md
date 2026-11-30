@@ -5,14 +5,16 @@ The adapter checks passed 265 Node tests and five Python tests. The loopback
 fixture passed its HTTP, WebSocket and stdio recovery checks.
 
 The release passed all 25 SLT PTY checks. Pointer input opened the model, effort
-and delivery controls. Changing delivery sent no message. The fixture also
-checked native ANSI selection, attention and failure colors, draft reflow, and
-Stop at narrow widths.
+and delivery controls. Changing delivery sent no message. The fixture checked
+padded controls, transparent gaps and composer, raised You blocks, Browse
+selection, draft reflow and Stop at narrow widths.
 
 Rex rendered the release with the synthetic demo. A native 1120 × 700-point
 window produced a 2240 × 1400 PNG at 2× scale. The capture showed two turns of
-each role, the focused composer and the sidebar with Needs you expanded. The
-demo recorded zero native mutations.
+each role, the focused composer and Browse with Needs you expanded. The same
+Rex pane rendered its default canvas as `#3A3A3A`. A terminal background
+override for the capture pane gave a `#161719` canvas, with `#1F2227` on
+raised surfaces. The demo recorded zero native mutations.
 
 # Hub-first Browse and Rex themes
 

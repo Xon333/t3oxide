@@ -1,6 +1,6 @@
 //! Terminal palette, built-in presets and local theme overrides.
-use anyhow::{Context, Result, anyhow, bail};
-use slt::{Color, SyntaxPalette, Theme};
+use anyhow::{Context as _, Result, anyhow, bail};
+use slt::{ButtonVariant, Color, Context, SyntaxPalette, Theme, WidgetColors};
 use std::{collections::BTreeMap, path::Path, str::FromStr};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -117,7 +117,8 @@ fn preset(base: Theme) -> Theme {
 }
 
 fn rex_native() -> Theme {
-    // Let Rex resolve the ANSI slots from its current terminal palette.
+    // Let Rex supply the default canvas and resolve the ANSI foreground slots.
+    let raised = Color::Rgb(31, 34, 39);
     Theme::builder()
         .primary(Color::LightCyan)
         .secondary(Color::LightBlue)
@@ -129,11 +130,11 @@ fn rex_native() -> Theme {
         .success(Color::LightGreen)
         .warning(Color::LightYellow)
         .error(Color::LightRed)
-        .selected_bg(Color::Black)
+        .selected_bg(raised)
         .selected_fg(Color::LightWhite)
         .selection_bg(Color::Cyan)
-        .surface(Color::Black)
-        .surface_hover(Color::DarkGray)
+        .surface(raised)
+        .surface_hover(Color::Rgb(42, 46, 53))
         .surface_text(Color::LightWhite)
         .syntax(SyntaxPalette {
             keyword: Color::Magenta,
@@ -147,6 +148,19 @@ fn rex_native() -> Theme {
             tag: Color::LightMagenta,
         })
         .build()
+}
+
+pub(crate) fn surface_button(ctx: &mut Context, label: &str, color: Color) -> bool {
+    let colors = WidgetColors {
+        bg: Some(ctx.theme().surface),
+        fg: Some(color),
+        accent: Some(ctx.theme().surface_hover),
+        ..WidgetColors::default()
+    };
+    ctx.button(label)
+        .variant(ButtonVariant::Primary)
+        .colors(&colors)
+        .clicked
 }
 
 fn custom(path: &Path) -> Result<Theme> {

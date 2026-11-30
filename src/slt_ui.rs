@@ -6,12 +6,13 @@ mod navigation;
 use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES};
 use crate::{
     domain, reports,
+    theme::surface_button,
     ui::{self, Source},
 };
 use serde_json::Value;
 use slt::{
-    Border, BorderSides, ButtonVariant, Color, Context, KeyCode, KeyModifiers, ListState,
-    ScrollState, SpinnerState, TextareaState, WidgetColors,
+    Border, BorderSides, Context, KeyCode, KeyModifiers, ListState, ScrollState, SpinnerState,
+    TextareaState,
 };
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
@@ -388,17 +389,7 @@ fn draw_details(
 }
 
 fn control(ctx: &mut Context, label: &str) -> bool {
-    control_with_color(ctx, label, ctx.theme().primary)
-}
-
-fn control_with_color(ctx: &mut Context, label: &str, color: Color) -> bool {
-    let colors = WidgetColors {
-        bg: Some(ctx.theme().surface),
-        fg: Some(color),
-        accent: Some(ctx.theme().surface_text),
-        ..WidgetColors::default()
-    };
-    ctx.button(label).colors(&colors).clicked
+    surface_button(ctx, label, ctx.theme().primary)
 }
 
 fn choice_row(ctx: &mut Context, key: &str, label: &str, width: u32, selected: bool) -> bool {
@@ -766,16 +757,14 @@ fn draw_composer(
         .key_presses_when(focused)
         .any(|(_, key)| key.code == KeyCode::Char('/') && key.modifiers == KeyModifiers::NONE);
     composer_keys(ctx, focused, state, actions);
-    let mut theme = *ctx.theme();
-    theme.text = theme.surface_text;
+    let theme = *ctx.theme();
     let width = pane_width(ctx.width(), state);
     let edge = if focused { theme.primary } else { theme.border };
     ctx.container()
         .w(width)
         .border(Border::Rounded)
         .border_fg(edge)
-        .bg(theme.surface)
-        .theme(theme)
+        .bg(theme.bg)
         .row(|ctx| {
             ctx.text(QUILL).fg(edge).w(COMPOSER_GUTTER);
             if ctx.textarea(&mut state.composer, rows).changed {
@@ -812,7 +801,7 @@ fn draw_composer_footer(
         + usize::from(running) * 2
         + usize::from(view.requests > 0) * chip_width("Needs you")
         + usize::from(view.pending > 0) * chip_width("Recovery")
-        + usize::from(stop) * 7
+        + usize::from(stop) * chip_width("Stop")
         + usize::from(show_send_hint) * 16;
     ctx.container().w(width as u32).gap(1).row(|ctx| {
         if running && !ctx.is_disabled() {
@@ -823,27 +812,16 @@ fn draw_composer_footer(
         if !state.active_key.is_empty() {
             draw_composer_settings(ctx, state, width, width.saturating_sub(reserved), actions);
         }
-        if view.requests > 0 && control_with_color(ctx, "Needs you", theme.warning) {
+        if view.requests > 0 && surface_button(ctx, "Needs you", theme.warning) {
             actions.push(Action::Command("requests".into()));
         }
-        if view.pending > 0 && control_with_color(ctx, "Recovery", theme.warning) {
+        if view.pending > 0 && surface_button(ctx, "Recovery", theme.warning) {
             actions.push(Action::Command("recover".into()));
         }
         ctx.spacer();
         if stop {
             ctx.register_focusable_named("stop");
-            let colors = WidgetColors {
-                bg: Some(theme.surface),
-                fg: Some(theme.error),
-                accent: Some(theme.surface_hover),
-                ..WidgetColors::default()
-            };
-            if ctx
-                .button("Stop")
-                .variant(ButtonVariant::Primary)
-                .colors(&colors)
-                .clicked
-            {
+            if surface_button(ctx, "Stop", theme.error) {
                 actions.push(Action::Stop);
             }
         } else if show_send_hint {
@@ -853,8 +831,8 @@ fn draw_composer_footer(
 }
 
 fn chip_width(label: &str) -> usize {
-    // SLT's plain button is rendered as "[ label ]", plus one column of gap.
-    label.width() + 5
+    // SLT's filled button adds a space on each side, plus one layout gap.
+    label.width() + 3
 }
 
 fn draw_composer_settings(
@@ -882,7 +860,7 @@ fn draw_composer_settings(
         &label,
         (pane_width / 3).max(10).min(available - chip_width("")),
     );
-    if control_with_color(ctx, &label, theme.accent) {
+    if surface_button(ctx, &label, theme.accent) {
         actions.push(Action::Command(
             if state.composer_override {
                 "model next"
@@ -895,7 +873,7 @@ fn draw_composer_settings(
     available -= chip_width(&label);
     let effort = &state.composer_effort;
     if !effort.is_empty() && chip_width(effort) <= available {
-        if control_with_color(ctx, effort, theme.accent) {
+        if surface_button(ctx, effort, theme.secondary) {
             actions.push(Action::Command(
                 if state.composer_override {
                     "effort next"
@@ -912,7 +890,7 @@ fn draw_composer_settings(
         "steer" => "Delivery · Steer",
         _ => "Delivery · Auto",
     };
-    if chip_width(mode) <= available && control_with_color(ctx, mode, theme.secondary) {
+    if chip_width(mode) <= available && surface_button(ctx, mode, theme.secondary) {
         actions.push(Action::Command("delivery".into()));
     }
 }
@@ -1864,7 +1842,8 @@ pub(crate) mod tests {
             for label in ["Browse", "Actions", QUILL, "Model", "retained draft"] {
                 backend.assert_contains(label);
             }
-            backend.assert_contains("[ Model ]");
+            backend.assert_contains(" Model ");
+            backend.assert_not_contains("[ Model ]");
             backend.assert_not_contains("Stop");
             assert_eq!(state.navigator_shown, width >= 65);
             let (x, y) = backend
