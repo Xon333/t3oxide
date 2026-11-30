@@ -1,6 +1,12 @@
 # t3oxide
 
-A lean Rust terminal client for existing T3 Code conversations and native questions. SLT v0.26.0 owns the terminal runtime, focus, editing and output. The retained Node adapter supplies native data, requests and durable operation receipts; T3 owns execution and orchestration.
+Work with existing T3 Code conversations from the terminal. Browse threads, answer native questions, and keep separate conversations open in writable Rex panes.
+
+[Install](NATIVE.md) · [Build and connect](#build-and-connect) · [Work in Rex](#work-in-rex) · [Shortcuts](docs/shortcuts.md)
+
+![t3oxide in Rex with a pinned hub, sample release conversation, and draft composer](docs/screenshots/rex-native/conversation-110.png)
+
+T3 Code owns runs and orchestration. t3oxide provides the Rust terminal client. SLT v0.26.0 handles terminal input and rendering, and the Node adapter connects the client to native T3 data and durable operations.
 
 ## Build and connect
 
