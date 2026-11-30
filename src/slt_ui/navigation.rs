@@ -1,9 +1,8 @@
 //! Compact source-qualified conversation and native-question navigation.
 use super::{
-    Action, AttentionItem, Border, ButtonVariant, Context, KeyCode, ListState, ScrollState,
-    SurfaceState, identity_color, quiet_button, reports, tailwind, ui,
+    Action, AttentionItem, Border, Context, KeyCode, ListState, ScrollState, SurfaceState,
+    choice_row, control, reports, ui,
 };
-use crate::ui::Source;
 use std::{
     cell::Cell,
     collections::{BTreeMap, BTreeSet},
@@ -14,7 +13,6 @@ pub(super) struct State {
     collapsed: BTreeSet<String>,
     list: ListState,
     keys: Vec<String>,
-    observed_selection: Option<String>,
     displayed: Option<(String, String, String, String)>,
     content_geometry: Option<(u32, u32)>,
     list_scroll: ScrollState,
@@ -23,38 +21,53 @@ pub(super) struct State {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Entry {
-    Project {
-        key: String,
-        title: String,
-        count: usize,
-    },
+    Heading(&'static str),
+    Project { key: String, title: String },
     Thread(usize),
 }
 
 fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
     let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
     let mut positions = BTreeMap::new();
+    let mut pinned_hubs = Vec::new();
+    let mut needs_you = Vec::new();
     for (index, row) in view.rows.iter().enumerate() {
+        if row.hub {
+            pinned_hubs.push(Entry::Thread(index));
+            continue;
+        }
+        if row.needs_you {
+            needs_you.push(Entry::Thread(index));
+            continue;
+        }
         let key = row.source.project_key();
-        let title = if row.source.project.is_empty() {
-            "Conversations".into()
-        } else {
-            row.source.project.clone()
-        };
         let position = *positions.entry(key.clone()).or_insert_with(|| {
-            groups.push((key.clone(), title, Vec::new()));
+            let mut title = if row.source.project.is_empty() {
+                "Conversations".to_owned()
+            } else {
+                row.source.project.clone()
+            };
+            if row.project_host_badge {
+                title.push_str(" · ");
+                title.push_str(&row.source.environment_label);
+            }
+            groups.push((key, title, Vec::new()));
             groups.len() - 1
         });
         groups[position].2.push(index);
     }
     let mut entries = Vec::new();
+    if !pinned_hubs.is_empty() {
+        entries.push(Entry::Heading("Pinned hubs"));
+        entries.extend(pinned_hubs);
+    }
+    if !needs_you.is_empty() {
+        entries.push(Entry::Heading("Needs you"));
+        entries.extend(needs_you);
+    }
     for (key, title, indices) in groups {
         let collapsed = state.navigation.collapsed.contains(&key);
-        entries.push(Entry::Project {
-            key,
-            title,
-            count: indices.len(),
-        });
+        entries.push(Entry::Project { key, title });
         if !collapsed {
             entries.extend(indices.into_iter().map(Entry::Thread));
         }
@@ -64,6 +77,7 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
 
 fn entry_key(entry: &Entry, view: &ui::View) -> String {
     match entry {
+        Entry::Heading(title) => format!("section:{title}"),
         Entry::Project { key, .. } => format!("project:{key}"),
         Entry::Thread(index) => format!("thread:{}", view.rows[*index].key),
     }
@@ -79,78 +93,42 @@ pub(super) fn draw_navigator(
     ctx: &mut Context,
     view: &ui::View,
     state: &mut SurfaceState,
+    width: u32,
     height: u32,
     actions: &mut Vec<Action>,
 ) {
-    let width = if ctx.width() >= 110 { 32 } else { 30 };
-    ctx.container().w(width).border(Border::Rounded).col(|ctx| {
+    ctx.container().w(width).col(|ctx| {
         ctx.row(|ctx| {
-            for (lane, label) in [("Open", "Inbox"), ("Running", "Active"), ("Pins", "Pins")] {
-                if quiet_button(ctx, label, view.lane == lane, tailwind::VIOLET.c300) {
-                    actions.push(Action::Lane(lane.into()));
-                }
-            }
-        });
-        ctx.row(|ctx| {
-            if quiet_button(ctx, "Scope", false, tailwind::VIOLET.c300) {
-                actions.push(Action::Command("project".into()));
-            }
-            if quiet_button(ctx, "Env", false, tailwind::VIOLET.c300) {
-                actions.push(Action::Command("env".into()));
-            }
-            if quiet_button(ctx, "Settled", false, tailwind::VIOLET.c300) {
-                actions.push(Action::Lane("Settled".into()));
+            ctx.text("Browse").bold().grow(1);
+            if !view.lane.is_empty() && view.lane != "Browse" {
+                ctx.text(&view.lane).dim().truncate();
             }
         });
         let entries = entries(view, state);
         let keys: Vec<_> = entries.iter().map(|entry| entry_key(entry, view)).collect();
         let layout_changed = keys != state.navigation.keys;
-        let previous_key = state
-            .navigation
-            .list
-            .selected_index()
-            .and_then(|index| state.navigation.keys.get(index))
-            .cloned();
         if layout_changed {
-            state.navigation.list.set_items(keys.clone());
-            state.navigation.list.set_item_heights(
-                entries
-                    .iter()
-                    .map(|entry| {
-                        if matches!(entry, Entry::Project { .. }) {
-                            1
-                        } else {
-                            2
-                        }
-                    })
-                    .collect(),
-            );
-            state.navigation.keys = keys;
-            let preserved =
-                previous_key
-                    .as_ref()
-                    .and_then(|key| state.navigation.keys.iter().position(|item| item == key))
-                    .or_else(|| {
-                        view.rows.get(view.selected).and_then(|row| {
-                            state.navigation.keys.iter().position(|key| {
-                                key == &format!("project:{}", row.source.project_key())
-                            })
+            let previous = state
+                .navigation
+                .list
+                .selected_index()
+                .and_then(|index| state.navigation.keys.get(index));
+            let selected = previous
+                .and_then(|key| keys.iter().position(|item| item == key))
+                .or_else(|| {
+                    view.rows.get(view.selected).and_then(|row| {
+                        keys.iter().position(|key| {
+                            key == &format!("thread:{}", row.key)
+                                || key == &format!("project:{}", row.source.project_key())
                         })
-                    });
-            if let Some(index) = preserved {
+                    })
+                });
+            state.navigation.list.set_items(keys.clone());
+            state.navigation.list.set_item_heights(vec![1; keys.len()]);
+            state.navigation.keys = keys;
+            if let Some(index) = selected {
                 state.navigation.list.set_selected_index(index);
             }
-        }
-        let external = view.rows.get(view.selected).map(|row| row.key.clone());
-        if state.navigation.observed_selection != external {
-            if let Some(index) = external.as_ref().and_then(|key| {
-                entries.iter().position(
-                    |entry| matches!(entry, Entry::Thread(index) if view.rows[*index].key == *key),
-                )
-            }) {
-                state.navigation.list.set_selected_index(index);
-            }
-            state.navigation.observed_selection = external;
         }
         let clicked = Cell::new(None);
         let selected = state.navigation.list.selected_index();
@@ -158,84 +136,61 @@ pub(super) fn draw_navigator(
         ctx.register_focusable_named("navigator");
         let response = ctx.virtual_list_variable(
             &mut state.navigation.list,
-            height.saturating_sub(9).max(2),
-            |ctx, entry_index| match &entries[entry_index] {
-                Entry::Project { key, title, count } => {
-                    ctx.register_focusable_named(&format!("project:{key}"));
-                    if quiet_button(
-                        ctx,
-                        &format!(
-                            "{} {title}  {count}",
-                            if collapsed.contains(key) {
-                                "▸"
-                            } else {
-                                "▾"
-                            }
-                        ),
-                        true,
-                        identity_color(key),
-                    ) && !layout_changed
-                    {
-                        clicked.set(Some(entry_index));
+            height.saturating_sub(5).max(1),
+            |ctx, index| {
+                let label = match &entries[index] {
+                    Entry::Heading(title) => {
+                        ctx.text(*title).dim().bold();
+                        return;
                     }
-                }
-                Entry::Thread(index) => {
-                    let row = &view.rows[*index];
-                    let attention = matches!(
-                        row.status.as_str(),
-                        "failed" | "needs_input" | "needs-input"
-                    );
-                    let accent = if attention {
-                        tailwind::AMBER.c300
-                    } else {
-                        tailwind::VIOLET.c300
-                    };
-                    let marker = if selected == Some(entry_index) {
-                        "▸"
-                    } else if row.pinned {
-                        "◆"
-                    } else if row.section == "Unread" {
-                        "●"
-                    } else {
-                        " "
-                    };
-                    ctx.row(|ctx| {
-                        ctx.text(marker).fg(accent);
-                        ctx.register_focusable_named(&format!("thread:{}", row.key));
-                        if quiet_button(
-                            ctx,
-                            &row.title,
-                            selected == Some(entry_index) || attention,
-                            accent,
-                        ) && !layout_changed
-                        {
-                            clicked.set(Some(entry_index));
-                        }
-                    });
-                    ctx.line(|ctx| {
-                        ctx.text("  ");
-                        ctx.text(&row.source.environment_label)
-                            .fg(identity_color(&row.source.environment));
-                        let status = match row.status.as_str() {
-                            "needs_input" | "needs-input" => "needs you",
-                            "running" | "starting" | "preparing" => "running",
-                            "failed" => "failed",
-                            _ if row.section == "Completed" => "read",
-                            _ => "",
+                    Entry::Project { key, title } => format!(
+                        "{} {title}",
+                        if collapsed.contains(key) {
+                            "▸"
+                        } else {
+                            "▾"
+                        },
+                    ),
+                    Entry::Thread(row) => {
+                        let row = &view.rows[*row];
+                        let marker = match row.status.as_str() {
+                            "failed" => "!",
+                            "running" | "starting" | "preparing" => "·",
+                            _ if row.pinned => "◆",
+                            _ if row.section == "Unread" => "●",
+                            _ => " ",
                         };
-                        if !status.is_empty() {
-                            ctx.text(format!(" · {status}")).dim();
-                        }
-                    });
+                        let title = if row.host_badge {
+                            // Keep the disambiguating host visible when the title clips.
+                            let host = &row.source.environment_label;
+                            let allowed = (width as usize).saturating_sub(
+                                unicode_width::UnicodeWidthStr::width(host.as_str()) + 7,
+                            );
+                            format!("{} · {host}", super::elide(&row.title, allowed.max(3)))
+                        } else {
+                            row.title.clone()
+                        };
+                        format!("{marker} {title}")
+                    }
+                };
+                if choice_row(
+                    ctx,
+                    &state.navigation.keys[index],
+                    &label,
+                    width,
+                    selected == Some(index),
+                ) && !layout_changed
+                {
+                    clicked.set(Some(index));
                 }
             },
         );
         if response.changed
             && let Some(index) = state.navigation.list.selected_index()
-            && let Entry::Thread(source_index) = entries[index]
+            && let Entry::Thread(source) = entries[index]
         {
-            state.navigation.observed_selection = Some(view.rows[source_index].key.clone());
-            actions.push(Action::Highlight(view.rows[source_index].source.clone()));
+            actions.push(Action::Highlight(view.rows[source].source.clone()));
+            ctx.request_frame();
         }
         let activated = clicked.get().or_else(|| {
             (!layout_changed && response.focused && ctx.consume_key_code(KeyCode::Enter))
@@ -243,18 +198,25 @@ pub(super) fn draw_navigator(
                 .flatten()
         });
         if let Some(index) = activated {
+            state.navigation.list.set_selected_index(index);
             match &entries[index] {
+                Entry::Heading(_) => {}
                 Entry::Project { key, .. } => {
                     toggle_project(&mut state.navigation, key);
                     ctx.request_frame();
                 }
-                Entry::Thread(source_index) => {
-                    actions.push(Action::OpenSource(view.rows[*source_index].source.clone()));
+                Entry::Thread(source) => {
+                    actions.push(Action::OpenSource(view.rows[*source].source.clone()))
                 }
             }
         }
         if view.rows.is_empty() {
-            ctx.text("No conversations").dim();
+            ctx.text(if view.loading {
+                "Loading conversations…"
+            } else {
+                "No conversations"
+            })
+            .dim();
         }
     });
 }
@@ -337,16 +299,13 @@ pub(super) fn draw_attention(
                 for (project, (name, questions)) in &projects {
                     let collapse_key = format!("questions:{project}");
                     let collapsed = state.navigation.collapsed.contains(&collapse_key);
-                    ctx.register_focusable_named(&format!("question-project:{project}"));
-                    if quiet_button(
+                    let label = format!("{} {name}", if collapsed { "▸" } else { "▾" });
+                    if choice_row(
                         ctx,
-                        &format!(
-                            "{} {name}  {}",
-                            if collapsed { "▸" } else { "▾" },
-                            questions.len()
-                        ),
-                        true,
-                        identity_color(project),
+                        &collapse_key,
+                        &label,
+                        rail_width.saturating_sub(2),
+                        false,
                     ) {
                         toggle_project(&mut state.navigation, &collapse_key);
                     }
@@ -354,21 +313,18 @@ pub(super) fn draw_attention(
                         continue;
                     }
                     for question in questions {
-                        ctx.register_focusable_named(&format!("question:{}", question.key));
-                        if quiet_button(
+                        if choice_row(
                             ctx,
+                            &question.key,
                             &question.title,
+                            rail_width.saturating_sub(2),
                             state.selected_question.as_deref() == Some(&question.key),
-                            tailwind::VIOLET.c300,
                         ) {
                             state.selected_project = Some(project.clone());
                             state.selected_question = Some(question.key.clone());
                             state.retained_question = Some((*question).clone());
                             actions.push(Action::InspectQuestion((*question).clone()));
                         }
-                        ctx.text(&question.source.environment_label)
-                            .fg(identity_color(&question.source.environment))
-                            .dim();
                     }
                 }
                 if state.questions.is_empty() {
@@ -408,12 +364,13 @@ pub(super) fn draw_attention(
                     state.navigation.content_geometry = Some(current_geometry);
                     ctx.text(&question.title).bold().truncate();
                     if !unchanged {
+                        let warning = ctx.theme().warning;
                         ctx.text(if current.is_some() {
                             "Question changed · select again"
                         } else {
                             "Source unavailable"
                         })
-                        .fg(tailwind::AMBER.c300)
+                        .fg(warning)
                         .truncate();
                     }
                     content_keys(
@@ -444,17 +401,11 @@ pub(super) fn draw_attention(
                                 );
                             }
                         });
-                    source_tags(ctx, &question.source);
                     ctx.row(|ctx| {
-                        if ctx
-                            .disabled(!unchanged, |ctx| {
-                                ctx.button("Answer").variant(ButtonVariant::Primary).show()
-                            })
-                            .clicked
-                        {
+                        if ctx.disabled(!unchanged, |ctx| control(ctx, "Answer")) {
                             actions.push(Action::Answer(question.clone()));
                         }
-                        if quiet_button(ctx, "Conversation", false, tailwind::VIOLET.c300) {
+                        if control(ctx, "Conversation") {
                             actions.push(Action::OpenSource(question.source.clone()));
                             state.attention_mode = false;
                         }
@@ -463,22 +414,6 @@ pub(super) fn draw_attention(
                     ctx.text("Choose a question").dim();
                 }
             });
-    });
-}
-
-fn source_tags(ctx: &mut Context, source: &Source) {
-    ctx.line(|ctx| {
-        ctx.text(if source.environment_label.is_empty() {
-            &source.environment
-        } else {
-            &source.environment_label
-        })
-        .max_w(16)
-        .truncate()
-        .fg(identity_color(&source.environment));
-        ctx.text(" · ").dim();
-        ctx.text(&source.project)
-            .fg(identity_color(&source.project_key()));
     });
 }
 
@@ -513,6 +448,7 @@ fn content_keys(ctx: &mut Context, scroll: &mut ScrollState, current: bool, page
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::Source;
 
     #[test]
     fn collapse_preserves_source_indices_and_distinct_environment_projects() {

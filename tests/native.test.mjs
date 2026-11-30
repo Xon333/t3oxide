@@ -148,7 +148,7 @@ test('inbox distinguishes an active native run and a completed proposed-plan rev
 test('meaningful activity ignores shell token/tool/presentation churn and qualifies native attention events',()=>{
   const base={...thread(),createdAt:'2026-10-28T10:00:00.000Z',latestRunRequestedAt:'2026-10-29T09:00:00.000Z',latestRunCompletedAt:stamp};
   const completion=meaningfulActivity(base);
-  assert.equal(completion.at,stamp);assert.equal(completion.kind,'completion');assert.match(completion.generation,/^[a-f0-9]{64}$/u);
+  assert.equal(completion.at,stamp);assert.equal(completion.eventAt,stamp);assert.equal(completion.kind,'completion');assert.match(completion.generation,/^[a-f0-9]{64}$/u);
   const churn={...base,updatedAt:'2026-10-29T14:00:00.000Z',title:'A manual name',pinnedAt:'2026-10-29T14:00:00.000Z',itemCount:120};
   assert.deepEqual(meaningfulActivity(churn),completion);
   const running={...churn,status:'running',activeRunId:'new-run',latestRunId:'new-run',latestRunCompletedAt:null,
@@ -156,7 +156,7 @@ test('meaningful activity ignores shell token/tool/presentation churn and qualif
   const before=meaningfulActivity(running);running.latestVisibleMessage.text+=' token';running.updatedAt='2026-10-29T15:00:00.000Z';
   assert.deepEqual(meaningfulActivity(running),before);assert.equal(before.generation,null);assert.equal(before.at,running.latestRunRequestedAt);
   running.pendingRuntimeRequest={id:'request-a',kind:'user_input',createdAt:'2026-10-29T12:00:00.000Z'};
-  const need=meaningfulActivity(running);assert.equal(need.kind,'request');assert.equal(need.at,running.pendingRuntimeRequest.createdAt);
+  const need=meaningfulActivity(running);assert.equal(need.kind,'request');assert.equal(need.eventAt,running.pendingRuntimeRequest.createdAt);
   assert.notEqual(meaningfulActivity({...running,pendingRuntimeRequest:{...running.pendingRuntimeRequest,id:'request-b'}}).generation,need.generation);
   const failure=meaningfulActivity({...base,status:'failed',lastError:'provider failed'});
   assert.equal(failure.kind,'failure');assert.notEqual(failure.generation,completion.generation);

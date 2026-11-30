@@ -68,3 +68,36 @@ test('Pins membership is filtered in the untrimmed shell before pagination, incl
   data.threads.at(-2).tags=[];
   assert.equal(threadList(data,'',{navigationPinsOnly:true,lifecycle:'all'}).threads.length,0);
 });
+
+test('Browse brings old pins and recorded questions forward before cutting a page', () => {
+  const data = {
+    projects: shell.projects,
+    threads: Array.from({ length: 250 }, (_, i) => ({
+      ...thread(`recent-${i}`, 'Recent'),
+      latestRunCompletedAt: stamp,
+    })),
+  };
+  // T3 Code Sidebar.logic.test.ts, MIT: keyed shelf entries precede keyless entries.
+  data.threads.push(
+    { ...thread('later-key', 'Later key'), pinnedAt: stamp, pinOrderKey: 't' },
+    { ...thread('earlier-key', 'Earlier key'), pinnedAt: stamp, pinOrderKey: 'g' },
+    { ...thread('keyless', 'Keyless pin'), pinnedAt: stamp, settledOverride: 'settled' },
+    { ...thread('legacy-child', 'Legacy pin', 'subagent'), tags: ['t3oxide:navigation-pin'], settledOverride: 'settled' },
+    { ...thread('formal-question', 'Native question', 'subagent', 'running'),
+      activeRunId: 'active-run', pendingRuntimeRequest: {
+        id: 'question', kind: 'user_input', blocking: false, createdAt: '2026-09-01T00:00:00Z',
+      } },
+    // Loupe asks-counts.json (MIT), known-01. An inferred ask stays in the project.
+    { ...thread('prose-question', 'Question in prose'),
+      latestVisibleMessage: { role: 'assistant', text: 'Should I run a third count-only check?' } },
+    { ...thread('auth', 'Auth refresh'), pendingRuntimeRequest: { id: 'auth', kind: 'auth_refresh' } },
+  );
+  const options = { lifecycle: 'all', includeChildren: true, grouped: false, browsePriority: true, limit: 5 };
+  const result = threadList(data, '', options);
+  assert.deepEqual(result.threads.map(row => row.id),
+    ['earlier-key', 'later-key', 'keyless', 'legacy-child', 'formal-question']);
+  assert.equal(result.nextCursor, 5);
+  assert.equal(result.threads[4].inbox.pendingRequestType, 'user_input');
+  assert.deepEqual(threadList(data, '', { ...options, navigationPinsOnly: true }).threads.map(row => row.id),
+    ['earlier-key', 'later-key', 'keyless', 'legacy-child']);
+});

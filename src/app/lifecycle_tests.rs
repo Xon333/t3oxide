@@ -279,6 +279,7 @@ fn settle_aliases_dispatch_exact_native_revision_and_refresh_visibility() {
 #[test]
 fn unread_and_completed_use_durable_source_generations_and_independent_running_state() {
     let mut fixture = Fixture::new(0);
+    fixture.app.lane = "Open".into();
     let rows = [
         ("fresh", "completed", false, false, false),
         ("read", "completed", false, false, true),
@@ -1409,6 +1410,8 @@ fn loaded_navigation_and_restore_read_active_slt_layout() {
 #[test]
 fn navigation_pin_replaces_older_paged_source_without_resetting_search_scope_or_draft() {
     let mut fixture = Fixture::new(0);
+    // This checks a source outside the unranked page. Browse promotes its native pin.
+    fixture.app.lane = "Open".into();
     let config_path = &fixture.app.environments[0].host_config;
     let mut config: Value = serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
     config["fixture"]["persistInitialState"] = json!(true);
@@ -1749,20 +1752,20 @@ fn marker_invalidation_uses_the_latest_search_request_and_never_merges_other_que
         fixture.app.hosts[0].queued,
         Some((false, true, "latest query".into(), false))
     );
-    // Exercise the response merge independently of input timing. Query/search/
-    // Pins identity must all match before retaining rows from another page.
-    for mismatch in ["query", "search", "pins"] {
+    // Keep loaded rows only when query, filter and ranking share their cursor scope.
+    for mismatch in ["query", "search", "pins", "browse"] {
         let host = &mut fixture.app.hosts[0];
         host.queued = None;
         host.refresh_loaded = true;
         host.page.search = true;
         host.page.query = "old query".into();
         host.page.navigation_pins_only = false;
+        host.page.browse_priority = false;
         host.page.threads = vec![Thread::parse(0, json!({"id":"old-result"})).unwrap()];
         let generation = host.generation;
         let response = json!({"threads":[{"id":"new-result"}],"more":false,"projects":[],"projectsMore":false,
             "serverSearch":mismatch != "search", "_clientQuery":if mismatch == "query" {"new query"} else {"old query"},
-            "navigationPinsOnly":mismatch == "pins"});
+            "navigationPinsOnly":mismatch == "pins","_clientBrowsePriority":mismatch == "browse"});
         fixture
             .app
             .handle(Background::Page {
@@ -1949,7 +1952,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     );
     let mut surface = crate::slt_ui::SurfaceState::new();
     let mut backend =
-        crate::slt_ui::tests::ResizableBackend::new(70, 22).with_activation_boundaries();
+        crate::slt_ui::tests::ResizableBackend::new(70, 16).with_activation_boundaries();
     for _ in 0..5 {
         backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
     }
@@ -1980,7 +1983,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     let durable_before = fixture.app.state.snapshot();
     let caret = surface.composer_cursor();
     let painted_caret = backend.find_text("▎").unwrap();
-    for (width, height) in [(140, 38), (70, 22)] {
+    for (width, height) in [(140, 38), (70, 16)] {
         backend.run_with_events(
             ::slt::EventBuilder::new().resize(width, height).build(),
             |ctx| fixture.draw_slt(ctx, &mut surface),
@@ -2041,7 +2044,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     let manual = fixture.app.state.snapshot()["rustReadingPositions"][&identity].clone();
     assert_eq!(manual["follow"], false);
     assert_eq!(manual["rowKey"], "thread-a/thread-a-user");
-    for (width, height) in [(140, 38), (70, 22)] {
+    for (width, height) in [(140, 38), (70, 16)] {
         backend.run_with_events(
             ::slt::EventBuilder::new().resize(width, height).build(),
             |ctx| fixture.draw_slt(ctx, &mut surface),
@@ -2078,7 +2081,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     fixture = restart(fixture);
     fixture.open(0);
     surface = crate::slt_ui::SurfaceState::new();
-    backend = crate::slt_ui::tests::ResizableBackend::new(70, 22).with_activation_boundaries();
+    backend = crate::slt_ui::tests::ResizableBackend::new(70, 16).with_activation_boundaries();
     for _ in 0..5 {
         backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
     }
@@ -2106,7 +2109,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
     fixture = restart(fixture);
     fixture.open(0);
     surface = crate::slt_ui::SurfaceState::new();
-    backend = crate::slt_ui::tests::ResizableBackend::new(70, 22).with_activation_boundaries();
+    backend = crate::slt_ui::tests::ResizableBackend::new(70, 16).with_activation_boundaries();
     for _ in 0..5 {
         backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
     }
@@ -2337,6 +2340,85 @@ fn live_switcher_keeps_cancelled_draft_and_opens_equal_id_on_exact_environment()
 }
 
 #[test]
+fn browse_projection_reuses_rows_between_frames_and_qualifies_read_sources() {
+    let mut fixture = Fixture::new(0);
+    for profile in 0..2 {
+        let thread = Thread::parse(
+            profile,
+            json!({"id":"same","projectId":"same-project","project":"Example",
+                "title":"Same title","status":"completed","inbox":{}}),
+        )
+        .unwrap();
+        fixture.app.hosts[profile].page.threads = vec![thread];
+    }
+    fixture.app.rebuild();
+    let first = fixture.app.view();
+    let second = fixture.app.view();
+    assert!(Arc::ptr_eq(&first.rows, &second.rows));
+    assert_eq!(first.rows.len(), 2);
+    assert!(
+        first
+            .rows
+            .iter()
+            .all(|row| row.host_badge && row.project_host_badge)
+    );
+    fixture
+        .app
+        .state
+        .mark_thread_read("native-0", "same", None)
+        .unwrap();
+    fixture.app.rebuild();
+    let refreshed = fixture.app.view();
+    assert!(!Arc::ptr_eq(&first.rows, &refreshed.rows));
+    assert_eq!(refreshed.rows[0].source.profile, 1);
+    assert_eq!(refreshed.rows[0].section, "Unread");
+    assert_eq!(refreshed.rows[1].source.profile, 0);
+    assert_eq!(refreshed.rows[1].section, "Completed");
+}
+
+#[test]
+fn combined_model_picker_holds_changes_until_apply() {
+    let mut fixture = Fixture::new(0);
+    fixture.open(0);
+    fixture.app.command("model next").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while fixture
+        .app
+        .dialog
+        .as_ref()
+        .is_none_or(|dialog| dialog.title != "Next message model")
+    {
+        let event = fixture
+            .app
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap();
+        fixture.app.handle(event).unwrap();
+    }
+    let key = ThreadIdentity::new("native-0", "thread-a").key();
+    fixture
+        .app
+        .dispatch(Intent::OptionValue("reasoningEffort".into(), json!("high")))
+        .unwrap();
+    assert!(fixture.app.state.snapshot()["modelOverrides"][&key].is_null());
+    assert!(
+        fixture
+            .app
+            .dialog
+            .as_ref()
+            .unwrap()
+            .choices
+            .iter()
+            .any(|choice| matches!(choice.intent, Intent::ModelApply))
+    );
+    fixture.app.dispatch(Intent::ModelApply).unwrap();
+    assert_eq!(
+        fixture.app.state.snapshot()["modelOverrides"][&key]["selection"]["options"][0]["value"],
+        "high"
+    );
+}
+
+#[test]
 fn direct_effort_preserves_next_model_and_rejects_equal_id_retargeting() {
     let mut fixture = Fixture::new(0);
     fixture.open(0);
@@ -2531,30 +2613,36 @@ fn stop_dispatches_to_the_reviewed_run_when_an_unrelated_form_cannot_save() {
 }
 
 #[test]
-fn superseded_preferences_remain_recoverable_without_overriding_slt_preferences() {
+fn superseded_preferences_remain_recoverable() {
     let fixture = Fixture::new(0);
     fixture
         .app
         .state
         .update(|saved| {
             saved["rustUi"] = json!({"mode":"agentbox","theme":"cyan","futureSetting":"keep"});
+            saved["sltUi"] = json!({"theme":"violet"});
             Ok(())
         })
         .unwrap();
     let reopened = App::new(
-        Args {
-            mode: "agentbox".into(),
-            ..Args::default()
-        },
+        Args::parse(vec![
+            "--mode".into(),
+            "agentbox".into(),
+            "--theme".into(),
+            "lime".into(),
+        ])
+        .unwrap(),
         fixture.app.environments.clone(),
         fixture.app.state.clone(),
     )
     .unwrap();
     assert_eq!(reopened.mode, Mode::Dev);
-    assert_eq!(reopened.lane, "Open");
-    assert_eq!(reopened.theme, "violet");
+    assert_eq!(reopened.lane, "Browse");
     reopened.save_ui().unwrap();
-    assert_eq!(reopened.state.snapshot()["rustUi"]["futureSetting"], "keep");
+    let snapshot = reopened.state.snapshot();
+    assert_eq!(snapshot["rustUi"]["futureSetting"], "keep");
+    assert_eq!(snapshot["rustUi"]["theme"], "cyan");
+    assert_eq!(snapshot["sltUi"]["theme"], "violet");
 }
 
 #[test]
@@ -2756,6 +2844,7 @@ fn escape_closes_an_unchanged_legacy_launch_message_at_the_old_line_limit() {
     fixture.app.launch = Some(Launch {
         profile: 0,
         form_key: key.clone(),
+        lease: fixture.app.state.claim_launch_form(&key).unwrap(),
         project,
         defaults: Value::Null,
         title: "Saved launch".into(),
@@ -2766,6 +2855,7 @@ fn escape_closes_an_unchanged_legacy_launch_message_at_the_old_line_limit() {
     fixture.app.save_launch().unwrap();
     let saved = fixture.app.state.snapshot()["rustLaunchForms"][&key].clone();
     fixture.app.edit_field(InputTarget::LaunchMessage).unwrap();
+    let staged = fixture.app.launch.clone();
 
     let mut backend = ::slt::TestBackend::new(86, 18);
     let mut surface = crate::slt_ui::SurfaceState::new();
@@ -2783,6 +2873,7 @@ fn escape_closes_an_unchanged_legacy_launch_message_at_the_old_line_limit() {
     assert!(fixture.app.dialog.is_none());
     assert_eq!(fixture.app.state.snapshot()["rustLaunchForms"][&key], saved);
 
+    fixture.app.launch = staged;
     let changed = message.replacen("line", "edit", 1);
     assert!(
         fixture
@@ -2810,10 +2901,11 @@ fn navigator_action_keeps_its_painted_source_after_rows_reorder() {
         .app
         .view()
         .rows
-        .into_iter()
+        .iter()
         .find(|row| row.source.profile == 1 && row.source.thread == "thread-review")
         .unwrap()
-        .source;
+        .source
+        .clone();
     fixture.app.visible.reverse();
     let mut surface = crate::slt_ui::SurfaceState::new();
     fixture

@@ -1,3 +1,39 @@
+# Concurrent Rex panes
+
+The M1 Pro build used Rex preview.23, API revision 19 and macOS client
+snapshot.2192. The tests used the worktree client and synthetic native fixtures. OMV repeated
+the Rust, Node, Python, build and release PTY checks through `t3-check`.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | 168 tests passed. Formatting, strict Clippy and rustdoc passed. |
+| `scripts/check.sh` | 263 Node tests and 5 Python tests passed. |
+| `tests/loopback_fixture.py` | Real HTTP, WebSocket and stdio fixture passed. It covered lost acknowledgements across crash boundaries. |
+| Release build and `tests/slt_terminal.py` | 22 PTY checks passed. Two processes kept separate drafts and pending sends in one environment. Duplicate editing was refused. Stop and explicit same-ID recovery preserved both next drafts. |
+| M1 Rex session and focus | Rex reported two native tabs, a split and writable floats. Concurrent launches of one exact source reused one block. Focusing that source restored its minimized float. |
+| M1 native close | Closing the block sent a hangup. The client flushed a draft that had yet to reach its autosave deadline. Reopening the exact source restored it. |
+| M1 read-only floats | F3, F4 and F5 opened Browse, Details and Activity in native floating layers. Escape closed each. These views reported no duplicate program status. |
+| M1 OSC 7501 | Rex parsed working, done, error, blocked/question and blocked/permission with `app=t3oxide`. The client accepted Rex's View Activity action. |
+
+The exact-source synthetic metadata benchmark used 6,000 rows and 20 warm
+in-process samples. Median projection time fell from 15.09 ms to 2.22 ms.
+The samples exclude native network time.
+
+Rex reported each width before exporting its terminal grid. At 48 and 60
+columns, Browse opened on demand. At 65, 110 and 140 columns, pinned hubs and
+Needs you appeared alongside the transcript and composer.
+
+| Rex capture | Surface |
+| --- | --- |
+| [48 columns](screenshots/rex-native/conversation-48.png) · [60 columns](screenshots/rex-native/conversation-60.png) | Conversation and composer |
+| [65 columns](screenshots/rex-native/conversation-65.png) · [110 columns](screenshots/rex-native/conversation-110.png) · [140 columns](screenshots/rex-native/conversation-140.png) | Hub-first Browse beside the conversation |
+| [Actions](screenshots/rex-native/actions-65.png) · [Details](screenshots/rex-native/details-60.png) | Bounded picker and native Details float |
+
+PNG files render Rex's native terminal export. macOS denied Screen Recording
+to the task process, so the native tab chrome and notification banner could
+not be captured on screen. Rex's native API verified the layout and status
+records. The task closed its Rex sessions after verification.
+
 # Companion metadata and composer footer
 
 The installed M4 client reproduced the OMV metadata failure from an SSH

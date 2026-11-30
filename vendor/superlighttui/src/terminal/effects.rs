@@ -215,6 +215,19 @@ fn write_program_status(w: &mut impl Write, status: Option<&ProgramStatus>) -> i
         return w.write_all(b"\x1b]7501;state=clear\x1b\\");
     };
     write!(w, "\x1b]7501;state={}", status.state.wire())?;
+    if status.state == ProgramState::Blocked
+        && let Some(kind) = status.kind
+    {
+        write!(w, ":kind={}", kind.wire())?;
+    }
+    if let Some(app) = status.app.as_deref()
+        && (1..=32).contains(&app.len())
+        && app
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"_.+-".contains(&byte))
+    {
+        write!(w, ":app={app}")?;
+    }
     if let Some(progress) = status.progress
         && matches!(status.state, ProgramState::Working | ProgramState::Blocked)
     {

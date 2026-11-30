@@ -84,6 +84,8 @@ export function modelView(snapshot, threadId, identities) {
   return { ...result, activity: activityPage(p.visibleTurnItems, {sequence: snapshot.snapshotSequence,
     cursor: snapshot.historyCursor, hasMore: snapshot.hasMoreHistory}),
     navigationPinned: navigationPinned(p.thread),
+    pinnedAt: clip(p.thread.pinnedAt, 64).text,
+    pinOrderKey: clip(p.thread.pinOrderKey, 256).text,
     modelSelection: current,
     ...(current ? {providerIdentity:structuredClone(identities?.get(current.instanceId) ?? providerIdentity(null,current.instanceId))} : {}),
     lineage: lineage(p.thread.lineage), runtimeDetails: runtimeDetails(p) };

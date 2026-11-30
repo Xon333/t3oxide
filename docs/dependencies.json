@@ -3823,14 +3823,18 @@
         }
       ],
       "vendoredPath": "vendor/superlighttui",
-      "patch": "ordered-activation-v2+textarea-word-wrap-v1+textarea-viewport-v1+textarea-text-limits-v1",
+      "patch": "ordered-activation-v2+textarea-word-wrap-v1+textarea-viewport-v1+textarea-text-limits-v1+program-status-kind-v1",
       "modifiedFiles": {
         "src/runtime/config.rs": "79db097cdec906477169cd84bae7ee76f7cce0395bae8f1de8385484416f3128",
         "src/runtime/kernel.rs": "9e53df759e12b56b45d923098042a0a854c0147c45c902330c9b49834188e6b3",
         "src/runtime/frame_state.rs": "442d5cdd058f852cc4783fa4509b17c1e53dc1c13dac29ad3c78714c3c98c0d1",
         "src/context/helpers.rs": "3417bd0045d6d0339303624649f353fc9661f60d4730f5a90bef870c106a91f2",
         "src/widgets/text_input.rs": "47242b3902354747d2d96940a23af8e050e879d73f743d39c3f7481858635a1b",
-        "src/context/widgets/text_input/textarea.rs": "862079ccefd6279389b1322a46ee1907e5b37a5f3deaa3cb8db6284bcb0b76df"
+        "src/context/widgets/text_input/textarea.rs": "862079ccefd6279389b1322a46ee1907e5b37a5f3deaa3cb8db6284bcb0b76df",
+        "src/context.rs": "b9b289e158cccb1e202004f239536f99fb0c3fcca1b82d89c52ccffce49b6b7d",
+        "src/context/terminal_meta.rs": "eea8baa1729a45d98a3273b00ee1f7a0f5f0f6fef8672cb88140ad5c2c443a4e",
+        "src/lib.rs": "47230623c8bdddc98be9b271fde9eeba86519d7898dd8287314ff077c6bb289b",
+        "src/terminal/effects.rs": "2abd5a7149da0dccd76c2fce747236190fa2e2efa1a36228e9b385438f58a10d"
       }
     },
     {

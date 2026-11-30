@@ -7,15 +7,17 @@ use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::Write;
-use std::os::fd::AsRawFd;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 mod identity;
+mod lock;
 pub(crate) use identity::{ThreadIdentity, is_batch_digest};
+pub(crate) use lock::StateLease;
 
 pub const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_DRAFT_BYTES: usize = 64 * 1024;
@@ -31,17 +33,35 @@ pub struct PendingRecord {
 
 pub struct State {
     path: PathBuf,
-    _lock: File,
-    saved: Mutex<Value>,
+    transaction_path: PathBuf,
+    _compatibility: StateLease,
+    saved: Mutex<SavedState>,
 }
 
-impl Drop for State {
-    fn drop(&mut self) {
-        // A helper's fork can retain this open-file description until exec,
-        // even with close-on-exec. Release ownership before closing our file.
-        // SAFETY: the descriptor is owned and valid; LOCK_UN takes no pointers.
-        unsafe { libc::flock(self._lock.as_raw_fd(), libc::LOCK_UN) };
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StateRevision {
+    device: u64,
+    inode: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+    len: u64,
+}
+
+impl From<&Metadata> for StateRevision {
+    fn from(metadata: &Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            mtime: metadata.mtime(),
+            mtime_nsec: metadata.mtime_nsec(),
+            len: metadata.len(),
+        }
     }
+}
+
+struct SavedState {
+    value: Value,
+    revision: Option<StateRevision>,
 }
 
 pub fn default_state_path() -> PathBuf {
@@ -87,6 +107,12 @@ pub enum PendingLane {
     Stop,
 }
 
+pub(crate) enum DraftAcknowledgement<'a> {
+    ClearSubmitted,
+    Preserve,
+    Replace(&'a str),
+}
+
 impl PendingLane {
     const ALL: [Self; 2] = [Self::Ordinary, Self::Stop];
 
@@ -117,56 +143,24 @@ impl State {
     /// Import the former client state once, without changing its file or host journals.
     /// Existing Rust state always wins, including an intentionally empty state.
     pub fn open(path: &Path) -> Result<Self> {
-        let directory = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(directory)?;
-        ensure!(!path.is_symlink(), "state path must not be a symlink");
-        let lock_path = PathBuf::from(format!("{}.lock", path.display()));
-        ensure!(!lock_path.is_symlink(), "state lock must not be a symlink");
-        let lock = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .open(lock_path)?;
-        // SAFETY: valid owned file descriptor and flock takes no pointers.
-        ensure!(
-            unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-            "another Rust client owns this draft/recovery file"
-        );
+        let directory = prepare_parent(path)?;
+        // The previous client takes an exclusive lock on this path for its
+        // entire lifetime. Updated clients share it and serialize only commits.
+        let compatibility = StateLease::shared(
+            &lock::sibling(path, ".lock"),
+            "Close the previous t3oxide client before opening shared state",
+        )?;
+        let transaction_path = lock::sibling(path, ".txn.lock");
+        let _transaction = StateLease::transaction(&transaction_path)?;
         let source = directory.join("go-drafts.json");
-        let existing = path.exists();
+        let existing = state_revision(path)?.is_some();
         let (mut saved, imported) = if existing {
-            (
-                serde_json::from_slice(&read_bounded(path, MAX_STATE_BYTES)?).with_context(
-                    || format!("preserve and repair invalid state {}", path.display()),
-                )?,
-                false,
-            )
+            (read_state(path)?.0, false)
         } else if source.exists() && source != path {
-            let source_lock = PathBuf::from(format!("{}.lock", source.display()));
-            ensure!(
-                !source_lock.is_symlink(),
-                "source state lock must not be a symlink"
-            );
-            let import_lock = OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .mode(0o600)
-                .open(source_lock)?;
-            // The Go owner uses the same lock. Do not race an active migration source.
-            ensure!(
-                unsafe { libc::flock(import_lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0,
-                "close the previous client before importing its drafts and recovery records"
-            );
+            let _import_lock = StateLease::shared(
+                &lock::sibling(&source, ".lock"),
+                "Close the previous client before importing its drafts and recovery records",
+            )?;
             let bytes = read_bounded(&source, MAX_STATE_BYTES)?;
             let mut value: Value = serde_json::from_slice(&bytes)
                 .context("original drafts/actions could not be imported; original preserved")?;
@@ -179,46 +173,123 @@ impl State {
         normalize(&mut saved)?;
         let migrated = identity::migrate(&mut saved)?;
         validate(&saved)?;
-        let state = Self {
-            path: path.to_owned(),
-            _lock: lock,
-            saved: Mutex::new(saved),
-        };
         if imported || (existing && migrated) {
-            state.update(|_| Ok(()))?;
+            write_state(path, &saved)?;
         }
-        Ok(state)
+        Ok(Self {
+            path: path.to_owned(),
+            transaction_path,
+            _compatibility: compatibility,
+            saved: Mutex::new(SavedState {
+                value: saved,
+                revision: state_revision(path)?,
+            }),
+        })
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
     pub fn snapshot(&self) -> Value {
-        self.saved.lock().unwrap().clone()
+        self.inspect(Value::clone)
+    }
+
+    /// Reserve the writable prompt and native request form for one exact source.
+    pub(crate) fn claim_draft(&self, source: &ThreadIdentity) -> Result<Arc<StateLease>> {
+        ensure!(source.is_valid(), "Draft ownership needs an exact source");
+        let identity = source.key();
+        let lease = StateLease::source(
+            &self.path,
+            "draft",
+            &identity,
+            "This conversation already has a writable pane",
+        )?
+        .advertise(&self.path, &identity)?;
+        self.refresh(&mut self.saved.lock().unwrap())?;
+        Ok(Arc::new(lease))
+    }
+
+    pub(crate) fn draft_owner(path: &Path, source: &ThreadIdentity) -> Result<Option<Value>> {
+        ensure!(source.is_valid(), "Pane lookup needs an exact source");
+        StateLease::lookup_draft_owner(path, &source.key())
+    }
+
+    /// Read pane metadata without contending with an in-progress draft claim.
+    /// The caller must validate the reported Rex process before using it.
+    pub(crate) fn published_draft_owner(path: &Path, source: &ThreadIdentity) -> Option<Value> {
+        StateLease::published_draft_owner(path, &source.key())
+    }
+
+    pub(crate) fn rex_launch_lock(path: &Path) -> Result<StateLease> {
+        prepare_parent(path)?;
+        StateLease::transaction(&lock::sibling(path, ".rex-launch.lock"))
+    }
+
+    /// Reserve the editable native launch form while a pane has it open.
+    pub(crate) fn claim_launch_form(&self, key: &str) -> Result<Arc<StateLease>> {
+        let ids: Vec<String> = serde_json::from_str(key).context("Invalid launch form source")?;
+        ensure!(
+            valid_launch_form_ids(&ids) && serde_json::to_string(&ids)? == key,
+            "Launch form ownership needs an exact source"
+        );
+        let lease = StateLease::source(
+            &self.path,
+            "launch",
+            key,
+            "Another pane is editing this launch form",
+        )?;
+        self.refresh(&mut self.saved.lock().unwrap())?;
+        Ok(Arc::new(lease))
+    }
+
+    fn refresh(&self, saved: &mut SavedState) -> Result<()> {
+        let revision = state_revision(&self.path)?;
+        if revision == saved.revision {
+            return Ok(());
+        }
+        ensure!(
+            revision.is_some(),
+            "Client state disappeared; restore the original file before saving"
+        );
+        let (mut value, revision) = read_state(&self.path)?;
+        normalize(&mut value)?;
+        validate(&value)?;
+        *saved = SavedState {
+            value,
+            revision: Some(revision),
+        };
+        Ok(())
+    }
+
+    fn inspect<T>(&self, read: impl FnOnce(&Value) -> T) -> T {
+        let mut saved = self.saved.lock().unwrap();
+        // Keep rendering the last valid view. Writes independently fail closed
+        // when they cannot load the latest committed state.
+        let _ = self.refresh(&mut saved);
+        read(&saved.value)
     }
 
     pub(crate) fn legacy_thread_inputs(&self) -> Vec<LegacyThreadInput> {
-        let saved = self.saved.lock().unwrap();
-        identity::COLLECTIONS
-            .into_iter()
-            .flat_map(|collection| {
-                saved[identity::UNBOUND][collection]
-                    .as_object()
-                    .into_iter()
-                    .flatten()
-                    .map(move |(key, original)| LegacyThreadInput {
-                        collection,
-                        key: key.clone(),
-                        original: original.clone(),
-                    })
-            })
-            .collect()
+        self.inspect(|saved| {
+            identity::COLLECTIONS
+                .into_iter()
+                .flat_map(|collection| {
+                    saved[identity::UNBOUND][collection]
+                        .as_object()
+                        .into_iter()
+                        .flatten()
+                        .map(move |(key, original)| LegacyThreadInput {
+                            collection,
+                            key: key.clone(),
+                            original: original.clone(),
+                        })
+                })
+                .collect()
+        })
     }
 
     pub(crate) fn model_override(&self, source: &ThreadIdentity) -> Option<Value> {
-        self.saved.lock().unwrap()["modelOverrides"]
-            .get(source.key())
-            .cloned()
+        self.inspect(|saved| saved["modelOverrides"].get(source.key()).cloned())
     }
 
     pub(crate) fn set_model_override(
@@ -245,12 +316,28 @@ impl State {
         environment: &str,
         events: &[(String, String)],
     ) -> Result<()> {
-        let changed = {
-            let saved = self.saved.lock().unwrap();
-            events.iter().any(|(thread, generation)| {
-                observed_generation(&saved, environment, thread) != Some(generation.as_str())
+        let events: Vec<_> = events
+            .iter()
+            .map(|(thread, generation)| (thread.clone(), generation.clone(), None))
+            .collect();
+        self.observe_native_thread_activity(environment, &events)
+    }
+
+    /// Retain the newest source event when concurrent panes observe pages out of order.
+    pub(crate) fn observe_native_thread_activity(
+        &self,
+        environment: &str,
+        events: &[(String, String, Option<OffsetDateTime>)],
+    ) -> Result<()> {
+        let changed = self.inspect(|saved| {
+            events.iter().any(|(thread, generation, at)| {
+                activity_changed(
+                    observed_activity(saved, environment, thread),
+                    generation,
+                    *at,
+                )
             })
-        };
+        });
         if !changed {
             return Ok(());
         }
@@ -258,13 +345,22 @@ impl State {
             let observed = saved["threadActivity"]
                 .as_array_mut()
                 .context("invalid thread activity")?;
-            for (thread, generation) in events {
+            for (thread, generation, at) in events {
+                let previous = observed.iter().rev().find(|event| {
+                    event["environmentId"] == environment && event["threadId"] == *thread
+                });
+                if !activity_changed(previous, generation, *at) {
+                    continue;
+                }
                 observed.retain(|event| {
                     event["environmentId"] != environment || event["threadId"] != *thread
                 });
-                observed.push(
-                    json!({"environmentId":environment,"threadId":thread,"generation":generation}),
-                );
+                let mut event =
+                    json!({"environmentId":environment,"threadId":thread,"generation":generation});
+                if let Some(at) = at {
+                    event["at"] = json!(at.format(&Rfc3339)?);
+                }
+                observed.push(event);
             }
             if observed.len() > MAX_THREAD_READS {
                 let expired: Vec<_> = observed
@@ -295,16 +391,7 @@ impl State {
         generation: Option<&str>,
     ) -> bool {
         let saved = self.saved.lock().unwrap();
-        let generation = generation.or_else(|| observed_generation(&saved, environment, thread));
-        !["threadReads", "completionReads"].iter().any(|field| {
-            saved[*field].as_array().is_some_and(|reads| {
-                reads.iter().any(|read| {
-                    read["environmentId"] == environment
-                        && read["threadId"] == thread
-                        && generation.is_none_or(|generation| read["generation"] == generation)
-                })
-            })
-        })
+        thread_unread(&saved.value, environment, thread, generation)
     }
 
     /// Persist an explicit verified open; absent events record only the open.
@@ -318,18 +405,16 @@ impl State {
             valid_id(environment, 4096) && valid_id(thread, 4096),
             "read marker needs exact source identity"
         );
-        let generation = generation.map(str::to_owned).or_else(|| {
-            observed_generation(&self.saved.lock().unwrap(), environment, thread).map(str::to_owned)
-        });
-        if !self.is_thread_unread(environment, thread, generation.as_deref()) {
-            return Ok(());
-        }
         self.update(|value| {
+            if !thread_unread(value, environment, thread, generation) {
+                return Ok(());
+            }
+            let generation = generation.or_else(|| observed_generation(value, environment, thread));
+            let read =
+                json!({"environmentId":environment,"threadId":thread,"generation":generation});
             let reads = value["threadReads"]
                 .as_array_mut()
                 .context("invalid thread reads")?;
-            let read =
-                json!({"environmentId":environment,"threadId":thread,"generation":generation});
             if !reads.contains(&read) {
                 reads.push(read);
                 if reads.len() > MAX_THREAD_READS {
@@ -340,15 +425,15 @@ impl State {
         })
     }
     pub fn completion_read(&self, environment: &str, thread: &str, generation: &str) -> bool {
-        self.saved.lock().unwrap()["completionReads"]
-            .as_array()
-            .is_some_and(|reads| {
+        self.inspect(|saved| {
+            saved["completionReads"].as_array().is_some_and(|reads| {
                 reads.iter().any(|read| {
                     read["environmentId"] == environment
                         && read["threadId"] == thread
                         && read["generation"] == generation
                 })
             })
+        })
     }
     pub fn save_completion_read(
         &self,
@@ -376,33 +461,30 @@ impl State {
     /// One copy-on-write transaction. Unknown schema fields survive every commit.
     pub fn update(&self, change: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
         let mut saved = self.saved.lock().unwrap();
-        let mut next = saved.clone();
+        let _transaction = StateLease::transaction(&self.transaction_path)?;
+        self.refresh(&mut saved)?;
+        let mut next = saved.value.clone();
         change(&mut next)?;
+        if next == saved.value && saved.revision.is_some() {
+            return Ok(());
+        }
         normalize(&mut next)?;
         validate(&next)?;
-        let mut encoded = serde_json::to_vec(&next)?;
-        encoded.push(b'\n');
-        ensure!(
-            encoded.len() <= MAX_STATE_BYTES,
-            "saved drafts/actions exceed 2 MiB; previous state preserved"
-        );
-        if let Err(error) = atomic_write(&self.path, &encoded) {
-            // A directory fsync may fail after rename. Preserve that published
-            // state in memory too, so a later transaction cannot erase its journal.
-            if fs::read(&self.path).ok().as_deref() == Some(encoded.as_slice()) {
-                *saved = next;
-            }
-            return Err(error);
-        }
-        *saved = next;
+        // If directory fsync fails after rename, the next operation reloads the
+        // published revision before it can touch the journal again.
+        write_state(&self.path, &next)?;
+        saved.revision = state_revision(&self.path)?;
+        saved.value = next;
         Ok(())
     }
 
     pub fn draft(&self, environment: &str, thread: &str) -> String {
-        self.saved.lock().unwrap()["drafts"][key(environment, thread)]
-            .as_str()
-            .unwrap_or("")
-            .to_owned()
+        self.inspect(|saved| {
+            saved["drafts"][key(environment, thread)]
+                .as_str()
+                .unwrap_or("")
+                .to_owned()
+        })
     }
     pub fn set_draft(&self, environment: &str, thread: &str, text: &str) -> Result<()> {
         ensure!(text.len() <= MAX_DRAFT_BYTES, "draft exceeds 64 KiB");
@@ -448,7 +530,30 @@ impl State {
                 form.remove(key);
             }
             fields.insert("revision".into(), json!(revision));
+            fields.insert("revisionId".into(), json!(new_id()));
             form.extend(fields);
+            Ok(())
+        })
+    }
+    /// Discard a reviewed form while its caller holds the exact form lease.
+    pub(crate) fn discard_launch_form(&self, key: &str, expected: &Value) -> Result<()> {
+        self.update(|value| {
+            ensure!(
+                !PendingLane::ALL.into_iter().any(|lane| {
+                    value[lane.key()].as_object().is_some_and(|pending| {
+                        pending
+                            .values()
+                            .any(|record| record["rustLaunchFormKey"] == key)
+                    })
+                }),
+                "An unresolved operation uses this form. Open Recovery before discarding it."
+            );
+            let forms = object_mut(value, "rustLaunchForms")?;
+            ensure!(
+                forms.get(key) == Some(expected),
+                "Saved form changed; reopen it before discarding"
+            );
+            forms.remove(key);
             Ok(())
         })
     }
@@ -466,38 +571,112 @@ impl State {
         })
     }
     pub fn pending(&self, environment: &str, lane: PendingLane) -> Option<Value> {
-        self.saved.lock().unwrap()[lane.key()]
-            .get(environment)
-            .cloned()
+        self.inspect(|saved| {
+            let mut records = pending_in_environment(saved, environment, lane);
+            let (_, record) = records.next()?;
+            records.next().is_none().then(|| record.clone())
+        })
+    }
+    pub(crate) fn pending_for_thread(
+        &self,
+        environment: &str,
+        thread: &str,
+        lane: PendingLane,
+    ) -> Option<Value> {
+        self.inspect(|saved| {
+            pending_in_environment(saved, environment, lane)
+                .find(|(_, record)| record["threadId"] == thread)
+                .map(|(_, record)| record.clone())
+        })
+    }
+    pub(crate) fn pending_exact(
+        &self,
+        environment: &str,
+        lane: PendingLane,
+        id: &str,
+    ) -> Option<Value> {
+        self.inspect(|saved| {
+            pending_slot(saved, environment, lane, id)
+                .ok()
+                .map(|(_, record)| record.clone())
+        })
+    }
+    pub(crate) fn claim_operation(&self, record: &Value, lane: PendingLane) -> Result<StateLease> {
+        let environment = record["environmentId"]
+            .as_str()
+            .context("Operation needs an environment")?;
+        let operation = validate_record(environment, record)?;
+        if operation.is_launch()
+            && let Some(form) = record["rustLaunchFormKey"].as_str()
+        {
+            validate_launch_source(environment, form, record)?;
+            return StateLease::source(
+                &self.path,
+                "pending-launch",
+                form,
+                "An action on this launch form is still awaiting acknowledgement",
+            );
+        }
+        let thread = record["threadId"]
+            .as_str()
+            .context("Operation needs a thread")?;
+        StateLease::source(
+            &self.path,
+            lane.key(),
+            &key(environment, thread),
+            "An action on this conversation is still awaiting acknowledgement",
+        )
     }
     /// Return the unique original slot, including old Stop records in Ordinary.
     pub(crate) fn recovery_lane(&self, environment: &str, id: &str) -> Option<PendingLane> {
-        let saved = self.saved.lock().unwrap();
-        let mut lanes = PendingLane::ALL
-            .into_iter()
-            .filter(|lane| saved[lane.key()][environment]["id"] == id);
-        lanes.next().filter(|_| lanes.next().is_none())
+        self.inspect(|saved| {
+            let mut lanes = PendingLane::ALL.into_iter().flat_map(|lane| {
+                pending_in_environment(saved, environment, lane)
+                    .filter(|(_, record)| record["id"] == id)
+                    .map(move |_| lane)
+            });
+            lanes.next().filter(|_| lanes.next().is_none())
+        })
     }
     pub fn has_pending(&self) -> bool {
-        let saved = self.saved.lock().unwrap();
-        PendingLane::ALL
-            .into_iter()
-            .any(|lane| saved[lane.key()].as_object().is_some_and(|v| !v.is_empty()))
+        self.inspect(|saved| {
+            PendingLane::ALL
+                .into_iter()
+                .any(|lane| saved[lane.key()].as_object().is_some_and(|v| !v.is_empty()))
+        })
+    }
+    pub(crate) fn recovery_count(&self) -> usize {
+        self.inspect(|saved| {
+            let count = |value: &Value| value.as_object().map_or(0, Map::len);
+            PendingLane::ALL
+                .into_iter()
+                .map(|lane| count(&saved[lane.key()]))
+                .sum::<usize>()
+                + identity::COLLECTIONS
+                    .into_iter()
+                    .map(|collection| count(&saved[identity::UNBOUND][collection]))
+                    .sum::<usize>()
+        })
     }
     pub fn pending_records(&self) -> Vec<PendingRecord> {
-        let saved = self.saved.lock().unwrap();
-        let mut records = Vec::new();
-        for lane in PendingLane::ALL {
-            if let Some(values) = saved[lane.key()].as_object() {
-                for (environment_id, record) in values {
-                    records.push(PendingRecord {
-                        environment_id: environment_id.clone(),
-                        lane,
-                        record: record.clone(),
-                    });
-                }
-            }
-        }
+        let mut records: Vec<_> = self.inspect(|saved| {
+            PendingLane::ALL
+                .into_iter()
+                .flat_map(|lane| {
+                    saved[lane.key()]
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|values| values.values())
+                        .filter_map(move |record| {
+                            Some(PendingRecord {
+                                environment_id: record["environmentId"].as_str()?.to_owned(),
+                                lane,
+                                record: record.clone(),
+                            })
+                        })
+                })
+                .collect()
+        });
         records.sort_by(|a, b| (&a.environment_id, a.lane).cmp(&(&b.environment_id, b.lane)));
         records
     }
@@ -520,61 +699,120 @@ impl State {
         detach_draft: bool,
     ) -> Result<()> {
         let op = validate_record(environment, &record)?;
+        let source = ThreadIdentity::new(
+            environment,
+            record["threadId"]
+                .as_str()
+                .context("Operation needs a thread")?,
+        );
+        let thread = source.thread.as_str();
         ensure!(
             lane != PendingLane::Stop || op == Mutation::Stop,
             "only Stop may use the reserved recovery lane"
         );
+        ensure!(
+            lane != PendingLane::Ordinary || op != Mutation::Stop,
+            "new Stop operations must use the reserved recovery lane"
+        );
+        let source_key = source.key();
         self.update(|value| {
+            if let Some((_, existing)) = pending_in_environment(value, environment, lane)
+                .find(|(_, existing)| existing["threadId"] == thread)
+            {
+                ensure!(
+                    !detach_draft && existing == &record,
+                    "This conversation has an unresolved action. Open Recovery before sending another."
+                );
+                return Ok(());
+            }
+            ensure!(
+                !PendingLane::ALL.into_iter().any(|lane| {
+                    pending_in_environment(value, environment, lane)
+                        .any(|(_, existing)| existing["id"] == record["id"])
+                }),
+                "Another saved action already uses this operation ID"
+            );
+            if op.is_launch()
+                && let Some(form_key) = record["rustLaunchFormKey"].as_str()
+            {
+                validate_launch_source(environment, form_key, &record)?;
+                ensure!(
+                    !pending_in_environment(value, environment, PendingLane::Ordinary)
+                        .any(|(_, old)| old["rustLaunchFormKey"] == form_key),
+                    "This launch form has an unresolved action. Open Recovery before submitting it again."
+                );
+                let form = value["rustLaunchForms"].get(form_key)
+                    .context("The reviewed launch form is no longer saved")?;
+                ensure!(
+                    record["rustLaunchFormDigest"] == form_digest(form)?,
+                    "The saved launch form changed; review it before creating"
+                );
+            }
+            if op == Mutation::Stop {
+                ensure!(
+                    !pending_in_environment(value, environment, PendingLane::Ordinary)
+                        .any(|(_, old)| old["threadId"] == thread && old["op"] == "stop"),
+                    "An older Stop remains saved for this conversation. Recover its exact identity first."
+                );
+            }
             if detach_draft {
-                let thread = record["threadId"].as_str().context("send needs a thread")?;
                 let message = record["message"].as_str().context("send needs text")?;
                 ensure!(
-                    op == Mutation::Send
-                        && value[lane.key()].get(environment).is_none()
-                        && value["drafts"][key(environment, thread)] == message,
+                    op == Mutation::Send && value["drafts"][&source_key] == message,
                     "submitted draft changed; preserve it before sending"
                 );
                 remember_prompt(value, environment, thread, "attempt", message)?;
-                object_mut(value, "drafts")?.remove(&key(environment, thread));
+                object_mut(value, "drafts")?.remove(&source_key);
             }
-            if op == Mutation::Stop {
-                if lane == PendingLane::Stop {
-                    ensure!(value["pending"].get(environment).is_none_or(|v|v["op"] != "stop"), "an older Stop remains saved in the ordinary lane; recover its exact identity first");
-                } else {
-                    ensure!(value["pending"].get(environment) == Some(&record), "new Stop operations must use the reserved recovery lane");
-                }
-            }
-            let pending = object_mut(value, lane.key())?;
-            if let Some(old) = pending.get(environment) { ensure!(old == &record, "an unresolved operation already occupies this lane; preserve its exact ID and payload"); }
-            pending.insert(environment.to_owned(), record.clone());
             update_batch_receipt(value, &record, "Needs recovery")?;
+            object_mut(value, lane.key())?
+                .insert(pending_source_key(&source_key, detach_draft), record);
+            Ok(())
+        })
+    }
+    /// Validate the exact originally saved request again while holding its lane.
+    pub(crate) fn verify_pending(
+        &self,
+        environment: &str,
+        lane: PendingLane,
+        id: &str,
+        record: &Value,
+    ) -> Result<()> {
+        let mut saved = self.saved.lock().unwrap();
+        self.refresh(&mut saved)?;
+        let (_, current) = pending_slot(&saved.value, environment, lane, id)?;
+        ensure!(current == record, "Saved action changed; reopen Recovery");
+        Ok(())
+    }
+
+    /// Clear only the exact reviewed record. A live worker retains its lane.
+    pub(crate) fn clear_pending_reviewed(&self, lane: PendingLane, record: &Value) -> Result<()> {
+        let _operation = self.claim_operation(record, lane)?;
+        let environment = record["environmentId"]
+            .as_str()
+            .context("Operation needs an environment")?;
+        let id = record["id"].as_str().context("Operation needs an ID")?;
+        self.update(|value| {
+            let (slot, current) = pending_slot(value, environment, lane, id)?;
+            ensure!(current == record, "Saved action changed; reopen Recovery");
+            let slot = slot.to_owned();
+            object_mut(value, lane.key())?.remove(&slot);
             Ok(())
         })
     }
     /// Only a definite rejection (or an explicitly reviewed local-clear action) may call this.
     pub fn clear_pending(&self, environment: &str, lane: PendingLane, id: &str) -> Result<()> {
-        self.update(|value| {
-            let pending = object_mut(value, lane.key())?;
-            if let Some(old) = pending.get(environment) {
-                ensure!(
-                    old["id"] == id,
-                    "saved operation changed; refusing to clear another action"
-                );
-            }
-            pending.remove(environment);
-            Ok(())
-        })
+        let record = self
+            .pending_exact(environment, lane, id)
+            .context("No matching saved action to clear")?;
+        self.clear_pending_reviewed(lane, &record)
     }
     pub fn reject_pending(&self, environment: &str, lane: PendingLane, id: &str) -> Result<()> {
         self.update(|value| {
-            if let Some(old) = value[lane.key()].get(environment).cloned() {
-                ensure!(
-                    old["id"] == id,
-                    "saved operation changed; refusing to reject another action"
-                );
-                update_batch_receipt(value, &old, "Remaining draft")?;
-                object_mut(value, lane.key())?.remove(environment);
-            }
+            let (slot, old) = pending_slot(value, environment, lane, id)?;
+            let (slot, old) = (slot.to_owned(), old.clone());
+            update_batch_receipt(value, &old, "Remaining draft")?;
+            object_mut(value, lane.key())?.remove(&slot);
             Ok(())
         })
     }
@@ -602,24 +840,45 @@ impl State {
         message: &str,
         draft_after_ack: Option<&str>,
     ) -> Result<()> {
+        self.acknowledge_operation(
+            environment,
+            lane,
+            id,
+            thread,
+            message,
+            draft_after_ack.map_or(
+                DraftAcknowledgement::ClearSubmitted,
+                DraftAcknowledgement::Replace,
+            ),
+        )
+    }
+
+    pub(crate) fn acknowledge_operation(
+        &self,
+        environment: &str,
+        lane: PendingLane,
+        id: &str,
+        thread: &str,
+        message: &str,
+        draft: DraftAcknowledgement<'_>,
+    ) -> Result<()> {
         ensure!(
-            draft_after_ack.is_none_or(|text| text.len() <= MAX_DRAFT_BYTES),
+            !matches!(draft, DraftAcknowledgement::Replace(text) if text.len() > MAX_DRAFT_BYTES),
             "draft exceeds 64 KiB"
         );
         self.update(|value| {
-            let old = value[lane.key()]
-                .get(environment)
-                .cloned()
-                .context("no saved operation to acknowledge")?;
+            let (slot, old) = pending_slot(value, environment, lane, id)?;
+            let slot = slot.to_owned();
+            let old = old.clone();
             ensure!(
-                old["id"] == id && (thread.is_empty() || old["threadId"] == thread),
+                thread.is_empty() || old["threadId"] == thread,
                 "saved operation identity changed; refusing another action's acknowledgement"
             );
             let op = old["op"]
                 .as_str()
                 .and_then(Mutation::parse)
                 .context("unsupported saved operation")?;
-            object_mut(value, lane.key())?.remove(environment);
+            object_mut(value, lane.key())?.remove(&slot);
             if op == Mutation::Send {
                 if !message.is_empty() && old["message"] == message {
                     remember_prompt(value, environment, thread, "sent", message)?;
@@ -632,7 +891,11 @@ impl State {
                     overrides.remove(&override_key);
                 }
             }
-            if matches!(op, Mutation::Send | Mutation::Launch) {
+            if (op == Mutation::Send
+                && matches!(draft, DraftAcknowledgement::ClearSubmitted)
+                && !slot.starts_with(DETACHED_DRAFT_PREFIX))
+                || op == Mutation::Launch
+            {
                 let draft_thread = if op == Mutation::Launch {
                     format!("\0new/{thread}")
                 } else {
@@ -650,16 +913,9 @@ impl State {
             }
             if op.is_launch() {
                 if let Some(form_key) = old["rustLaunchFormKey"].as_str() {
-                    let ids: Vec<String> = serde_json::from_str(form_key)
-                        .context("invalid saved launch form source")?;
-                    ensure!(
-                        valid_launch_form_ids(&ids)
-                            && ids[1] == environment
-                            && old["projectId"] == ids[2],
-                        "launch form acknowledgement changed its original source"
-                    );
+                    validate_launch_source(environment, form_key, &old)?;
                     if let Some(form) = value["rustLaunchForms"].get(form_key) {
-                        let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(form)?));
+                        let hash = form_digest(form)?;
                         if old["rustLaunchFormDigest"] == hash {
                             value["rustLaunchForms"]
                                 .as_object_mut()
@@ -694,7 +950,7 @@ impl State {
                 update_batch_receipt(value, &old, "Acknowledged")?;
                 advance_batch_draft(value, &old)?;
             }
-            if let Some(text) = draft_after_ack {
+            if let DraftAcknowledgement::Replace(text) = draft {
                 ensure!(
                     op == Mutation::Send,
                     "only a human send acknowledgement can retain a newer composer draft"
@@ -721,9 +977,104 @@ impl State {
     }
 }
 
+const THREAD_PENDING_PREFIX: &str = "\0thread/";
+const DETACHED_DRAFT_PREFIX: &str = "\0detached-draft/";
+const MAX_THREAD_PENDING_PER_LANE: usize = 40;
+
+fn pending_source_key(source: &str, detached: bool) -> String {
+    let prefix = if detached {
+        DETACHED_DRAFT_PREFIX
+    } else {
+        THREAD_PENDING_PREFIX
+    };
+    format!("{prefix}{source}")
+}
+
+fn validate_launch_source(environment: &str, key: &str, record: &Value) -> Result<()> {
+    let ids: Vec<String> = serde_json::from_str(key).context("invalid saved launch form source")?;
+    ensure!(
+        valid_launch_form_ids(&ids)
+            && ids[1] == environment
+            && record["projectId"] == ids[2]
+            && serde_json::to_string(&ids)? == key,
+        "launch form source differs from the saved action"
+    );
+    Ok(())
+}
+
+fn form_digest(form: &Value) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(form)?)))
+}
+
+fn pending_in_environment<'a>(
+    value: &'a Value,
+    environment: &str,
+    lane: PendingLane,
+) -> impl Iterator<Item = (&'a str, &'a Value)> {
+    value[lane.key()]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(move |(_, record)| record["environmentId"] == environment)
+        .map(|(slot, record)| (slot.as_str(), record))
+}
+
+fn pending_slot<'a>(
+    value: &'a Value,
+    environment: &str,
+    lane: PendingLane,
+    id: &str,
+) -> Result<(&'a str, &'a Value)> {
+    let mut matches =
+        pending_in_environment(value, environment, lane).filter(|(_, record)| record["id"] == id);
+    let exact = matches.next().context("No matching saved action")?;
+    ensure!(
+        matches.next().is_none(),
+        "Saved action identity is ambiguous"
+    );
+    Ok(exact)
+}
+
 fn observed_generation<'a>(saved: &'a Value, environment: &str, thread: &str) -> Option<&'a str> {
-    saved["threadActivity"].as_array()?.iter().rev()
-        .find(|event| event["environmentId"] == environment && event["threadId"] == thread)?["generation"].as_str()
+    observed_activity(saved, environment, thread)?["generation"].as_str()
+}
+
+fn observed_activity<'a>(saved: &'a Value, environment: &str, thread: &str) -> Option<&'a Value> {
+    saved["threadActivity"]
+        .as_array()?
+        .iter()
+        .rev()
+        .find(|event| event["environmentId"] == environment && event["threadId"] == thread)
+}
+
+fn activity_changed(
+    previous: Option<&Value>,
+    generation: &str,
+    at: Option<OffsetDateTime>,
+) -> bool {
+    let Some(previous) = previous else {
+        return true;
+    };
+    let previous_at = previous["at"]
+        .as_str()
+        .and_then(|value| OffsetDateTime::parse(value, &Rfc3339).ok());
+    if previous_at.is_some() && at < previous_at {
+        return false;
+    }
+    previous["generation"] != generation || (at.is_some() && previous_at.is_none())
+}
+
+fn thread_unread(saved: &Value, environment: &str, thread: &str, generation: Option<&str>) -> bool {
+    let generation = generation.or_else(|| observed_generation(saved, environment, thread));
+    !["threadReads", "completionReads"].iter().any(|field| {
+        saved[*field].as_array().is_some_and(|reads| {
+            reads.iter().any(|read| {
+                read["environmentId"] == environment
+                    && read["threadId"] == thread
+                    && generation.is_none_or(|generation| read["generation"] == generation)
+            })
+        })
+    })
 }
 
 fn normalize(value: &mut Value) -> Result<()> {
@@ -802,6 +1153,9 @@ fn validate(value: &Value) -> Result<()> {
                 && generation
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                && event.get("at").is_none_or(|at| at
+                    .as_str()
+                    .is_some_and(|value| OffsetDateTime::parse(value, &Rfc3339).is_ok()))
                 && sources.insert((environment, thread)),
             "invalid thread activity identity"
         );
@@ -865,14 +1219,40 @@ fn validate(value: &Value) -> Result<()> {
     }
     for lane in PendingLane::ALL {
         let records = object(value, lane.key())?;
-        ensure!(records.len() <= 8, "saved state exceeds operation limits");
-        for (environment, record) in records {
+        ensure!(
+            records.len() <= 8 + MAX_THREAD_PENDING_PER_LANE,
+            "saved state exceeds operation limits"
+        );
+        let mut legacy_slots = 0;
+        let mut sources = HashSet::new();
+        for (slot, record) in records {
+            let environment = record["environmentId"]
+                .as_str()
+                .context("saved operation needs an exact environment")?;
             let op = validate_record(environment, record)?;
+            let thread = record["threadId"]
+                .as_str()
+                .context("saved operation needs an exact thread")?;
+            if slot == environment {
+                legacy_slots += 1;
+            } else {
+                let detached = slot.starts_with(DETACHED_DRAFT_PREFIX);
+                ensure!(
+                    slot == &pending_source_key(&key(environment, thread), detached)
+                        && (!detached || op == Mutation::Send),
+                    "saved operation scope does not match its exact source"
+                );
+            }
             ensure!(
-                lane != PendingLane::Stop || op == Mutation::Stop,
-                "non-Stop operation in Stop recovery lane"
+                (lane != PendingLane::Stop || op == Mutation::Stop)
+                    && sources.insert((environment, thread)),
+                "invalid or duplicate saved operation lane"
             );
         }
+        ensure!(
+            legacy_slots <= 8 && records.len() - legacy_slots <= MAX_THREAD_PENDING_PER_LANE,
+            "saved state exceeds operation limits"
+        );
     }
     let launches = object(value, "launchDrafts")?;
     ensure!(launches.len() <= 40, "launch draft limit exceeded");
@@ -1295,6 +1675,62 @@ pub fn validate_workspace(value: &Value) -> Result<()> {
     Ok(())
 }
 
+fn prepare_parent(path: &Path) -> Result<&Path> {
+    let directory = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(directory)?;
+    Ok(directory)
+}
+
+fn state_revision(path: &Path) -> Result<Option<StateRevision>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            ensure!(metadata.is_file(), "state must be a regular file");
+            Ok(Some(StateRevision::from(&metadata)))
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).context("Reading client state revision"),
+    }
+}
+
+fn read_state(path: &Path) -> Result<(Value, StateRevision)> {
+    read_json_record(path, MAX_STATE_BYTES)
+        .with_context(|| format!("preserve and repair invalid state {}", path.display()))
+}
+
+fn read_json_record(path: &Path, limit: usize) -> Result<(Value, StateRevision)> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    ensure!(metadata.is_file(), "saved data must be a regular file");
+    ensure!(
+        metadata.len() <= limit as u64,
+        "saved data exceeds its byte limit"
+    );
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= limit, "saved data exceeds its byte limit");
+    let value = serde_json::from_slice(&bytes)?;
+    Ok((value, StateRevision::from(&metadata)))
+}
+
+fn write_state(path: &Path, value: &Value) -> Result<()> {
+    let mut encoded = serde_json::to_vec(value)?;
+    encoded.push(b'\n');
+    ensure!(
+        encoded.len() <= MAX_STATE_BYTES,
+        "saved drafts/actions exceed 2 MiB; previous state preserved"
+    );
+    atomic_write(path, &encoded)
+}
+
 fn atomic_write(path: &Path, encoded: &[u8]) -> Result<()> {
     let parent = path
         .parent()
@@ -1702,27 +2138,88 @@ mod tests {
         assert!(state.pending_records().is_empty());
     }
     #[test]
-    fn state_lock_release_follows_owner_with_an_inherited_helper_descriptor() {
+    fn concurrent_clients_share_the_previous_client_guard() {
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("state.json");
-        let state = State::open(&path).unwrap();
-        // A fork temporarily retains the same open-file description, even with
-        // close-on-exec. Duplicate it here without a timing-dependent child.
-        let inherited = state._lock.try_clone().unwrap();
+        let old_lock = lock::sibling(&path, ".lock");
+        let old = StateLease::exclusive(&old_lock, "busy").unwrap();
         assert!(
             State::open(&path).is_err(),
-            "a live owner remains exclusive"
+            "an older client still has exclusive access"
         );
-        drop(state);
-        let next =
-            State::open(&path).expect("an inherited descriptor cannot extend owner lifetime");
-        drop(inherited);
+        drop(old);
+        let first = State::open(&path).unwrap();
+        let second = State::open(&path).unwrap();
+        drop(first);
+        assert!(StateLease::exclusive(&old_lock, "busy").is_err());
+        drop(second);
+        assert!(StateLease::exclusive(&old_lock, "busy").is_ok());
+    }
+
+    #[test]
+    fn draft_and_form_leases_qualify_exact_sources_and_advertise_only_live_ownership() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("state.json");
+        let first = State::open(&path).unwrap();
+        let second = State::open(&path).unwrap();
+        let source = ThreadIdentity::new("env/a", "thread");
+        let another = ThreadIdentity::new("env", "a/thread");
+        let owner = json!({"session":"session-id","block":"block-id"});
+        assert_eq!(State::draft_owner(&path, &source).unwrap(), None);
+        let lease = first.claim_draft(&source).unwrap();
+        assert_eq!(
+            State::draft_owner(&path, &source).unwrap(),
+            Some(Value::Null)
+        );
+        lease.publish_owner(&owner).unwrap();
+        assert_eq!(
+            State::draft_owner(&path, &source).unwrap(),
+            Some(owner.clone())
+        );
+        assert_eq!(State::published_draft_owner(&path, &source), Some(owner));
+        assert!(second.claim_draft(&source).is_err());
+        assert!(second.claim_draft(&another).is_ok());
+
+        let form = json!(["profile", "env/a", "project"]).to_string();
+        let launch = first.claim_launch_form(&form).unwrap();
+        assert!(second.claim_launch_form(&form).is_err());
         assert!(
-            State::open(&path).is_err(),
-            "old descriptor cannot unlock the new owner"
+            second
+                .claim_launch_form(&json!(["profile", "env/a", "other-project"]).to_string())
+                .is_ok()
         );
-        drop(next);
-        assert!(State::open(&path).is_ok());
+        drop(launch);
+        assert!(second.claim_launch_form(&form).is_ok());
+
+        drop(lease);
+        assert_eq!(State::draft_owner(&path, &source).unwrap(), None);
+        assert!(State::published_draft_owner(&path, &source).is_none());
+        assert!(second.claim_draft(&source).is_ok());
+    }
+
+    #[test]
+    fn stale_inventory_cannot_replace_a_newer_observed_event_from_another_pane() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("state.json");
+        let first = State::open(&path).unwrap();
+        let second = State::open(&path).unwrap();
+        let old = OffsetDateTime::from_unix_timestamp(1).unwrap();
+        let new = OffsetDateTime::from_unix_timestamp(2).unwrap();
+        first
+            .observe_native_thread_activity("env", &[("thread".into(), "a".repeat(64), Some(old))])
+            .unwrap();
+        first.mark_thread_read("env", "thread", None).unwrap();
+        second
+            .observe_native_thread_activity("env", &[("thread".into(), "b".repeat(64), Some(new))])
+            .unwrap();
+        first
+            .observe_native_thread_activity("env", &[("thread".into(), "a".repeat(64), Some(old))])
+            .unwrap();
+        assert!(first.is_thread_unread("env", "thread", None));
+        assert_eq!(
+            first.snapshot()["threadActivity"][0]["generation"],
+            "b".repeat(64)
+        );
     }
 
     #[test]
@@ -1871,7 +2368,7 @@ mod tests {
         let directory = temp();
         let path = directory.join("rust-state.json");
         let state = State::open(&path).unwrap();
-        assert!(State::open(&path).is_err());
+        let second = State::open(&path).unwrap();
         state.set_draft("env", "thread", "submitted").unwrap();
         state
             .save_pending("env", PendingLane::Ordinary, operation("send-1", "send"))
@@ -1889,7 +2386,7 @@ mod tests {
                 .clear_pending("env", PendingLane::Ordinary, "other")
                 .is_err()
         );
-        state.set_draft("env", "thread", "newer edit").unwrap();
+        second.set_draft("env", "thread", "newer edit").unwrap();
         state
             .acknowledge(
                 "env",
@@ -1910,6 +2407,128 @@ mod tests {
         assert_eq!(reopened.draft("env", "thread"), "newer edit");
         drop(reopened);
         fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn independent_writers_keep_both_same_environment_operations_and_new_drafts() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("state.json");
+        let first = State::open(&path).unwrap();
+        let second = State::open(&path).unwrap();
+        let mut one = operation("send-one", "send");
+        one["threadId"] = json!("one");
+        let mut two = operation("send-two", "send");
+        two["threadId"] = json!("two");
+        let simultaneous = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            for (writer, record, thread, draft) in [
+                (&first, &one, "one", "Next draft"),
+                (&second, &two, "two", "submitted"),
+            ] {
+                let simultaneous = &simultaneous;
+                scope.spawn(move || {
+                    let _editor = writer
+                        .claim_draft(&ThreadIdentity::new("env", thread))
+                        .unwrap();
+                    let _operation = writer
+                        .claim_operation(record, PendingLane::Ordinary)
+                        .unwrap();
+                    writer.set_draft("env", thread, "submitted").unwrap();
+                    simultaneous.wait();
+                    writer
+                        .save_send_detaching_draft("env", record.clone())
+                        .unwrap();
+                    writer.set_draft("env", thread, draft).unwrap();
+                });
+            }
+        });
+        let reopened = State::open(&path).unwrap();
+        assert_eq!(reopened.pending_records().len(), 2);
+        assert_eq!(
+            reopened.pending_for_thread("env", "one", PendingLane::Ordinary),
+            Some(one.clone())
+        );
+        assert_eq!(
+            reopened.pending_for_thread("env", "two", PendingLane::Ordinary),
+            Some(two.clone())
+        );
+
+        let inflight = first.claim_operation(&one, PendingLane::Ordinary).unwrap();
+        assert!(
+            second
+                .clear_pending_reviewed(PendingLane::Ordinary, &one)
+                .is_err()
+        );
+        let stop = json!({"id":"stop-one","environmentId":"env","threadId":"one","op":"stop"});
+        let _stop = second.claim_operation(&stop, PendingLane::Stop).unwrap();
+        second.save_pending("env", PendingLane::Stop, stop).unwrap();
+        second
+            .acknowledge("env", PendingLane::Stop, "stop-one", "one", "")
+            .unwrap();
+        drop(inflight);
+
+        // An out-of-pane acknowledgement cannot clear a replacement of equal bytes.
+        first
+            .acknowledge("env", PendingLane::Ordinary, "send-two", "two", "submitted")
+            .unwrap();
+        assert_eq!(second.draft("env", "two"), "submitted");
+        assert_eq!(second.draft("env", "one"), "Next draft");
+        assert_eq!(reopened.pending_records().len(), 1);
+        assert_eq!(
+            reopened.pending_exact("env", PendingLane::Ordinary, "send-one"),
+            Some(one)
+        );
+    }
+
+    #[test]
+    fn an_unresolved_launch_blocks_the_same_form_and_late_ack_preserves_new_edits() {
+        let directory = tempfile::TempDir::new().unwrap();
+        let path = directory.path().join("state.json");
+        let first = State::open(&path).unwrap();
+        let second = State::open(&path).unwrap();
+        let form_key = json!(["profile", "env", "project"]).to_string();
+        let fields = json!({"title":"Project plan","projectId":"project","message":"Human draft"});
+        let first_lease = first.claim_launch_form(&form_key).unwrap();
+        first.save_launch_form(&form_key, fields.clone()).unwrap();
+        let form = first.snapshot()["rustLaunchForms"][&form_key].clone();
+        let original = json!({"id":"launch-one","environmentId":"env","threadId":"new-thread-one",
+            "op":"launch-project","projectId":"project","rustLaunchFormKey":form_key,
+            "rustLaunchFormDigest":form_digest(&form).unwrap()});
+        first
+            .save_pending("env", PendingLane::Ordinary, original.clone())
+            .unwrap();
+        drop(first_lease);
+
+        let _second_lease = second.claim_launch_form(&form_key).unwrap();
+        second.save_launch_form(&form_key, fields).unwrap();
+        let edited = second.snapshot()["rustLaunchForms"][&form_key].clone();
+        let mut another = original.clone();
+        another["id"] = json!("launch-two");
+        another["threadId"] = json!("new-thread-two");
+        another["rustLaunchFormDigest"] = json!(form_digest(&edited).unwrap());
+        assert!(
+            second
+                .save_pending("env", PendingLane::Ordinary, another.clone())
+                .is_err()
+        );
+        assert_eq!(
+            second.pending_exact("env", PendingLane::Ordinary, "launch-one"),
+            Some(original)
+        );
+
+        first
+            .acknowledge(
+                "env",
+                PendingLane::Ordinary,
+                "launch-one",
+                "new-thread-one",
+                "",
+            )
+            .unwrap();
+        assert_eq!(second.snapshot()["rustLaunchForms"][&form_key], edited);
+        second
+            .save_pending("env", PendingLane::Ordinary, another)
+            .unwrap();
     }
     #[test]
     fn import_retains_unknown_fields_and_does_not_change_original() {
@@ -1996,6 +2615,32 @@ mod tests {
         let reopened = State::open(&path).unwrap();
         assert_eq!(reopened.snapshot(), saved);
         assert_eq!(fs::read(&path).unwrap(), published);
+
+        let same_source =
+            json!({"id":"duplicate-stop","op":"stop","environmentId":"a/b","threadId":"c"});
+        assert!(
+            reopened
+                .save_pending("a/b", PendingLane::Stop, same_source)
+                .is_err()
+        );
+        let fresh_stop =
+            json!({"id":"new-stop","op":"stop","environmentId":"a/b","threadId":"independent"});
+        let fresh_send =
+            json!({"id":"new-send","op":"send","environmentId":"a/b","threadId":"independent"});
+        reopened
+            .save_pending("a/b", PendingLane::Stop, fresh_stop)
+            .unwrap();
+        reopened
+            .save_pending("a/b", PendingLane::Ordinary, fresh_send.clone())
+            .unwrap();
+        assert_eq!(
+            reopened.pending_exact("a/b", PendingLane::Ordinary, "original-stop"),
+            Some(original["pending"]["a/b"].clone()),
+        );
+        assert_eq!(
+            reopened.pending_for_thread("a/b", "independent", PendingLane::Ordinary),
+            Some(fresh_send),
+        );
     }
 
     #[test]
@@ -2128,8 +2773,18 @@ mod tests {
             state.recovery_lane("env", "same-id"),
             Some(PendingLane::Ordinary)
         );
+        assert!(
+            state
+                .save_pending("env", PendingLane::Stop, stop.clone())
+                .is_err()
+        );
+        // Files produced before thread-scoped recovery could already contain
+        // both lanes with a colliding ID. Preserve both and refuse replay.
         state
-            .save_pending("env", PendingLane::Stop, stop.clone())
+            .update(|saved| {
+                saved["pendingStops"]["env"] = stop.clone();
+                Ok(())
+            })
             .unwrap();
         assert_eq!(state.recovery_lane("env", "same-id"), None);
         assert_eq!(state.pending("env", PendingLane::Ordinary), Some(send));

@@ -2,7 +2,7 @@
 
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
-use slt::{Context, Style, palette::tailwind};
+use slt::{Context, Style};
 use std::{
     collections::{HashSet, VecDeque},
     sync::Arc,
@@ -18,7 +18,7 @@ const MAX_GROUPS: usize = 32;
 const MAX_LABEL_CELLS: usize = 256;
 const MAX_CANVAS_ROWS: usize = 600;
 const MAX_CANVAS_CELLS: usize = 120_000;
-const MAX_CACHE_ENTRIES: usize = 24;
+const MAX_CACHE_ENTRIES: usize = crate::projection::MAX_ROWS;
 const AMBIENT_OVERRIDES: &[&str] = &[
     "TERMIFLOW_OPTIMIZE_RENDER",
     "TERMIFLOW_DISABLE_PORTALS",
@@ -49,7 +49,7 @@ pub fn content_revision(content: &str) -> String {
 struct CacheKey {
     source: String,
     revision: String,
-    content: String,
+    content: Arc<str>,
     geometry: Geometry,
     runtime: String,
 }
@@ -61,7 +61,7 @@ struct Document {
 
 #[derive(Debug)]
 enum Part {
-    Markdown(String),
+    Markdown(Vec<MarkdownBlock>),
     Mermaid {
         offset: usize,
         original: String,
@@ -132,8 +132,8 @@ impl Cache {
         ctx.container().w(geometry.width.max(1)).gap(0).col(|ctx| {
             for part in &document.parts {
                 match part {
-                    Part::Markdown(markdown) => {
-                        draw_markdown(ctx, markdown, geometry.width);
+                    Part::Markdown(blocks) => {
+                        draw_markdown_blocks(ctx, blocks, geometry.width);
                     }
                     Part::Mermaid {
                         offset,
@@ -145,6 +145,7 @@ impl Cache {
                         let warnings = rendered
                             .as_ref()
                             .map_or(&[][..], |diagram| diagram.warnings.as_slice());
+                        let theme = *ctx.theme();
                         ctx.container().wrap().row(|ctx| {
                             ctx.text(if rendered.is_err() {
                                 "Diagram source"
@@ -155,9 +156,9 @@ impl Cache {
                             })
                             .fg(
                                 if warnings.is_empty() && rendered.is_ok() {
-                                    tailwind::CYAN.c300
+                                    theme.text_dim
                                 } else {
-                                    tailwind::AMBER.c300
+                                    theme.warning
                                 },
                             );
                             if ctx
@@ -192,7 +193,7 @@ impl Cache {
                             }
                             Err(reason) => {
                                 ctx.text(format!("Source · {reason}"))
-                                    .fg(tailwind::AMBER.c300)
+                                    .fg(theme.warning)
                                     .wrap();
                             }
                         }
@@ -201,7 +202,7 @@ impl Cache {
                                 .dim()
                                 .wrap();
                             for warning in warnings {
-                                ctx.text(warning).fg(tailwind::AMBER.c300).wrap();
+                                ctx.text(warning).fg(theme.warning).wrap();
                             }
                             draw_source(ctx, original, geometry.width);
                         }
@@ -223,18 +224,13 @@ impl Cache {
         geometry: Geometry,
     ) -> Arc<Document> {
         let runtime = RuntimeInputs::capture();
-        let key = CacheKey {
-            source: source.into(),
-            revision: revision.into(),
-            content: content_revision(markdown),
-            geometry,
-            runtime: runtime.fingerprint.clone(),
-        };
-        if let Some(index) = self
-            .entries
-            .iter()
-            .position(|(candidate, _)| candidate == &key)
-        {
+        if let Some(index) = self.entries.iter().position(|(key, _)| {
+            key.source == source
+                && key.revision == revision
+                && key.geometry == geometry
+                && key.runtime == runtime.fingerprint
+                && key.content.as_ref() == markdown
+        }) {
             let entry = self
                 .entries
                 .remove(index)
@@ -244,6 +240,13 @@ impl Cache {
             return document;
         }
         let document = Arc::new(prepare_document(markdown, geometry, &runtime));
+        let key = CacheKey {
+            source: source.into(),
+            revision: revision.into(),
+            content: Arc::from(markdown),
+            geometry,
+            runtime: runtime.fingerprint,
+        };
         self.entries.push_back((key, Arc::clone(&document)));
         while self.entries.len() > MAX_CACHE_ENTRIES {
             self.entries.pop_front();
@@ -252,120 +255,162 @@ impl Cache {
     }
 }
 
-/// Render Markdown within an allocated pane. SLT retains ordinary inline links;
-/// the existing table library supplies cell wrapping without another renderer.
+/// Render Markdown within an allocated pane. SLT retains inline links and
+/// tui-markdown supplies table layout.
 pub fn draw_markdown(ctx: &mut Context, markdown: &str, width: u32) {
     let width = width.max(1);
-    ctx.container().w(width).gap(0).col(|ctx| {
-        let mut preceding = 0;
-        let mut depth = 0usize;
-        let mut block: Option<(usize, usize, TagEnd)> = None;
-        let mut code = String::new();
-        for (event, range) in Parser::new_ext(markdown, Options::ENABLE_TABLES).into_offset_iter() {
-            match event {
-                Event::Start(tag) => {
-                    if block.is_none()
-                        && matches!(
-                            tag,
-                            Tag::CodeBlock(_)
-                                | Tag::Heading { .. }
-                                | Tag::BlockQuote(_)
-                                | Tag::Table(_)
-                        )
-                    {
-                        block = Some((range.start, depth, tag.to_end()));
-                        code.clear();
-                    }
-                    depth += 1;
+    draw_markdown_blocks(ctx, &prepare_markdown(markdown, width), width);
+}
+
+#[derive(Debug)]
+enum MarkdownBlock {
+    Inline(String),
+    Heading(String),
+    Quote(Vec<MarkdownBlock>),
+    Code(Vec<String>),
+    Table(String),
+}
+
+fn prepare_markdown(markdown: &str, width: u32) -> Vec<MarkdownBlock> {
+    let mut blocks = Vec::new();
+    let mut preceding = 0;
+    let mut depth = 0usize;
+    let mut block: Option<(usize, usize, TagEnd)> = None;
+    let mut code = String::new();
+    for (event, range) in Parser::new_ext(markdown, Options::ENABLE_TABLES).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if block.is_none()
+                    && matches!(
+                        tag,
+                        Tag::CodeBlock(_)
+                            | Tag::Heading { .. }
+                            | Tag::BlockQuote(_)
+                            | Tag::Table(_)
+                    )
+                {
+                    block = Some((range.start, depth, tag.to_end()));
+                    code.clear();
                 }
-                Event::Text(text) if matches!(block, Some((_, _, TagEnd::CodeBlock))) => {
-                    code.push_str(&text)
-                }
-                Event::End(_) => {
-                    depth = depth.saturating_sub(1);
-                    if block.as_ref().is_some_and(|(_, level, _)| *level == depth) {
-                        let (start, _, kind) = block.take().expect("matching block was present");
-                        if preceding < start {
-                            ctx.markdown(&markdown[preceding..start]);
-                        }
-                        let source = &markdown[start..range.end];
-                        match kind {
-                            TagEnd::CodeBlock => draw_source(ctx, &code, width),
-                            TagEnd::Heading(_) => {
-                                // Retain the original inline syntax and destinations; only
-                                // the block marker is replaced by the pane's heading colour.
-                                let mut start = source.len();
-                                let mut end = 0;
-                                for (event, range) in Parser::new(source).into_offset_iter() {
-                                    if !matches!(
-                                        event,
-                                        Event::Start(Tag::Heading { .. })
-                                            | Event::End(TagEnd::Heading(_))
-                                    ) {
-                                        start = start.min(range.start);
-                                        end = end.max(range.end);
-                                    }
-                                }
-                                let mut theme = *ctx.theme();
-                                theme.text = theme.primary;
-                                ctx.container().w(width).gap(0).theme(theme).col(|ctx| {
-                                    ctx.markdown(source.get(start..end).unwrap_or_default());
-                                });
-                            }
-                            TagEnd::BlockQuote(_) => {
-                                let text = source
-                                    .lines()
-                                    .map(|line| {
-                                        let mut body = line.trim_start();
-                                        while let Some(rest) = body.strip_prefix('>') {
-                                            body =
-                                                rest.strip_prefix(' ').unwrap_or(rest).trim_start();
-                                        }
-                                        body
-                                    })
-                                    .collect::<Vec<_>>()
-                                    .join("\n");
-                                let mut theme = *ctx.theme();
-                                theme.text = theme.text_dim;
-                                ctx.container().w(width).gap(0).theme(theme).col(|ctx| {
-                                    draw_markdown(ctx, &text, width);
-                                });
-                            }
-                            TagEnd::Table => draw_table(ctx, source, width),
-                            _ => unreachable!("only bounded Markdown blocks are captured"),
-                        }
-                        preceding = range.end;
-                    }
-                }
-                _ => {}
+                depth += 1;
             }
+            Event::Text(text) if matches!(block, Some((_, _, TagEnd::CodeBlock))) => {
+                code.push_str(&text)
+            }
+            Event::End(_) => {
+                depth = depth.saturating_sub(1);
+                if let Some((start, _, kind)) = block.take_if(|(_, level, _)| *level == depth) {
+                    if preceding < start {
+                        blocks.push(MarkdownBlock::Inline(markdown[preceding..start].into()));
+                    }
+                    let source = &markdown[start..range.end];
+                    let block = match kind {
+                        TagEnd::CodeBlock => MarkdownBlock::Code(source_lines(&code, width)),
+                        TagEnd::Heading(_) => {
+                            let mut first = source.len();
+                            let mut last = 0;
+                            for (event, range) in Parser::new(source).into_offset_iter() {
+                                if !matches!(
+                                    event,
+                                    Event::Start(Tag::Heading { .. })
+                                        | Event::End(TagEnd::Heading(_))
+                                ) {
+                                    first = first.min(range.start);
+                                    last = last.max(range.end);
+                                }
+                            }
+                            MarkdownBlock::Heading(
+                                source.get(first..last).unwrap_or_default().into(),
+                            )
+                        }
+                        TagEnd::BlockQuote(_) => {
+                            let text = source
+                                .lines()
+                                .map(|line| {
+                                    let mut text = line.trim_start();
+                                    while let Some(rest) = text.strip_prefix('>') {
+                                        text = rest.strip_prefix(' ').unwrap_or(rest).trim_start();
+                                    }
+                                    text
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n");
+                            MarkdownBlock::Quote(prepare_markdown(&text, width))
+                        }
+                        TagEnd::Table => MarkdownBlock::Table(source.into()),
+                        _ => unreachable!("only bounded Markdown blocks are captured"),
+                    };
+                    blocks.push(block);
+                    preceding = range.end;
+                }
+            }
+            _ => {}
         }
-        if preceding < markdown.len() {
-            ctx.markdown(&markdown[preceding..]);
+    }
+    if preceding < markdown.len() {
+        blocks.push(MarkdownBlock::Inline(markdown[preceding..].into()));
+    }
+    blocks
+}
+
+fn draw_markdown_blocks(ctx: &mut Context, blocks: &[MarkdownBlock], width: u32) {
+    ctx.container().w(width).gap(0).col(|ctx| {
+        for block in blocks {
+            match block {
+                MarkdownBlock::Inline(text) => {
+                    ctx.markdown(text);
+                }
+                MarkdownBlock::Heading(text) => {
+                    let mut theme = *ctx.theme();
+                    theme.text = theme.primary;
+                    ctx.container().w(width).gap(0).theme(theme).col(|ctx| {
+                        ctx.markdown(text);
+                    });
+                }
+                MarkdownBlock::Quote(blocks) => {
+                    let mut theme = *ctx.theme();
+                    theme.text = theme.text_dim;
+                    ctx.container().w(width).gap(0).theme(theme).col(|ctx| {
+                        draw_markdown_blocks(ctx, blocks, width);
+                    });
+                }
+                MarkdownBlock::Code(lines) => draw_source_lines(ctx, lines, width),
+                MarkdownBlock::Table(text) => draw_table(ctx, text, width),
+            }
         }
     });
 }
 
 fn draw_source(ctx: &mut Context, source: &str, width: u32) {
+    draw_source_lines(ctx, &source_lines(source, width), width);
+}
+
+fn draw_source_lines(ctx: &mut Context, lines: &[String], width: u32) {
     let style = Style::new().fg(ctx.theme().accent);
+    for line in lines {
+        ctx.styled(if line.is_empty() { " " } else { line }, style)
+            .w(width.max(1))
+            .h(1);
+    }
+}
+
+fn source_lines(source: &str, width: u32) -> Vec<String> {
+    let mut out = Vec::new();
     for logical in source.split('\n') {
         let mut line = String::new();
         let mut cells = 0;
         for grapheme in logical.graphemes(true) {
             let count = UnicodeWidthStr::width(grapheme) as u32;
             if cells + count > width.max(1) && !line.is_empty() {
-                ctx.styled(std::mem::take(&mut line), style)
-                    .w(width.max(1))
-                    .h(1);
+                out.push(std::mem::take(&mut line));
                 cells = 0;
             }
             line.push_str(grapheme);
             cells += count;
         }
-        ctx.styled(if line.is_empty() { " ".into() } else { line }, style)
-            .w(width.max(1))
-            .h(1);
+        out.push(line);
     }
+    out
 }
 
 fn table_rows(markdown: &str) -> Vec<Vec<&str>> {
@@ -484,7 +529,10 @@ fn prepare_document(markdown: &str, geometry: Geometry, runtime: &RuntimeInputs)
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((start, code)) = fence.take() {
                     if start > preceding {
-                        parts.push(Part::Markdown(markdown[preceding..start].into()));
+                        parts.push(Part::Markdown(prepare_markdown(
+                            &markdown[preceding..start],
+                            geometry.width,
+                        )));
                     }
                     let original = markdown[start..range.end].to_owned();
                     parts.push(Part::Mermaid {
@@ -499,7 +547,10 @@ fn prepare_document(markdown: &str, geometry: Geometry, runtime: &RuntimeInputs)
         }
     }
     if preceding < markdown.len() {
-        parts.push(Part::Markdown(markdown[preceding..].into()));
+        parts.push(Part::Markdown(prepare_markdown(
+            &markdown[preceding..],
+            geometry.width,
+        )));
     }
     Document { parts }
 }
@@ -838,6 +889,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn narrow_markdown_keeps_the_full_url_target() {
+        // Adapted from Codex OSS TUI wrapping.rs, Apache-2.0.
+        let url = "https://example.test/a-very-long-path-with-many-segments-and-query?x=1&y=2";
+        let mut backend = TestBackend::new(48, 10);
+        let source = format!("See [full release report]({url}) for verification.");
+        backend.render(|ctx| draw_markdown(ctx, &source, 20));
+        backend.assert_contains("verification.");
+        let (x, y) = backend
+            .find_text("full release")
+            .expect("wrapped link visible");
+        assert_eq!(backend.buffer().get(x, y).hyperlink.as_deref(), Some(url));
+        assert_eq!(source_lines(url, 20).concat(), url);
     }
 
     #[test]

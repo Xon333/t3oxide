@@ -1,5 +1,6 @@
 //! Admission, dispatch, and receipt handling for explicit native mutations.
 use super::*;
+use crate::state::DraftAcknowledgement;
 
 impl App {
     pub(super) fn mutate(
@@ -9,6 +10,10 @@ impl App {
         mut fields: Value,
         retry: Option<String>,
     ) -> Result<()> {
+        ensure!(
+            !self.is_read_only_pane(),
+            "Open a conversation pane to make changes"
+        );
         ensure!(profile < self.environments.len(), "Unknown mutation source");
         ensure!(fields.is_object(), "Invalid mutation payload");
         let env = self.environments[profile].clone();
@@ -20,14 +25,15 @@ impl App {
         } else {
             PendingLane::for_new_operation(op)
         };
-        let existing = self.state.pending(&env.environment_id, pending_lane);
-        ensure!(
-            existing.is_none()
-                || retry
-                    .as_ref()
-                    .is_some_and(|id| existing.as_ref().unwrap()["id"] == *id),
-            "This environment has an unresolved action. Open Recover before sending another."
-        );
+        let thread_id = string(&fields, "threadId");
+        if retry.is_none() {
+            ensure!(
+                self.state
+                    .pending_for_thread(&env.environment_id, &thread_id, pending_lane)
+                    .is_none(),
+                "This conversation has an unresolved action. Open Recovery before sending another."
+            );
+        }
         if pending_lane == PendingLane::Ordinary && retry.is_none() {
             self.flush_draft()?;
         }
@@ -164,19 +170,10 @@ impl App {
         record["id"] = json!(id);
         record["op"] = json!(op.name());
         record["environmentId"] = json!(env.environment_id);
+        let operation_lease = self.state.claim_operation(&record, pending_lane)?;
         if retry.is_some() {
-            ensure!(
-                existing.as_ref() == Some(&record),
-                "Recovery must retain the exact original payload and lane"
-            );
-        }
-        let lane = (env.environment_id.clone(), pending_lane);
-        {
-            let mut lanes = self.in_flight.lock().unwrap();
-            ensure!(
-                lanes.insert(lane.clone()),
-                "An action in this lane is awaiting acknowledgement"
-            );
+            self.state
+                .verify_pending(&env.environment_id, pending_lane, &id, &record)?;
         }
         let submitted_version = self.draft_version;
         let saved = if op == Mutation::Send && retry.is_none() {
@@ -194,14 +191,13 @@ impl App {
                 self.save_at = None;
             }
             saved
-        } else {
+        } else if retry.is_none() {
             self.state
                 .save_pending(&env.environment_id, pending_lane, record.clone())
+        } else {
+            Ok(())
         };
-        if let Err(error) = saved {
-            self.in_flight.lock().unwrap().remove(&lane);
-            return Err(error);
-        }
+        saved?;
         let active = self.active.as_ref().filter(|a| a.profile == profile);
         let reusable = active
             .and_then(|a| a.connection.as_ref())
@@ -211,7 +207,15 @@ impl App {
         let tx = self.tx.clone();
         let state = self.state.clone();
         let cache = self.draft_cache.clone();
-        let lanes = self.in_flight.clone();
+        let draft_lease = self
+            .draft_lease
+            .as_ref()
+            .filter(|_| {
+                self.active
+                    .as_ref()
+                    .is_some_and(|active| active.profile == profile && active.thread == thread_id)
+            })
+            .map(Arc::downgrade);
         if op == Mutation::Send
             && self
                 .active
@@ -299,32 +303,33 @@ impl App {
                             } else {
                                 String::new()
                             };
+                            let draft_lease =
+                                draft_lease.as_ref().and_then(std::sync::Weak::upgrade);
                             let mut cached = cache.lock().unwrap();
                             let key = ThreadIdentity::new(&env.environment_id, &thread);
-                            let preserved = if op == Mutation::Send {
+                            let preserved = if op == Mutation::Send && draft_lease.is_some() {
                                 cached
                                     .get(&key)
                                     .filter(|(version, _)| context.draft_version != Some(*version))
-                                    .map(|(_, text)| text.clone())
-                                    .or_else(|| {
-                                        retry
-                                            .is_some()
-                                            .then(|| state.draft(&env.environment_id, &thread))
-                                    })
+                                    .map(|(_, text)| text.as_str())
                             } else {
                                 None
                             };
                             // Receipt, recall, override retirement and newer human
                             // input commit together: no crash window between files.
-                            state.acknowledge_preserving_draft(
+                            state.acknowledge_operation(
                                 &env.environment_id,
                                 pending_lane,
                                 &id,
                                 &thread,
                                 &message,
-                                preserved.as_deref(),
+                                preserved.map_or(
+                                    DraftAcknowledgement::Preserve,
+                                    DraftAcknowledgement::Replace,
+                                ),
                             )?;
-                            if op == Mutation::Send
+                            if draft_lease.is_some()
+                                && op == Mutation::Send
                                 && let Some((version, text)) = cached.get_mut(&key)
                                 && context.draft_version == Some(*version)
                                 && text == &message
@@ -352,11 +357,14 @@ impl App {
             } else {
                 result
             };
-            lanes.lock().unwrap().remove(&lane);
+            drop(operation_lease);
             let result = result.map_err(|e| {
                 format!(
                     "{e:#}{}",
-                    if state.pending(&env.environment_id, pending_lane).is_some() {
+                    if state
+                        .pending_exact(&env.environment_id, pending_lane, &id)
+                        .is_some()
+                    {
                         " · original operation saved; Recover for explicit reconciliation"
                     } else {
                         ""

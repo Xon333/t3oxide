@@ -9,35 +9,37 @@ cargo build --locked --release
 ./target/release/t3oxide envs
 ./target/release/t3oxide
 ./target/release/t3oxide --env desk --thread THREAD_ID
-./target/release/t3oxide --mode b
+./target/release/t3oxide rex --env desk --thread THREAD_ID --title "Release hub"
 ```
 
 Use a current stable Rust toolchain (declared minimum 1.92), existing environment profiles and Node 22.4+ on adapter hosts. Remote profiles use existing OpenSSH routes. See [installation](NATIVE.md). Building does not install a client or restart T3.
 
-## Conversations and human questions
+## Work in Rex
 
-**A** combines Unread and Completed, with unread first. Completed means opened, inactive and unsettled. Running contains active work, needs input and failures; read state remains independent. Pins and the on-demand Settled explorer retain their native identity. Ordering follows meaningful native activity rather than token/tool churn. Native metadata supplies delegated-work visibility; absent evidence stays unknown.
+`t3oxide rex` opens or reuses the dedicated local Rex session. Use `--session` to name another workspace, `--client` to select a Rex display explicitly, and `--placement split|float` to choose where a conversation opens. Browse and Switch open native tabs. Selecting an already writable source focuses its existing pane by environment and thread ID. Rex owns tab placement, splits, floats, focus and close.
 
-Ctrl+F opens a live fuzzy switcher over loaded conversations, matching titles, projects, environments and IDs. Search T3 opens project-scoped native content search. Opening a conversation reuses its internal tab or adds one; every tab owns its autosaved prompt draft. Closing a tab retains its draft and recovery records. Model and effort controls use the current native catalog and provider identity.
+Browse starts with Fleet hubs, then sources that need attention, then collapsible projects. The hub shelf reads T3's `pinnedAt` and `pinOrderKey`. Point `T3OXIDE_HUB_ROUTING` at Fleet's existing manifest or place `hub-routing.json` alongside the profiles. Legacy navigation pins remain visible. Host labels appear where they identify otherwise equal titles.
 
-**B** lists actual native human questions by project. Select the source and answer its interactive native choices; Open in A retains the exact conversation. Answers autosave against the source/request revision and require explicit Submit. Success requires an acknowledged sequence plus matching environment, thread, request, revision and operation ID. Supporting Markdown and manually invoked Mermaid rendering remain available; they do not create requests or schedule work.
-
-Native T3 owns graphs, context, orchestration, queues and recovery. Saved launch forms, batch receipts and exact pending operations stay accessible for deliberate recovery. Outgoing messages use the reviewed human draft. Git history retains the former Rust implementations.
-
-T3/ChatGPT previews and native annotations are the default for UI feedback. A manually invoked image review in Rex remains a small independent utility: a local artifact, preserved comments and deliberate return to the original thread. It needs no Artifact Library API, permanent backend or automatic Finish.
-The revised presentation preferences live under `sltUi`; old presentation preferences remain recoverable without overriding this contract. Existing accounts, manual names, drafts and uncertain operations are preserved. Internal tabs are always available, including inside Rex.
+The transcript and composer stay primary at 60 columns and below. F3 opens Browse. F4 opens Details with one copy action for exact source identifiers. F5 opens Activity. In Rex these views use read-only native floats. The standalone terminal uses in-pane sheets and menus. Rex uses OSC 7501 records for working, needed input, completion and failure. Rex display preferences govern badges, its activity overlay and banners.
 
 ## Input
 
-Plain Enter inserts a newline. In Rex, Ctrl+Enter sends and Cmd+Enter opens a pane. Ctrl+] and Ctrl+\ are portable send alternatives. Ctrl+S requests Stop independently. Typing `/` opens completion. Esc retains unsent text, `//` stays literal, and paste stays literal. On configured Rex clients, use **Enter T3oxide Editing** for Mac selection and copy. Esc exits that client-wide mode.
+| Input | Action |
+| --- | --- |
+| Ctrl+F | Switch among loaded threads. Search T3 finds native content. |
+| F1 or Ctrl+P | Open Actions. Search for less frequent commands or Recovery. |
+| F2 or Ctrl+Y | Open the native question queue or requests on this conversation. |
+| Enter | Insert a newline in a draft. |
+| Ctrl+Enter or Ctrl+] | Send the reviewed draft. |
+| Ctrl+S | Stop the verified run and hold its native queue. |
 
-F1 opens the compact searchable Commands/keybind menu. F3 toggles conversation navigation, including in narrow terminals; F4 toggles context and F6 cycles the visible panes.
+Select Model to review the catalog and stage the model, effort and speed together before Apply. Typing `/` starts completion. Esc keeps unsent text, and bracketed paste stays literal. In configured Rex clients, **Enter T3oxide Editing** forwards Mac selection and copy keys. Cmd+Enter remains a Rex pane action.
 
-See [shortcuts](docs/shortcuts.md), [content controls and examples](docs/content-controls.md), [architecture and flow map](docs/architecture.md), [source reuse](docs/rust-source-reuse.md) and [verification](docs/rust-verification.md).
+[Shortcuts](docs/shortcuts.md) · [Architecture and flow map](docs/architecture.md) · [Source reuse](docs/rust-source-reuse.md) · [Verification](docs/rust-verification.md)
 
 ## Durable operations
 
-Drafts and journals remain in the client state file. Every mutation is saved with its exact operation ID and payload before dispatch. Disconnects never replay writes. Recover reconciles the original identity explicitly; an uncertain ordinary operation does not block Stop. Acknowledgement clears only the matching operation and submitted text, preserving newer edits. Exit detaches the client while native work continues.
+Each writable pane owns one exact draft. Independent panes share an atomic state file. Each mutation is saved with its exact operation ID and payload before dispatch. Recover reconciles that identity explicitly. Stop has a separate recovery lane. Acknowledgement clears the matching operation and preserves newer edits. Closing a pane saves human input and detaches while native work continues. [State and recovery](docs/state-recovery.md)
 
 ```sh
 scripts/check-rust.sh

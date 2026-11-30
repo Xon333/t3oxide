@@ -1,7 +1,10 @@
 //! Client projections and discoverable actions. Native facts remain native facts.
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 pub fn string(value: &Value, key: &str) -> String {
@@ -34,6 +37,81 @@ pub fn plain(value: &str) -> String {
 /// A conversation's widget key is local to the current profile set.
 pub(crate) fn thread_key(profile: usize, thread: &str) -> String {
     format!("{profile}\0{thread}")
+}
+
+/// Fleet's configured hub names, resolved against the native pin shelf.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct HubRouting {
+    hubs: BTreeMap<String, Hub>,
+    projects: BTreeMap<String, HubProject>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct Hub {
+    name: String,
+    project: String,
+    pin: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct HubProject {
+    id: String,
+    environment: Option<String>,
+}
+
+impl HubRouting {
+    /// Read Fleet's existing manifest through an explicit path or alongside the profiles.
+    pub fn load(environment_config: &Path) -> Result<Self> {
+        let path = match std::env::var_os("T3OXIDE_HUB_ROUTING") {
+            Some(path) => path.into(),
+            None => {
+                let path = environment_config.with_file_name("hub-routing.json");
+                if !path.try_exists()? {
+                    return Ok(Self::default());
+                }
+                path
+            }
+        };
+        Self::read(&path)
+    }
+
+    fn read(path: &Path) -> Result<Self> {
+        let mut routing: Self =
+            serde_json::from_slice(&crate::config::read_bounded(path, 64 * 1024)?)
+                .with_context(|| format!("decode Fleet hub manifest {}", path.display()))?;
+        for hub in routing.hubs.values_mut() {
+            hub.name = plain(&hub.name);
+            ensure!(
+                valid_id(&hub.name) && valid_id(&hub.pin),
+                "invalid Fleet hub name or pin title"
+            );
+            ensure!(
+                routing
+                    .projects
+                    .get(&hub.project)
+                    .is_some_and(|project| valid_id(&project.id)),
+                "Fleet hub refers to an invalid project"
+            );
+        }
+        Ok(routing)
+    }
+
+    /// Resolve the same project ID and pin title used by Fleet's hubPin lookup.
+    pub fn hub_name(&self, thread: &Thread, profile_id: &str) -> Option<&str> {
+        if !thread.pinned() {
+            return None;
+        }
+        self.hubs.values().find_map(|hub| {
+            let project = self.projects.get(&hub.project)?;
+            (thread.project_id == project.id
+                && thread.title == hub.pin
+                && project
+                    .environment
+                    .as_deref()
+                    .is_none_or(|environment| environment == profile_id))
+            .then_some(hub.name.as_str())
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -109,7 +187,44 @@ impl Thread {
         flag(self.inbox(), "settled")
     }
     pub fn pinned(&self) -> bool {
+        self.native_pinned() || self.navigation_pinned()
+    }
+    /// Native shelf membership and legacy navigation tags are independent.
+    pub fn native_pinned(&self) -> bool {
+        self.pin_field("pinnedAt").is_some()
+    }
+    pub fn navigation_pinned(&self) -> bool {
         flag(self.inbox(), "navigationPinned")
+    }
+    fn pin_field(&self, field: &str) -> Option<&str> {
+        self.inbox()[field].as_str().filter(|text| !text.is_empty())
+    }
+    fn pin_key(&self) -> Option<&str> {
+        if self.native_pinned() {
+            self.pin_field("pinOrderKey")
+        } else {
+            None
+        }
+    }
+    /// Preserve T3 shelf order, then append compatibility navigation pins.
+    pub fn pin_order(&self, other: &Self) -> Ordering {
+        // Ported from T3 Code's sortPinnedThreadsByOrderKey
+        // (packages/client-runtime/src/state/threadSort.ts, MIT, see NOTICE).
+        let created = |row: &Self| {
+            row.raw["createdAt"]
+                .as_str()
+                .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
+        };
+        let native = other.native_pinned().cmp(&self.native_pinned());
+        native
+            .then_with(|| match (self.pin_key(), other.pin_key()) {
+                (Some(left), Some(right)) => left.cmp(right),
+                (Some(_), None) => Ordering::Less,
+                (None, Some(_)) => Ordering::Greater,
+                (None, None) => created(other).cmp(&created(self)),
+            })
+            .then_with(|| self.id.cmp(&other.id))
+            .then_with(|| self.profile.cmp(&other.profile))
     }
     pub fn working(&self) -> bool {
         !self.attention()
@@ -123,6 +238,14 @@ impl Thread {
     }
     pub fn attention(&self) -> bool {
         self.inbox()["pendingRequestCount"].as_u64().unwrap_or(0) > 0
+            || flag(self.inbox(), "pendingChildRequest")
+            || flag(self.inbox(), "pendingReview")
+            || self.status == "failed"
+    }
+    /// The attention shelf carries recorded requests, review, and failure.
+    pub fn needs_you(&self) -> bool {
+        self.inbox()["pendingRequestCount"].as_u64().unwrap_or(0) > 0
+            && self.inbox()["pendingRequestType"] != "auth_refresh"
             || flag(self.inbox(), "pendingChildRequest")
             || flag(self.inbox(), "pendingReview")
             || self.status == "failed"
@@ -232,6 +355,8 @@ impl Thread {
     }
     pub fn matches_lane(&self, lane: &str) -> bool {
         match lane {
+            "Browse" => !self.reviewed() || self.pinned() || self.needs_you(),
+            "Needs you" => self.needs_you(),
             "Open" | "Unread / Completed" => !self.reviewed() && !self.running(),
             "Running" => self.running(),
             "Pins" => self.pinned(),
@@ -260,6 +385,7 @@ pub struct ThreadPage {
     pub search: bool,
     pub query: String,
     pub navigation_pins_only: bool,
+    pub browse_priority: bool,
 }
 impl ThreadPage {
     pub fn parse(profile: usize, value: Value) -> Result<Self> {
@@ -293,6 +419,7 @@ impl ThreadPage {
             search: flag(&value, "serverSearch"),
             query: string(&value, "_clientQuery"),
             navigation_pins_only: flag(&value, "navigationPinsOnly"),
+            browse_priority: flag(&value, "_clientBrowsePriority"),
         })
     }
 }
@@ -329,9 +456,23 @@ pub fn visible_threads_with_unread(
     unread: &HashSet<String>,
 ) -> Vec<(usize, usize)> {
     let q = query.trim().to_lowercase();
-    let priority = matches!(lane, "Open" | "Unread / Completed");
-    let same_read_group = |a: usize, b: usize| {
-        !priority || unread.contains(&threads[a].key()) == unread.contains(&threads[b].key())
+    let browse = lane == "Browse";
+    let priority = matches!(lane, "Browse" | "Open" | "Unread / Completed");
+    let is_unread: Vec<_> = threads
+        .iter()
+        .map(|thread| priority && unread.contains(&thread.key()))
+        .collect();
+    let shelf = |t: &Thread| {
+        if (browse || lane == "Pins") && t.pinned() {
+            0
+        } else if browse && t.needs_you() {
+            1
+        } else {
+            2
+        }
+    };
+    let shared_project_tree = |a: usize, b: usize| {
+        shelf(&threads[a]) == 2 && shelf(&threads[b]) == 2 && is_unread[a] == is_unread[b]
     };
     let by_id: HashMap<(usize, &str), usize> = threads
         .iter()
@@ -360,14 +501,20 @@ pub fn visible_threads_with_unread(
             t.kind() != "subagent"
                 || t.parent()
                     .and_then(|id| by_id.get(&(t.profile, id)))
-                    .is_none_or(|p| !eligible.contains(p) || !same_read_group(*i, *p))
+                    .is_none_or(|p| !eligible.contains(p) || !shared_project_tree(*i, *p))
         })
         .collect();
     let sort = |a: &usize, b: &usize| {
-        (priority && unread.contains(&threads[*b].key()))
-            .cmp(&(priority && unread.contains(&threads[*a].key())))
-            .then_with(|| threads[*b].activity_at().cmp(threads[*a].activity_at()))
-            .then_with(|| threads[*a].key().cmp(&threads[*b].key()))
+        let (left, right) = (&threads[*a], &threads[*b]);
+        shelf(left).cmp(&shelf(right)).then_with(|| {
+            if shelf(left) == 0 {
+                return left.pin_order(right);
+            }
+            is_unread[*b]
+                .cmp(&is_unread[*a])
+                .then_with(|| right.activity_at().cmp(left.activity_at()))
+                .then_with(|| (left.profile, &left.id).cmp(&(right.profile, &right.id)))
+        })
     };
     roots.sort_by(sort);
     let mut children: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -377,7 +524,7 @@ pub fn visible_threads_with_unread(
             && let Some(p) = t
                 .parent()
                 .and_then(|id| by_id.get(&(t.profile, id)))
-                .filter(|p| eligible.contains(p) && same_read_group(*i, **p))
+                .filter(|p| eligible.contains(p) && shared_project_tree(*i, **p))
         {
             children.entry(*p).or_default().push(*i);
         }
@@ -445,7 +592,7 @@ pub const ACTIONS: &[Action] = &[
     },
     Action {
         name: "new",
-        label: "New conversation",
+        label: "New",
         description: "Choose native project and defaults; review before creating",
         key: "",
     },
@@ -463,8 +610,8 @@ pub const ACTIONS: &[Action] = &[
     },
     Action {
         name: "views",
-        label: "Conversation tabs",
-        description: "Unread and Completed, Running, Pins and Settled",
+        label: "Conversation filters",
+        description: "Browse, unread, active, pinned and settled",
         key: "",
     },
     Action {
@@ -493,7 +640,7 @@ pub const ACTIONS: &[Action] = &[
     },
     Action {
         name: "search",
-        label: "Switch conversation",
+        label: "Switch",
         description: "Find loaded conversations; Search T3 for more",
         key: "Ctrl+F",
     },
@@ -520,6 +667,12 @@ pub const ACTIONS: &[Action] = &[
         label: "Pending requests",
         description: "Review exact native approval or question revisions",
         key: "Ctrl+Y",
+    },
+    Action {
+        name: "needs-you",
+        label: "Needs you",
+        description: "Find native questions, approvals, and failures across projects",
+        key: "F2",
     },
     Action {
         name: "send",
@@ -553,9 +706,9 @@ pub const ACTIONS: &[Action] = &[
     },
     Action {
         name: "activity",
-        label: "Tools and activity",
+        label: "Activity",
         description: "Inspect bounded tool source, arguments and results",
-        key: "",
+        key: "F5",
     },
     Action {
         name: "review",
@@ -589,26 +742,14 @@ pub const ACTIONS: &[Action] = &[
     },
     Action {
         name: "pin",
-        label: "Pin / unpin conversation",
-        description: "Use the current native revision",
+        label: "Navigation pin",
+        description: "Toggle the compatibility navigation tag using the current native revision",
         key: "",
     },
     Action {
         name: "model",
         label: "Model",
-        description: "Choose from the native catalog",
-        key: "",
-    },
-    Action {
-        name: "effort",
-        label: "Effort",
-        description: "Choose reasoning effort for this conversation",
-        key: "",
-    },
-    Action {
-        name: "speed",
-        label: "Service tier",
-        description: "Choose a native service tier",
+        description: "Choose model, reasoning effort and speed from the native catalog",
         key: "",
     },
     Action {
@@ -655,8 +796,8 @@ pub const ACTIONS: &[Action] = &[
     },
     Action {
         name: "recover",
-        label: "Unconfirmed actions",
-        description: "Check actions whose acceptance is unknown",
+        label: "Recovery",
+        description: "Reconcile pending or unconfirmed operations by original identity",
         key: "",
     },
     Action {
@@ -678,27 +819,33 @@ pub const ACTIONS: &[Action] = &[
         key: "",
     },
     Action {
-        name: "sidebar",
-        label: "Toggle conversation sidebar",
-        description: "Show or hide the conversation list",
+        name: "browse",
+        label: "Browse",
+        description: "Open pinned hubs, requests and projects",
         key: "F3",
     },
     Action {
-        name: "inspector",
-        label: "Toggle context",
-        description: "Show or hide the source context",
+        name: "details",
+        label: "Details",
+        description: "Inspect and copy the exact conversation source",
         key: "F4",
     },
     Action {
-        name: "focus-next",
-        label: "Cycle panes",
-        description: "Move focus between navigation, transcript and prompt",
-        key: "F6 | Shift+F6",
+        name: "rex-tab",
+        label: "Open in Rex tab",
+        description: "Focus the highlighted conversation or open a new tab",
+        key: "",
     },
     Action {
-        name: "theme",
-        label: "Appearance",
-        description: "Terminal, violet, cyan or lime",
+        name: "rex-split",
+        label: "Open in Rex split",
+        description: "Focus the highlighted conversation or open a native split",
+        key: "",
+    },
+    Action {
+        name: "rex-float",
+        label: "Open in Rex float",
+        description: "Focus the highlighted conversation or open a native float",
         key: "",
     },
     Action {
@@ -727,7 +874,7 @@ pub const ACTIONS: &[Action] = &[
     },
     Action {
         name: "find",
-        label: "Find in loaded messages",
+        label: "Find",
         description: "Search the current bounded transcript page",
         key: "",
     },
@@ -787,12 +934,178 @@ pub const ACTIONS: &[Action] = &[
     },
 ];
 
+/// Local context for the first screen of the action picker.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ActionContext {
+    pub conversation: bool,
+    pub requests: bool,
+    pub running: bool,
+    pub recovery: bool,
+}
+
+/// Recommend a short list on open, or search the action index.
+pub fn ranked_actions(query: &str, context: ActionContext) -> Vec<usize> {
+    use nucleo_matcher::{
+        Config, Matcher, Utf32Str,
+        pattern::{AtomKind, CaseMatching, Normalization, Pattern},
+    };
+    let query = query.trim().trim_start_matches('/');
+    if query.is_empty() {
+        return recommended_actions(context);
+    }
+    let pattern = Pattern::new(
+        query,
+        CaseMatching::Ignore,
+        Normalization::Smart,
+        AtomKind::Fuzzy,
+    );
+    let mut matcher = Matcher::new(Config::DEFAULT);
+    let mut scratch = Vec::new();
+    let mut matches: Vec<_> = ACTIONS
+        .iter()
+        .enumerate()
+        .filter(|(_, action)| !matches!(action.name, "commands" | "help"))
+        .filter_map(|(index, action)| {
+            let text = format!(
+                "{} {} {} {}",
+                action.name, action.label, action.description, action.key
+            );
+            pattern
+                .score(Utf32Str::new(&text, &mut scratch), &mut matcher)
+                .map(|score| (action.name != query, std::cmp::Reverse(score), index))
+        })
+        .collect();
+    matches.sort_unstable();
+    matches.truncate(12);
+    matches.into_iter().map(|(_, _, index)| index).collect()
+}
+
+/// Slash names complete by prefix using the same action index as the picker.
+pub fn slash_actions(prefix: &str, context: ActionContext) -> Vec<usize> {
+    if prefix.is_empty() {
+        return recommended_actions(context);
+    }
+    ACTIONS
+        .iter()
+        .enumerate()
+        .filter(|(_, action)| action.name.starts_with(prefix))
+        .map(|(index, _)| index)
+        .take(12)
+        .collect()
+}
+
+fn recommended_actions(context: ActionContext) -> Vec<usize> {
+    [
+        ("search", true),
+        ("new", true),
+        ("find", context.conversation),
+        ("model", context.conversation),
+        ("requests", context.requests),
+        ("stop", context.running),
+        ("recover", context.recovery),
+        ("browse", true),
+        ("needs-you", true),
+        ("details", context.conversation),
+        ("activity", context.conversation),
+    ]
+    .into_iter()
+    .filter(|(_, visible)| *visible)
+    .filter_map(|(name, _)| ACTIONS.iter().position(|action| action.name == name))
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
     fn thread(profile: usize, id: &str, parent: Option<&str>) -> Thread {
         Thread::parse(profile,json!({"id":id,"title":id,"lineage":{"parentThreadId":parent,"relationshipToParent":parent.map(|_|"subagent")},"inbox":{"settled":false}})).unwrap()
+    }
+
+    #[test]
+    fn hub_titles_bind_only_to_a_pinned_thread_in_the_configured_project() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("hub-routing.json");
+        std::fs::write(
+            &path,
+            r#"{"hubs":{"sample":{"name":"Work","project":"fleet","pin":"Fleet Hub"}},
+                "projects":{"fleet":{"id":"project-a","environment":"desk","path":"/ignored"}}}"#,
+        )
+        .unwrap();
+        let hubs = HubRouting::read(&path).unwrap();
+        let mut row = Thread::parse(
+            0,
+            json!({"id":"hub","title":"Fleet Hub","projectId":"project-a",
+                "inbox":{"pinnedAt":"2026-11-29T14:00:00Z"}}),
+        )
+        .unwrap();
+        assert_eq!(hubs.hub_name(&row, "desk"), Some("Work"));
+        assert_eq!(hubs.hub_name(&row, "server"), None);
+        row.project_id = "project-b".into();
+        assert_eq!(hubs.hub_name(&row, "desk"), None);
+        row.project_id = "project-a".into();
+        row.raw["inbox"]["pinnedAt"] = Value::Null;
+        assert_eq!(hubs.hub_name(&row, "desk"), None);
+        row.raw["inbox"]["navigationPinned"] = json!(true);
+        assert_eq!(hubs.hub_name(&row, "desk"), Some("Work"));
+    }
+
+    #[test]
+    fn browse_keeps_native_pin_order_and_reaches_attention_under_collapsed_parents() {
+        let mut rows = vec![
+            thread(0, "parent", None),
+            thread(0, "legacy", Some("parent")),
+            thread(0, "later-key", None),
+            thread(0, "early-key", None),
+            thread(0, "needs-you", Some("parent")),
+            thread(0, "closed", None),
+        ];
+        rows[1].raw["inbox"] = json!({"navigationPinned":true,"settled":true});
+        for (index, key) in [(2, "t"), (3, "g")] {
+            rows[index].raw["inbox"] = json!({"pinnedAt":"2026-11-29T14:00:00Z","pinOrderKey":key});
+        }
+        rows[4].raw["inbox"] = json!({"pendingRequestCount":1,"pendingRequestType":"user_input"});
+        rows[5].raw["inbox"] = json!({"settled":true});
+        assert_eq!(
+            visible_threads(&rows, "", "Browse", "all", None, &HashSet::new()),
+            vec![(3, 0), (2, 0), (1, 0), (4, 0), (0, 0)]
+        );
+        rows[4].raw["inbox"]["pendingRequestType"] = json!("auth_refresh");
+        assert_eq!(
+            visible_threads(&rows, "", "Needs you", "all", None, &HashSet::new()),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn palette_shows_recovery_only_when_available_or_searched() {
+        let context = ActionContext::default();
+        let names = |indices: Vec<usize>| {
+            indices
+                .into_iter()
+                .map(|index| ACTIONS[index].name)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names(ranked_actions("", context)),
+            ["search", "new", "browse", "needs-you"]
+        );
+        let full_context = ActionContext {
+            conversation: true,
+            running: true,
+            recovery: true,
+            requests: false,
+        };
+        let recommendations = names(ranked_actions("", full_context));
+        assert_eq!(recommendations[..4], ["search", "new", "find", "model"]);
+        assert!(recommendations.contains(&"recover"));
+        assert!(recommendations.contains(&"stop"));
+        assert_eq!(names(ranked_actions("recover", context))[0], "recover");
+        assert_eq!(
+            names(slash_actions("reco", context)),
+            ["recover", "reconnect"]
+        );
+        assert!(ranked_actions("conversation", context).len() <= 12);
     }
     #[test]
     fn running_honors_native_background_work_and_older_adapter_fallback() {
