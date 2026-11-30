@@ -13,7 +13,7 @@ from pathlib import Path
 import tempfile
 import time
 
-from rust_terminal import ENTER, ESC, Terminal, fixture, native_payloads, private_json, wait_file
+from rust_terminal import DOWN, ENTER, ESC, Terminal, fixture, native_payloads, private_json, wait_file
 
 CTRL_ENTER = b"\x1b[13;5:1u\x1b[13;5:3u"
 
@@ -54,9 +54,7 @@ def slash_identity_recovery(binary, directory):
                 click(terminal, "Copy saved text")
                 expected = b"\x1b]52;c;" + base64.b64encode(original.encode())
                 terminal.wait_bytes(expected)
-            terminal.wait("Prompt")
-            prompt_row, prompt_line = next((row, line) for row, line in enumerate(terminal.lines) if "Prompt" in line)
-            terminal.click(prompt_line.index("Prompt") + 1, prompt_row + 2)
+            click_composer(terminal)
             terminal.paste(draft)
             wait_file(terminal, first["state"], lambda saved:
                       saved.get("drafts", {}).get(draft_key(environment, thread)) == draft)
@@ -135,6 +133,21 @@ def commands_pointer_and_copy(binary, directory):
         for label in ["Browse", "Fixture project", "Actions", "Stop"]:
             terminal.wait(label)
         assert "[ Stop ]" not in terminal.text
+        click(terminal, "[ fixture-model ]")
+        terminal.wait("Reasoning: Medium")
+        terminal.send(ESC)
+        click(terminal, "[ medium ]")
+        terminal.wait("Effort")
+        terminal.send(ESC)
+        click(terminal, "[ Delivery · Auto ]")
+        terminal.wait("Native automatic delivery")
+        terminal.send(DOWN + ENTER)
+        terminal.wait("[ Delivery · Queue ]")
+        click(terminal, "[ Delivery · Queue ]")
+        terminal.wait("Native automatic delivery")
+        terminal.send(ENTER)
+        terminal.wait("[ Delivery · Auto ]")
+        assert not native_payloads(paths), "opening settings and changing delivery must not send a draft"
         terminal.command("env")
         terminal.wait("Environment scope")
         terminal.wait("All environments")
@@ -156,7 +169,7 @@ def commands_pointer_and_copy(binary, directory):
                           value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "/help")
         assert not saved.get("pending") and not native_payloads(paths)
         # Forwarded Control Press+Release must reach a selected focused textarea.
-        click(terminal, "Prompt")
+        click_composer(terminal)
         terminal.send(b"\x1b[97;5:1u\x1b[97;5:3u\x1b[99;5:1u\x1b[99;5:3u")
         assert terminal.process.poll() is None
         expected = b"\x1b]52;c;" + base64.b64encode(b"/help")
@@ -205,12 +218,26 @@ def commands_pointer_and_copy(binary, directory):
         assert terminal.close() == 0
     finally:
         terminal.close()
-    return ["searchable environment scope opens without dispatching a mutation",
+    return ["model, effort and delivery chips open their matching controls without sending",
+            "searchable environment scope opens without dispatching a mutation",
             "batched command Enter consumes without newline/send; compact controls and draft survive resize",
             "SLT keeps responsive panes and rejects the retired /layout command",
             "batched Ctrl+P/editor-keys/Enter opens compact key reference without changing draft",
             "focused Control select-all/copy Press+Release emits exact clipboard text; unselected Ctrl+C cannot exit",
             "send chord and pointer modal Continue retain exact edit/save/tail ordering"]
+
+
+QUILL = "✒"
+
+
+def composer_row(terminal):
+    terminal.wait(QUILL)
+    return next(row for row, line in enumerate(terminal.lines) if QUILL in line)
+
+
+def click_composer(terminal):
+    row = composer_row(terminal)
+    terminal.click(terminal.lines[row].index(QUILL) + 3, row + 1)
 
 
 def click(terminal, label, last=False):
@@ -313,18 +340,15 @@ def composer_and_transcript_reflow(binary, directory):
     def reading_rows():
         return re.findall(r"READ-\d{3}", terminal.text)
 
-    def prompt_top():
-        return next(row for row, line in enumerate(terminal.lines) if "Prompt" in line)
-
     draft = "\n".join(f"line-{row:02d} café e\u0301 日本語 👩\u200d💻  preserved  whitespace" for row in range(20)) + "\nLASTROW END"
     try:
         terminal.wait("TRANSCRIPT TAIL")
-        initial_top = prompt_top()
+        initial_top = composer_row(terminal)
         terminal.paste(draft)
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == draft)
         terminal.wait("LASTROW END")
-        assert prompt_top() < initial_top - 2, "pasted wrapped rows must grow the composer"
-        assert 12 <= terminal.rows - prompt_top() <= 18, "composer growth stays bounded to twelve editor rows plus chrome"
+        assert composer_row(terminal) < initial_top - 2, "pasted wrapped rows must grow the composer"
+        assert 12 <= terminal.rows - composer_row(terminal) <= 18, "composer growth stays bounded to twelve editor rows plus chrome"
         terminal.resize(80, 31)
         terminal.wait("LASTROW END")
         terminal.resize(120, 42)
@@ -378,8 +402,7 @@ def composer_and_transcript_reflow(binary, directory):
         terminal.send(b"\x1b[6~")
         assert reading_rows() != before, ("closing Commands after resize returns to transcript focus", before, reading_rows(), terminal.text)
         before = reading_rows()
-        row = prompt_top()
-        terminal.click(terminal.lines[row].index("Prompt") + 1, row + 2)
+        click_composer(terminal)
         terminal.send(b"\x1b[6~\x1b[B")
         assert reading_rows() == before, ("composer arrows and PageDown must not scroll the transcript", before, reading_rows(), terminal.text)
         terminal.paste("held under modal")
@@ -444,8 +467,7 @@ def concurrent_writable_processes(binary, directory):
     next_text = "An unsent draft from pane two"
     try:
         first.wait("Ready for review")
-        prompt_row = next(row for row, line in enumerate(first.lines, 1) if "Prompt" in line)
-        first.click(4, prompt_row + 1)
+        click_composer(first)
         first.send(original_text.encode() + CTRL_ENTER)
         original = saved_operation(wait_file(first, state, lambda value: saved_operation(value)))
         wait_file(first, paths["native"], lambda value: value.get("dropped"))
@@ -453,8 +475,7 @@ def concurrent_writable_processes(binary, directory):
 
         second = Terminal(binary, paths["config"], state, thread="thread-review", columns=65, rows=24)
         second.wait("Ready for review")
-        prompt_row, prompt_line = next((row, line) for row, line in enumerate(second.lines, 1) if "Prompt" in line)
-        second.click(prompt_line.index("Prompt") + 2, prompt_row + 1)
+        click_composer(second)
         duplicate = Terminal(binary, paths["config"], state, columns=48, rows=18)
         try:
             duplicate.wait("already has a")
@@ -479,8 +500,7 @@ def concurrent_writable_processes(binary, directory):
         pause.touch()
         first = Terminal(binary, paths["config"], state, columns=60, rows=22)
         first.wait("Ready for review")
-        prompt_row = next(row for row, line in enumerate(first.lines) if "Prompt" in line)
-        assert original_text in first.lines[prompt_row + 1]
+        assert original_text in first.lines[composer_row(first)]
         assert len(native_payloads(paths)) == 2, "reattaching must never replay an uncertain send"
         first.wait("Stop")
         assert "Refreshing native conversation metadata" in first.text
@@ -564,7 +584,11 @@ def browse_and_themes(binary, directory):
             assert f"Hub {index}" in terminal.lines[1 + index], terminal.text
         assert "Pinned threads" in terminal.text and "Ordinary pin 1" in terminal.text
         assert "Ordinary pin 4" not in terminal.text and "Failed fixture" not in terminal.text
-        assert terminal.screen.buffer[2][6].bg == "cyan"
+        active = terminal.screen.buffer[2]
+        assert active[0].data == "▎" and active[0].fg == "brightcyan"
+        assert active[6].bg == "black"
+        attention = next(row for row, line in enumerate(terminal.lines) if "Needs you (26)" in line)
+        assert terminal.screen.buffer[attention][4].fg == "brightbrown"
         assert terminal.screen.buffer[0][terminal.columns - 1].bg == "default"
 
         click(terminal, "More pins (1)")
@@ -573,6 +597,9 @@ def browse_and_themes(binary, directory):
         terminal.wait("▸ More pins (1)")
         click(terminal, "Needs you (26)")
         terminal.wait("Failed fixture")
+        failure = next(row for row, line in enumerate(terminal.lines) if "Failed fixture" in line)
+        assert terminal.screen.buffer[failure][2].data == "!"
+        assert terminal.screen.buffer[failure][2].fg == "brightred"
         terminal.send(ENTER)
         terminal.wait("▸ Needs you (26)")
         assert "Failed fixture" not in terminal.text
@@ -621,7 +648,7 @@ def browse_and_themes(binary, directory):
     assert json.loads(state.read_text())["sltTheme"] == "custom"
     assert not native_payloads(paths)
     return [
-        "narrow Browse opens with five routed hubs and a short pin shelf above 26 collapsed attention rows",
+        "narrow Browse shows five routed hubs, a short pin shelf and semantic selection, attention and failure colors",
         "theme picker applies presets and custom colors live, restores the preference and honors the terminal CLI override",
     ]
 

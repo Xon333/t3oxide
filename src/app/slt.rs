@@ -515,6 +515,7 @@ impl App {
             .and_then(|option| option["value"].as_str())
             .unwrap_or("")
             .to_owned();
+        surface.delivery.clone_from(&self.delivery);
         surface.program_status = self.terminal_program_status();
 
         #[cfg(test)]

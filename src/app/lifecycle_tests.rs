@@ -1199,11 +1199,10 @@ fn returning_slt_focus_to_prompt_settles_displayed_source_without_editing() {
         .unwrap();
     fixture.app.focus = Focus::Navigator;
     backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
-    let (x, y) = backend.find_text("Prompt").unwrap();
-    backend.run_with_events(
-        ::slt::EventBuilder::new().click(x + 1, y + 2).build(),
-        |ctx| fixture.draw_slt(ctx, &mut surface),
-    );
+    let (x, y) = backend.find_text("✒").expect("composer quill");
+    backend.run_with_events(::slt::EventBuilder::new().click(x + 2, y).build(), |ctx| {
+        fixture.draw_slt(ctx, &mut surface)
+    });
     while backend.has_pending_input() {
         backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
     }

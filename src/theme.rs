@@ -70,15 +70,16 @@ impl Choice {
     pub(crate) fn load(self, config: &Path) -> Result<Selection> {
         let colors = match self {
             Self::RexNative => rex_native(),
-            Self::Violet => Theme::catppuccin(),
-            Self::Cyan => Theme::nord(),
+            Self::Violet => preset(Theme::catppuccin()),
+            Self::Cyan => preset(Theme::nord()),
             Self::Lime => {
                 let dark = Theme::one_dark();
-                Theme::builder_from(dark)
-                    .primary(dark.success)
-                    .selected_bg(dark.success)
-                    .selected_fg(dark.bg)
-                    .build()
+                preset(
+                    Theme::builder_from(dark)
+                        .primary(dark.success)
+                        .selected_bg(dark.success)
+                        .build(),
+                )
             }
             Self::Custom => {
                 let path = config.with_file_name("theme.json");
@@ -106,31 +107,42 @@ impl Default for Selection {
     }
 }
 
+fn preset(base: Theme) -> Theme {
+    Theme::builder_from(base)
+        .selection_bg(base.selected_bg)
+        .selected_bg(base.surface_hover)
+        .selected_fg(base.text)
+        .surface_text(base.text)
+        .build()
+}
+
 fn rex_native() -> Theme {
+    // Let Rex resolve the ANSI slots from its current terminal palette.
     Theme::builder()
-        .primary(Color::Cyan)
+        .primary(Color::LightCyan)
         .secondary(Color::LightBlue)
-        .accent(Color::LightCyan)
+        .accent(Color::LightMagenta)
         .text(Color::Reset)
-        .text_dim(Color::Reset)
-        .border(Color::Reset)
+        .text_dim(Color::White)
+        .border(Color::DarkGray)
         .bg(Color::Reset)
-        .success(Color::Green)
-        .warning(Color::Yellow)
-        .error(Color::Red)
-        .selected_bg(Color::Cyan)
-        .selected_fg(Color::Black)
-        .surface(Color::Reset)
-        .surface_hover(Color::Reset)
-        .surface_text(Color::Reset)
+        .success(Color::LightGreen)
+        .warning(Color::LightYellow)
+        .error(Color::LightRed)
+        .selected_bg(Color::Black)
+        .selected_fg(Color::LightWhite)
+        .selection_bg(Color::Cyan)
+        .surface(Color::Black)
+        .surface_hover(Color::DarkGray)
+        .surface_text(Color::LightWhite)
         .syntax(SyntaxPalette {
             keyword: Color::Magenta,
             string: Color::Green,
             number: Color::Yellow,
             function: Color::Cyan,
-            macro_: Color::Magenta,
-            type_: Color::Cyan,
-            constant: Color::Yellow,
+            macro_: Color::Red,
+            type_: Color::Blue,
+            constant: Color::LightGreen,
             property: Color::LightBlue,
             tag: Color::LightMagenta,
         })
@@ -141,6 +153,9 @@ fn custom(path: &Path) -> Result<Theme> {
     let overrides: BTreeMap<String, String> =
         serde_json::from_slice(&crate::config::read_bounded(path, 8 * 1024)?)?;
     let mut theme = rex_native();
+    if overrides.contains_key("selected_bg") || overrides.contains_key("selected_fg") {
+        theme.selection_bg = None;
+    }
     for (role, value) in overrides {
         let color = match role.as_str() {
             "primary" => &mut theme.primary,

@@ -1,3 +1,19 @@
+# Rex conversation and controls
+
+On M1 Pro, formatting, strict Clippy, rustdoc and all 170 Rust tests passed.
+The adapter checks passed 265 Node tests and five Python tests. The loopback
+fixture passed its HTTP, WebSocket and stdio recovery checks.
+
+The release passed all 25 SLT PTY checks. Pointer input opened the model, effort
+and delivery controls. Changing delivery sent no message. The fixture also
+checked native ANSI selection, attention and failure colors, draft reflow, and
+Stop at narrow widths.
+
+Rex rendered the release with the synthetic demo. A native 1120 × 700-point
+window produced a 2240 × 1400 PNG at 2× scale. The capture showed two turns of
+each role, the focused composer and the sidebar with Needs you expanded. The
+demo recorded zero native mutations.
+
 # Hub-first Browse and Rex themes
 
 On M1 Pro, formatting, strict Clippy, rustdoc and all 170 Rust tests passed.
