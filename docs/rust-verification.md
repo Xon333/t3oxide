@@ -1,3 +1,23 @@
+# Native metadata recovery
+
+On OMV, T3 nightly `0.1.14-nightly.20261130.5492` returned 12.23 MB
+of decoded JSON for the complete shell. Both omission flags reduced it to
+1.50 MB and cut the read from 1,711 ms to 296 ms. That response omitted
+223 pinned rows and 31 rows that needed attention. Browse still reads the
+complete shell so it can discover those rows and count every family.
+
+Four exact reads matched their complete-shell rows, including child counts.
+The native family and project reads took 13–43 ms and returned 28–69 kB of
+decoded response data. Complete-shell lookups for the same four rows took
+1,361–1,487 ms each. The project-only read took 13 ms and returned 29 kB.
+These are read-only loopback samples.
+
+The HTTP/WebSocket fixture covers omitted pins, a failed child, a pending plan
+review, exact and missing IDs, and child counts in Browse and search. The
+adapter tests cover revision checks and post-acknowledgement refresh through
+the native family RPC. The same operation ID refreshes stale metadata without
+dispatching the action again.
+
 # Concurrent Rex panes
 
 The M1 Pro build used Rex preview.23, API revision 19 and macOS client

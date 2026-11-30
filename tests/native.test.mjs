@@ -220,6 +220,48 @@ test('actual adapter action journal uses native dispatch and returns post-action
 });
 
 
+test('native family reads preserve review and action revisions for an omitted thread', async () => {
+  const child = {...thread(), id:'idle-child', worktreePath:null, settledOverride:'settled',
+    lineage:{parentThreadId:'parent',rootThreadId:'parent',relationshipToParent:'subagent'}};
+  const {server,state} = backend({existing:child});
+  server.descriptor = {...descriptor, capabilities:{...descriptor.capabilities,shellThreadFamilies:true}};
+  const calls = [];
+  const read = server.rpc.call;
+  let sequence = 41;
+  const http = [];
+  server.http = async path => {
+    http.push(path);
+    assert.equal(path, '/api/projects');
+    return {projects:[project]};
+  };
+  server.rpc.call = (tag, payload) => {
+    calls.push(tag);
+    if (tag === 'orchestration.getThreadFamily') {
+      assert.deepEqual(payload, {threadId:child.id});
+      return {promise:Promise.resolve({snapshotSequence:sequence,threads:structuredClone(state.shell.threads)})};
+    }
+    return read(tag, payload);
+  };
+  try {
+    const expectedRevision = nativeRevision(child);
+    const review = await server.reviewThread({threadId:child.id,revision:expectedRevision});
+    assert.equal(review.workspace, project.workspaceRoot);
+    const action = {id:'restore-child',environmentId:'env-a',threadId:child.id,action:'unsettle',expectedRevision};
+    const accepted = await server.act('thread-action', action);
+    assert.equal(accepted.sequence, 42);
+    assert.equal(accepted.metadata.status, 'stale');
+    sequence = 42;
+    const refreshed = await server.act('thread-action', action);
+    assert.equal(refreshed.metadata.status, 'fresh');
+    assert.equal(refreshed.metadata.row.id, child.id);
+    assert.equal(refreshed.metadata.row.inbox.settled, false);
+    assert.notEqual(refreshed.nativeRevision, expectedRevision);
+    assert.equal(calls.filter(tag => tag === 'orchestration.dispatchCommand').length, 1);
+    assert.equal(calls.filter(tag => tag === 'orchestration.getThreadFamily').length, 5);
+    assert.equal(http.length, 3);
+  } finally { server.close(); }
+});
+
 test('navigation marker changes qualify revision without updatedAt or shelf disposition changes',()=>{
   const t={...thread(),pinnedAt:stamp};
   const tagged={...t,tags:[NAVIGATION_PIN_TAG]};
