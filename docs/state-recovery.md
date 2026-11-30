@@ -10,10 +10,21 @@ persist a second transcript, execution queue or task scheduler.
 The client reads the existing version 1 `environments.json` profile file. Its
 state file defaults to `~/.config/t3oxide/rust-state.json`; `--state` selects an
 explicit alternative. The existing profile format and exact `environmentId`
-binding remain unchanged. A single writer holds a file lock for each Rust state
-path. State is written to a private temporary file, fsynced, renamed atomically
-and followed by directory fsync. The whole file is limited to 2 MiB, and a human
-draft to 64 KiB. Capacity failures preserve the prior state and report an error.
+binding remain unchanged. Independent panes share one compatible state file.
+A short transaction lock covers reload, validation and publication of each
+update. An update reads the latest on-disk value before applying its change.
+It writes a private temporary file, fsyncs it, renames it atomically and then
+fsyncs the directory. The file is limited to 2 MiB and a draft to 64 KiB.
+Capacity errors preserve the prior state.
+
+An OS lock reserves each exact native `[environmentId, threadId]` editor.
+It also reserves that source's question form and model override. The lock
+releases when the process releases the source or exits. Launch forms have
+locks on their exact form keys. Rex can focus a verified pane using the writer's
+live owner record. A short per-source admission lock keeps an ownership probe
+from blocking the editor claim. Read-only floats skip editor ownership. Older clients take
+the original state lock exclusively. Compatible clients hold it shared while
+using a separate transaction lock.
 
 When the Rust file is absent, the client can import the adjacent `go-drafts.json`
 and its prompt-recall and inbox-preference sidecars. It takes the previous
@@ -28,7 +39,7 @@ state owner. All migration tests use temporary fixtures.
 The client writes `threadIdentityVersion: 1` and stores draft, one-message
 model, and imported launch keys as JSON pairs `[environmentId, threadId]`.
 The second field names the original local source for a historical launch or
-batch form. The client migrates an older Rust file under its existing lock and
+batch form. The client migrates an older Rust file under the transaction lock and
 publishes the result in one atomic write. The Go main file and sidecars remain
 unchanged. Use a separate copy of the pre-migration file for an older client.
 
@@ -53,18 +64,18 @@ client startup nor reconnect deletes it or replays writes.
 
 Ordinary drafts are qualified by exact native environment and thread. Launch
 forms are also bound to their profile, native environment and project. Changing
-a browsing scope does not change a draft's destination or the creation pin.
-A and native-question B share the same composer and active connection.
+a browsing scope leaves the exact draft destination and creation pin intact.
+The on-demand question form uses the same verified source as the conversation.
 
 Typing and bracketed paste schedule a 200 ms durable save. Source changes,
-explicit actions, focus loss and orderly exit flush relevant input. Storage has
+explicit actions and orderly exit flush relevant input. Native Rex close delivers a hangup, which wakes the SLT loop for the same orderly flush. Storage has
 its own bounded worker, so an unavailable host cannot occupy the draft-saving
 queue. Failed saves stay visible; sending requires a successful draft checkpoint.
 A hard process kill before the debounce expires can lose the last unsaved edit;
 no client can promise persistence before it writes.
 
 A send captures the draft's edit generation as well as its exact bytes. Its
-acknowledgement clears only that submitted generation. A newer draft, even one
+acknowledgement clears only that submitted generation. The submitted draft detaches before dispatch. A newer draft, even one
 with identical text, is retained in the same atomic transaction that retires the
 operation, records sent-prompt recall and consumes the matching one-message
 model override. This closes the crash window between acknowledging a message
@@ -89,7 +100,7 @@ private recovery file and report its path.
 
 Every mutation is saved before dispatch with its exact operation ID, original
 payload, native environment and target. There is one ordinary pending lane and
-one independent Stop lane per environment. Stop targets the reviewed native run
+one independent Stop lane per exact conversation. Historical environment slots remain readable by their original operation ID and lane. A pending operation owns its source across panes; other sources can proceed. Stop targets the reviewed native run
 and requests native queue hold. A stalled ordinary action cannot consume Stop
 admission. Requests can be answered only against the exact currently offered ID,
 revision and decision schema; a generic reply or Reviewed action is not approval.

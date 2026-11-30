@@ -2,6 +2,7 @@ use crate::{
     app::App,
     config,
     domain::{plain, string, valid_id},
+    rex::{self, PaneView, Placement},
     state::State,
     wire::Connection,
 };
@@ -20,7 +21,15 @@ Usage: t3oxide [COMMAND] [OPTIONS]
 
   t3oxide                                  open the workspace
   t3oxide --env desk --thread THREAD_ID     open an exact conversation
-  t3oxide --mode a                          conversations (b for human questions)
+  t3oxide rex                              open the dedicated Rex session
+  t3oxide rex --env desk --thread THREAD_ID open or focus a Rex tab
+
+Rex options:
+  --session LABEL     session label (default: t3oxide)
+  --client ID         show the session on this connected Rex client
+  --placement NAME    tab, split or float (default: tab)
+  --view NAME         conversation, browse, details or activity
+  --title TITLE       human-readable title for a new tab or pane
 
 Read-only commands (never submit mutations):
   envs [--json]                            configured environments
@@ -36,8 +45,6 @@ Options:
   --state PATH        Rust state (default ~/.config/t3oxide/rust-state.json)
   --env ID            exact configured profile
   --thread ID         exact native conversation; requires --env
-  --mode MODE         a or b; legacy dev/developer/agentbox accepted
-  --theme NAME        terminal, violet, cyan or lime
   --no-mouse          keep native terminal selection
   --json              machine-readable read results
   --json-envelope     versioned threads page with completeness and continuation
@@ -49,10 +56,10 @@ Options:
   --activity-cursor C activity: opaque earlier page cursor
   --version / --help
 
-Ctrl+P commands · Alt+H help · Ctrl+T settle / unsettle · Tab focus
-Enter opens a conversation; in composer it inserts a newline.
+F1 Actions · F3 Browse · F4 Details · F5 Activity
+Enter opens the selected conversation or inserts a newline in the prompt.
 Ctrl+] send · Ctrl+S Stop + queue hold · Ctrl+Y requests · Ctrl+Q exit.
-Drafts are durable. Exit detaches; accepted native work continues.
+Drafts survive exit. Accepted native work continues.
 "#;
 
 #[derive(Clone, Debug)]
@@ -75,6 +82,11 @@ pub struct Args {
     pub revision: String,
     pub activity_cursor: String,
     pub query: String,
+    pub rex_session: Option<String>,
+    pub rex_client: Option<String>,
+    pub rex_title: Option<String>,
+    pub rex_placement: Placement,
+    pub rex_view: PaneView,
 }
 impl Default for Args {
     fn default() -> Self {
@@ -97,6 +109,11 @@ impl Default for Args {
             revision: String::new(),
             activity_cursor: String::new(),
             query: String::new(),
+            rex_session: None,
+            rex_client: None,
+            rex_title: None,
+            rex_placement: Placement::default(),
+            rex_view: PaneView::default(),
         }
     }
 }
@@ -117,7 +134,8 @@ impl Args {
                 }
                 "--config" | "--state" | "--env" | "--thread" | "--mode" | "--theme"
                 | "--scope" | "--type" | "--cursor" | "--limit" | "--item" | "--revision"
-                | "--activity-cursor" => {
+                | "--activity-cursor" | "--session" | "--client" | "--title" | "--placement"
+                | "--view" => {
                     let value = args
                         .get(i)
                         .with_context(|| format!("{arg} requires a value"))?
@@ -142,6 +160,11 @@ impl Args {
                         "--item" => result.item = value,
                         "--revision" => result.revision = value,
                         "--activity-cursor" => result.activity_cursor = value,
+                        "--session" => result.rex_session = Some(value),
+                        "--client" => result.rex_client = Some(value),
+                        "--title" => result.rex_title = Some(value),
+                        "--placement" => result.rex_placement = value.parse()?,
+                        "--view" => result.rex_view = value.parse()?,
                         _ => unreachable!(),
                     }
                 }
@@ -153,6 +176,7 @@ impl Args {
         ensure!(
             [
                 "",
+                "rex",
                 "envs",
                 "threads",
                 "status",
@@ -172,7 +196,7 @@ impl Args {
         result.query = words.join(" ");
         ensure!(
             ["", "a", "b", "dev", "developer", "agentbox"].contains(&result.mode.as_str()),
-            "mode must be a or b"
+            "unsupported legacy mode"
         );
         ensure!(
             ["", "terminal", "violet", "cyan", "lime"].contains(&result.theme.as_str()),
@@ -194,6 +218,28 @@ impl Args {
             result.thread.is_empty() || !result.env.is_empty(),
             "--thread requires --env"
         );
+        ensure!(
+            !matches!(result.rex_view, PaneView::Details | PaneView::Activity)
+                || !result.thread.is_empty(),
+            "details and activity views require --env and --thread"
+        );
+        ensure!(
+            result.command == "rex"
+                || (result.rex_session.is_none()
+                    && result.rex_client.is_none()
+                    && result.rex_title.is_none()
+                    && result.rex_placement == Placement::Tab),
+            "Rex placement options require the rex command"
+        );
+        for value in [&result.rex_session, &result.rex_client, &result.rex_title]
+            .into_iter()
+            .flatten()
+        {
+            ensure!(
+                valid_id(value) && value.len() <= 128,
+                "invalid Rex label or target"
+            );
+        }
         for id in [&result.env, &result.thread, &result.item] {
             ensure!(id.is_empty() || valid_id(id), "invalid source identity");
         }
@@ -257,6 +303,19 @@ pub fn run(args: Vec<String>) -> Result<()> {
         return Ok(());
     }
     ensure!(!envs.is_empty(), "no enabled environments configured");
+    if args.command == "rex" {
+        let source = if args.env.is_empty() {
+            None
+        } else {
+            let env = envs
+                .iter()
+                .find(|env| env.id == args.env)
+                .with_context(|| format!("unknown environment {}", args.env))?;
+            ensure!(!args.thread.is_empty(), "rex --env requires --thread");
+            Some((env, args.thread.as_str()))
+        };
+        return rex::launch(&args, source);
+    }
     if !args.command.is_empty() {
         return headless(&args, &envs);
     }

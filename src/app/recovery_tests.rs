@@ -365,11 +365,13 @@ fn imported_launch_is_accessible_and_project_forms_do_not_overwrite_each_other()
             Ok(())
         })
         .unwrap();
+    let form_key = fixture
+        .app
+        .launch_form_key(0, &json!({"id":"project-empty"}));
     fixture.app.launch = Some(Launch {
         profile: 0,
-        form_key: fixture
-            .app
-            .launch_form_key(0, &json!({"id":"project-empty"})),
+        lease: fixture.app.state.claim_launch_form(&form_key).unwrap(),
+        form_key,
         project: json!({"id":"project-empty"}),
         defaults: Value::Null,
         title: "Other project draft".into(),
@@ -450,6 +452,7 @@ fn inactive_model_favorites_cannot_mutate_preserved_selections() {
             .is_some_and(|d| matches!(d.title.as_str(), "Model" | "Next message model"))
     });
     fixture.app.dispatch(Intent::Model(1)).unwrap();
+    fixture.app.dispatch(Intent::ModelApply).unwrap();
     assert_eq!(
         fixture.app.state.snapshot()["modelOverrides"]
             [ThreadIdentity::new("native-test", "thread-review").key()]["selection"]["model"],
@@ -477,6 +480,7 @@ fn inactive_model_favorites_cannot_mutate_preserved_selections() {
             .any(|c| c.label.to_lowercase().contains("favorite"))
     );
     fixture.app.dispatch(Intent::Model(1)).unwrap();
+    fixture.app.dispatch(Intent::ModelApply).unwrap();
     assert_eq!(
         fixture.app.launch.as_ref().unwrap().selection["model"],
         "fixture-fast"
@@ -736,9 +740,11 @@ fn native_review_restores_only_matching_source_hashes() {
 #[test]
 fn saved_launch_discard_is_explicit_and_cannot_erase_a_newer_edit() {
     let mut fixture = Fixture::new();
+    let form_key = fixture.app.launch_form_key(0, &json!({"id":"project-a"}));
     fixture.app.launch = Some(Launch {
         profile: 0,
-        form_key: fixture.app.launch_form_key(0, &json!({"id":"project-a"})),
+        lease: fixture.app.state.claim_launch_form(&form_key).unwrap(),
+        form_key,
         project: json!({"id":"project-a"}),
         defaults: Value::Null,
         title: "Human form".into(),
@@ -865,7 +871,7 @@ fn successful_same_id_recovery_preserves_identical_new_draft_with_or_without_cac
             persisted["drafts"][ThreadIdentity::new("native-test", "thread-review").key()],
             message
         );
-        assert!(persisted["pending"].get("native-test").is_none());
+        assert!(persisted["pending"].as_object().unwrap().is_empty());
     }
 }
 

@@ -14,7 +14,8 @@ The reduced client is based on adopted Rust/SLT main `4543e73`, preserving the s
 | `src/operation.rs`, `src/app/operations.rs` | Mutation names, source and capability checks, pre-dispatch journaling, and receipt handling. |
 | `src/projection.rs` | Atomic bounded snapshots and revision-checked deltas; native source IDs remain intact. |
 | `src/domain.rs` | Source-qualified metadata tree, native attention/review projections and discoverable action catalog. |
-| `src/state.rs` | Locked, validated, atomic client state; migration, drafts, exact operation journals, prompt history and acknowledgements. |
+| `src/state.rs`, `src/state/lock.rs` | Draft and operation ownership, atomic state transactions, exact recovery and migration. |
+| `src/rex.rs` | Rex session, tab, split, float and focus calls. Program status mapping. |
 | `src/app.rs` | Controller state, asynchronous reads, connection generations, draft saves, and navigation. |
 | `src/app/slt.rs`, `src/slt_ui.rs` | Active SLT runtime, terminal presentation, exclusive input routing and controller intents. |
 | `src/attention.rs` | Actual native question admission, stable controls, revision-bound drafts and receipt validation. |
@@ -23,7 +24,7 @@ The reduced client is based on adopted Rust/SLT main `4543e73`, preserving the s
 | `src/ui.rs` | Frame data and measured transcript geometry shared by the controller and SLT. |
 | `adapter/` | Existing verified native integration, bounded source projection and durable host receipts. |
 
-A (conversations) and B (native questions) are views over these same models. They share the active connection, draft, projection, requests, recovery and creation forms. Mode changes alter visual priority and default lanes. Responsive sizing changes pane space and focus.
+A writable pane owns one active conversation, its editor and its T3 subscription. Browse combines pinned hubs, Needs you and project groups. The native question queue and revision-bound form open on demand. The tab, split and float layout lives in Rex.
 
 ## Component decisions
 
@@ -33,7 +34,7 @@ selection, wrapping, and undo for the active editor. Ratatui style types and
 `tui-markdown` 0.3.13 support Markdown tables. `nucleo-matcher` 0.3.1 scores
 fuzzy action queries without its threaded index.
 
-Ordinary threads and bounded Crossbeam channels are sufficient for this process/stdio transport. Separate pools handle two foreground reads, one metadata read per configured source (at most eight) and one storage task at a time, with bounded queues of 16, 16 and 4. Each metadata source has an available slot even when other hosts hang, and unavailable sources cannot occupy the workers needed to attach a conversation or save a draft; the UI receives typed background events. SLT’s existing async wake bridge is retained; no HTTP proxy, terminal multiplexer, database, scheduler or additional UI runtime is introduced. Pingora does not address a missing transport need. Herdr and TUIOS supply useful interaction principles while their daemon and PTY ownership remain outside this client's scope. Restricted FrankenTUI code is not incorporated.
+Ordinary threads and bounded Crossbeam channels are sufficient for this process/stdio transport. Separate pools handle two foreground reads, one metadata read per configured source (at most eight), one storage task and one Rex request at a time. Their bounded queues hold 16, 16, 4 and 4 tasks respectively. Each metadata source has an available slot even when other hosts hang, and unavailable sources cannot occupy the workers needed to attach a conversation or save a draft; the UI receives typed background events. SLT’s existing async wake bridge is retained; no HTTP proxy, terminal multiplexer, database, scheduler or additional UI runtime is introduced. Pingora does not address a missing transport need. Herdr and TUIOS supply useful interaction principles while their daemon and PTY ownership remain outside this client's scope. Restricted FrankenTUI code is not incorporated.
 
 Cargo.lock pins the complete dependency graph. `docs/dependencies.json` records source archives/checksums and `LICENSES/rust-third-party.txt` retains license texts. The MPL-covered fuzzy matcher is an unmodified library with its corresponding source link supplied; no covered source file is copied into t3oxide's own modules.
 
@@ -43,28 +44,31 @@ The active runtime is pinned `subinium/SuperLightTUI@d4537d74f4b42188e06cb224fbf
 
 | Surface / flow | State owner | Update / invalidation | Rendering and input |
 | --- | --- | --- | --- |
-| Navigator A1–A3, S1–S3 | Native shell + durable source/event read markers | Host generations; meaningful reply/request/failure/run activity | SLT list; unread first in A; stable keys; prior-frame reorder guard |
-| Conversation A4, S4 | Native source-qualified projection; one tab per conversation | Exact snapshot/delta revision; reconnect resets projection base | SLT Markdown/scroll region; bounded adapter excerpt; source IDs retained |
+| Navigator A1–A3, S1–S3 | Native shell + durable source/event read markers | Host generations; meaningful reply/request/failure/run activity | SLT variable-height list with compact rows and stable source keys. Browse puts native hub pins and attention ahead of project groups. |
+| Conversation A4, S4 | Native source-qualified projection; one writable pane per exact source | Exact snapshot/delta revision; reconnect resets projection base | SLT Markdown and scroll region; cached item revision and geometry; bounded excerpt; exact IDs retained |
 | Prompt A4–A5 | Conversation draft + SLT TextareaState | Human edits, 200ms durable save, source switch/exit flush | SLT focus; public indexed key consumption before textarea for command/send; plain Enter newline |
 | Models A4 | Native catalog and exact thread/provider selection | Native catalog revision and acknowledgement | Existing native review controls; defaults require a separate explicit action |
-| Human queue B1–B3, S5–S6 | Actual native request summary, full offer and revision | Native pending-request changes; failure/prose alone never creates a question | Direct project/question SLT list; mouse/Tab; source opens in A |
+| Human queue B1–B3, S5–S6 | Actual native request summary, full offer and revision | Native pending-request changes; failure/prose alone never creates a question | On-demand project/question list; open the exact originating conversation |
 | Form B3 | Exact environment/thread/request/revision draft | Every field edit/choice; current-offer validation; explicit Submit | Stable field/choice values; local completion never delivery |
 | Supporting content B3 | Existing native source items | Source/content revision and excerpt flags, geometry and renderer process inputs | Separate SLT Markdown + TermiFlow flowcharts; unsupported/overflow preserves original source |
 | Recovery S6 | Client pending records + host durable receipt journal | Explicit original-ID reconciliation only | Matched acknowledgement; independent Stop; no automatic retries |
 
-Read state, native run state and settlement are separate. Source-qualified observed events survive lifecycle-only shells and restart; evicting an observation also expires its read markers conservatively. Open verifies a live source before recording its event as read, and never settles it. Running includes running/needs-input/failed even after reading. Unread and Completed share view 1; Pins is independent and Settled is an on-demand explorer. Host pagination and local ordering use meaningful activity, excluding shell `updatedAt`/token/tool churn. The compact shell cannot expose unseen mid-run replies it omits; it cannot be treated as a full transcript. Actual subagent counts come from `knownChildCount`, never the loaded-page length. Project inventory is bounded to 200 entries / 48 KiB of record content and reports whether it is incomplete.
+Read state, native run state and settlement are separate. Source-qualified observed events survive lifecycle-only shells and restart; evicting an observation also expires its read markers conservatively. Open verifies a live source before recording its event as read, and never settles it. Running includes running/needs-input/failed even after reading. Browse shows open and running work with unread markers. Native and legacy pins keep their own source membership. Settled opens on demand. Host pagination and local ordering use meaningful activity, excluding shell `updatedAt`/token/tool churn. The compact shell cannot expose unseen mid-run replies it omits; it cannot be treated as a full transcript. Actual subagent counts come from `knownChildCount`, never the loaded-page length. Project inventory is bounded to 200 entries / 48 KiB of record content and reports whether it is incomplete.
 
 The focused editor's command layer uses public SLT `key_presses_when` and `consume_event(index)` after its named focus registration and before textarea. Unlike shortcut queries, that indexed API can consume owned Enter exclusively. Tests settle focus before checking plain Enter, every accepted modified Enter, command completion and literal paste. Rex can intercept keys before SLT; native key delivery remains a separate acceptance boundary.
 
-Internal tabs retain exact conversation identity and independent autosaved drafts. Closing a tab never deletes draft or operation recovery. `sltUi` replaces old presentation defaults while preserving displaced values. Native pop-out is unimplemented until a draft-safe supported handoff is established; internal tabs remain the supported setting.
-
 ## Rex interaction
 
-- The current Rex Lua editing mode forwards Cmd+A and Cmd+C as editor keys. Esc leaves that client mode. t3oxide keeps Ctrl+Enter as the Rex send key and preserves Rex's Cmd+Enter pane action. [Fleet interaction configuration](https://github.com/Xon333/fleet-terminal/blob/main/dotfiles/shared/rex/interaction.lua)
-- The switcher uses native source and project identities. Recent matches break ties. Commands and Help use the same picker and restore the named SLT pane after the overlay closes. [Fleet Launcher and focused help](https://github.com/Xon333/fleet-terminal/pull/170)
-- SLT sends `OSC 7501` changes for the attached native run or supported request. Rex owns pane and session presentation. t3oxide sends fixed status messages and clears stale state on source changes, reconnect, or exit. [Rex Program Status](https://www.superlogical.com/rex/docs/build/program-status)
-- Loupe and the Rex chat prototype distinguish formal human requests from activity. t3oxide uses exact native offers for that distinction. It keeps the existing authenticated companion and bounded Activity view. [Loupe](https://github.com/Xon333/t3oxide/issues/16) · [Rex chat](https://github.com/Xon333/fleet-terminal/issues/188)
-- The terminal-browser Rex adapter informs resize and pane checks. t3oxide uses Rex block identities for qualification and SLT for text rendering. [Rex adapter reference](https://github.com/Xon333/fleet-terminal/issues/189) · [Octopus comparison](deferred-octopus-comparison.md)
+- The launcher sends direct process arguments to Rex. It checks the native session and block before focusing an existing writer by exact environment and thread. Tabs use `session.new_window`, splits use `session.new_split`, and floats use `session.new_layer`. [Server API](https://www.superlogical.com/rex/docs/automate/server-api)
+- A read-only Browse or Details float can coexist with the writer. Activity inspects the bounded authenticated projection. No companion view claims an editor or publishes a duplicate status record.
+- SLT emits `OSC 7501` for the verified live source. It reports working, done, error, and typed blocked states for supported requests. The Rex client owns the status UI and notification policies. [Program status](https://www.superlogical.com/rex/docs/build/program-status)
+- Ctrl+Enter sends in the SLT pane. Cmd+Enter keeps its Rex action. The optional Fleet editing mode forwards Cmd+A and Cmd+C. [Fleet interaction](https://github.com/Xon333/fleet-terminal/blob/main/dotfiles/shared/rex/interaction.lua)
+
+## Presentation and source identity
+
+The terminal supplies foreground, background and ANSI palette roles. At or below 60 columns, the conversation uses the full width. The sidebar adjusts at 65, 110 and 140 columns. Focus uses SLT's named controls. The Actions and Switch pickers render only their current result window.
+
+The controller reuses its row projection between source revisions. It computes a new content digest only for changed or newly loaded items. The renderer retains the parsed report and measured rows for reused revisions. Resize invalidates width-dependent geometry. The terminal paints the visible range and nearby items.
 
 ## Source identity and independent hosts
 
@@ -107,7 +111,7 @@ Snapshots and deltas validate complete candidate state before replacing the curr
 
 An explicit action first verifies source, live navigation state, offered capability and provider policy. New launches use a chosen native project and a reviewed defaults revision. Existing-thread operations use the attached thread; approvals and questions retain the offered request ID/revision. Stop retains the reviewed run ID and native queue hold. Local labels, highlights and browser scope cannot substitute for these identities.
 
-Before transport admission, the state transaction saves the operation's original ID, operation name, exact environment and complete payload. The operation then uses the verified connection or an exactly matched source connection. One typed operation name feeds admission, wire encoding, and receipt validation. Ordinary operations and Stop have separate admission and recovery lanes. This lets Stop proceed while another operation is uncertain without changing either identity.
+Before transport admission, the state transaction saves the operation's original ID, operation name, exact environment and complete payload. The operation then uses the verified connection or an exactly matched source connection. One typed operation name feeds admission, wire encoding, and receipt validation. Each exact native source has separate ordinary-operation and Stop admission and recovery lanes. This lets Stop proceed while another operation is uncertain without changing either identity.
 
 Acknowledgement must match the operation that was sent. One atomic transaction clears the corresponding journal record and preserves any newer draft generation. Only the submitted edit generation and exact bytes may be retired; even clearing and retyping identical text creates a distinct draft that survives. Draft edits made after dispatch survive. Native launch acknowledgement must identify the generated thread; conflicting thread identity is not accepted as completion. Batch filing advances only the acknowledged human text slice and retains the rest.
 
@@ -153,7 +157,7 @@ Artifact API dependency, second native writer or automatic completion inference.
 
 ## Verification boundaries
 
-Rust unit tests exercise parser bounds, source identity, revision application, persistence/acknowledgement, keyboard semantics and rendering. Process tests exercise real child pipes, handshake rejection, deadlines, cancellation and Stop precedence. Deterministic native fixtures and PTY tests exercise both modes, resize, streaming, forms, native requests, failures and recovery through actual terminal bytes. Node/loopback tests exercise the retained native boundary and crash windows.
+Rust unit tests exercise parser bounds, source identity, revision application, persistence/acknowledgement, keyboard semantics and rendering. Process tests exercise real child pipes, handshake rejection, deadlines, cancellation and Stop precedence. Deterministic native fixtures and PTY tests exercise conversation and question surfaces, resize, streaming, forms, native requests, failures and recovery through actual terminal bytes. Node/loopback tests exercise the retained native boundary and crash windows.
 
 These tests are implementation evidence, not claims that a user's machine has a particular credential, native version, SSH route, terminal keyboard mode or provider account. [Verification](rust-verification.md) records the commands and actual results separately from the remaining installed-host checks. Those checks require integration access; no unfinished frontend implementation is delegated to a local native agent.
 

@@ -119,7 +119,9 @@ pub(super) fn migrate_launch_forms(state: &State, environments: &[Environment]) 
         return Ok(());
     }
     state.update(|saved| {
-        let old = saved["rustLaunches"].as_object().unwrap().clone();
+        let Some(old) = saved["rustLaunches"].as_object().cloned() else {
+            return Ok(());
+        };
         if !saved["rustLaunchForms"].is_object() {
             saved["rustLaunchForms"] = json!({});
         }
@@ -462,24 +464,16 @@ impl App {
             }
             WorkspaceAction::DiscardRustLaunch { key, draft } => {
                 ensure!(
-                    !self
-                        .state
-                        .pending_records()
-                        .iter()
-                        .any(|pending| pending.record["rustLaunchFormKey"] == key),
-                    "An unresolved operation uses this form; review Recovery first"
+                    !self.is_read_only_pane(),
+                    "Open a conversation pane to manage launch forms"
                 );
-                self.state.update(|value| {
-                    ensure!(
-                        value["rustLaunchForms"][&key] == draft,
-                        "Saved form changed; reopen it before discarding"
-                    );
-                    value["rustLaunchForms"]
-                        .as_object_mut()
-                        .unwrap()
-                        .remove(&key);
-                    Ok(())
-                })?;
+                let _form = self
+                    .launch
+                    .as_ref()
+                    .filter(|launch| launch.form_key == key)
+                    .map(|launch| Ok(launch.lease.clone()))
+                    .unwrap_or_else(|| self.state.claim_launch_form(&key))?;
+                self.state.discard_launch_form(&key, &draft)?;
                 if self
                     .launch
                     .as_ref()
@@ -513,7 +507,7 @@ impl App {
                     profile,
                     json!({"id":ids[2],"title":ids[2]}),
                     NewPurpose::Launch,
-                    Some(key),
+                    Some((key, draft)),
                 )?;
             }
             WorkspaceAction::SavedBatch { key, text } => {
@@ -1153,6 +1147,9 @@ impl App {
         self.workspace.review = None;
     }
     pub(super) fn save_reading_position(&self) -> Result<()> {
+        if self.is_read_only_pane() {
+            return Ok(());
+        }
         let Some(active) = &self.active else {
             return Ok(());
         };
@@ -1239,6 +1236,9 @@ impl App {
         }
     }
     pub(super) fn save_review_position(&self) -> Result<()> {
+        if self.is_read_only_pane() {
+            return Ok(());
+        }
         let Some(context) = &self.workspace.review else {
             return Ok(());
         };

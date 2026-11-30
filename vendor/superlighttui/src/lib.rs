@@ -248,7 +248,9 @@ pub use context::CodeEditor;
 pub use context::Text;
 pub use widgets::CodeEditorState;
 // Issues #446 / #468: terminal metadata and clipboard outcome types.
-pub use context::{ClipboardStatus, CursorShape, ProgramState, ProgramStatus, Progress};
+pub use context::{
+    ClipboardStatus, CursorShape, ProgramKind, ProgramState, ProgramStatus, Progress,
+};
 // Issue #234: opaque handle from `Context::spawn`, gated behind `async`.
 #[cfg(feature = "async")]
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]

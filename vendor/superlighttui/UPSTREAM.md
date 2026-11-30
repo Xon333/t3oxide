@@ -34,6 +34,15 @@ limits in `src/widgets/text_input.rs` and
 editing the selection or undo history. The same guard covers accessible text
 replacement. The application tests oversized Unicode paste through SLT.
 
+Patch `program-status-kind-v1` extends the existing SLT program status
+metadata and OSC 7501 writer with validated `app` and a typed blocked `kind`.
+SLT retains sequence emission, deduplication and terminal teardown. The app's
+SLT PTY tests check the fields from the terminal output.
+
+Patch `markdown-list-indent-v1` gives list markers a fixed gutter and uses
+SLT's existing inline wrapping and hyperlinks for the item body.
+The application report tests check marker and continuation positions.
+
 This standalone package retains upstream src/, README and both licence files. Cargo.toml
 retains the upstream library dependencies/features and lints, removes the wasm
 workspace, examples/bench targets and dev-only dependencies, and records the

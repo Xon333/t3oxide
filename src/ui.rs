@@ -1,5 +1,7 @@
 //! Frame data shared by the controller and SLT terminal.
 
+use std::sync::Arc;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
@@ -18,11 +20,11 @@ pub enum Focus {
 #[derive(Clone, Debug, Default)]
 pub struct View {
     pub title: String,
-    pub theme: String,
+    pub loading: bool,
     pub lane: String,
-    pub rows: Vec<ThreadView>,
+    pub rows: Arc<[ThreadView]>,
     pub selected: usize,
-    pub messages: Vec<MessageView>,
+    pub messages: Arc<[MessageView]>,
     pub transcript_scroll: usize,
     pub follow: bool,
     pub status: String,
@@ -56,6 +58,10 @@ pub struct ThreadView {
     pub source: Source,
     pub status: String,
     pub pinned: bool,
+    pub hub: bool,
+    pub host_badge: bool,
+    pub project_host_badge: bool,
+    pub needs_you: bool,
     pub section: String,
 }
 
@@ -63,7 +69,8 @@ pub struct ThreadView {
 pub struct MessageView {
     pub key: String,
     pub role: String,
-    pub text: String,
+    pub text: Arc<str>,
+    pub revision: Arc<str>,
     pub streaming: bool,
     pub truncated: bool,
 }

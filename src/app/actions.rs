@@ -56,7 +56,7 @@ impl App {
     pub(super) fn palette(&mut self) {
         self.modal_editor.clear();
         self.dialog = Some(Dialog {
-            title: "Commands".into(),
+            title: "Actions".into(),
             description: String::new(),
             detail: String::new(),
             choices: Vec::new(),
@@ -67,48 +67,33 @@ impl App {
         });
         self.filter_palette();
     }
+    pub(super) fn action_context(&self) -> domain::ActionContext {
+        let active = self.active.as_ref();
+        domain::ActionContext {
+            conversation: active.is_some(),
+            requests: active.is_some_and(|a| !a.requests.is_empty()),
+            running: active
+                .and_then(|a| a.projection.snapshot())
+                .is_some_and(|s| {
+                    s.metadata["activeRunId"]
+                        .as_str()
+                        .is_some_and(domain::valid_id)
+                }),
+            recovery: self.state.recovery_count() != 0,
+        }
+    }
     pub(super) fn filter_palette(&mut self) {
-        use nucleo_matcher::{
-            Config, Matcher, Utf32Str,
-            pattern::{AtomKind, CaseMatching, Normalization, Pattern},
-        };
-        let query = self.modal_editor.replace('\n', " ");
-        let pattern = Pattern::new(
-            &query,
-            CaseMatching::Ignore,
-            Normalization::Smart,
-            AtomKind::Fuzzy,
-        );
-        let mut matcher = Matcher::new(Config::DEFAULT);
-        let mut scratch = Vec::new();
-        let mut matches: Vec<_> = domain::ACTIONS
-            .iter()
-            .enumerate()
-            .filter(|(_, action)| !matches!(action.name, "commands" | "help"))
-            .filter_map(|(index, action)| {
-                let text = format!(
-                    "{} {} {} {}",
-                    action.name, action.label, action.description, action.key
-                );
-                pattern
-                    .score(Utf32Str::new(&text, &mut scratch), &mut matcher)
-                    .map(|score| (score, index, action))
-            })
-            .collect();
-        matches.sort_by_key(|(score, index, _)| (std::cmp::Reverse(*score), *index));
-        let choices = matches
+        let choices = domain::ranked_actions(&self.modal_editor, self.action_context())
             .into_iter()
-            .map(|(_, _, action)| {
+            .map(|index| &domain::ACTIONS[index])
+            .filter(|action| !self.is_read_only_pane() || companion_command(action.name))
+            .map(|action| {
                 Choice::new(
-                    format!(
-                        "{}{}",
-                        action.label,
-                        if action.key.is_empty() {
-                            String::new()
-                        } else {
-                            format!("  [ {} ]", action.key)
-                        }
-                    ),
+                    if action.key.is_empty() {
+                        action.label.to_owned()
+                    } else {
+                        format!("{}  {}", action.label, action.key)
+                    },
                     action.description,
                     Intent::Command(action.name.into()),
                 )
@@ -140,14 +125,6 @@ impl App {
                 self.kind = kind;
                 self.rebuild();
             }
-            Intent::Theme(theme) => {
-                let old = self.theme.clone();
-                self.theme = theme;
-                if let Err(e) = self.save_ui() {
-                    self.theme = old;
-                    return Err(e);
-                }
-            }
             Intent::Open(profile, thread) => self.open(profile, thread)?,
             Intent::NewEnvironment(profile, purpose) => self.choose_project(profile, purpose)?,
             Intent::Project(profile, project, purpose) => {
@@ -176,6 +153,10 @@ impl App {
             Intent::OptionValue(id, value) => self.set_model_option(&id, value)?,
             Intent::ModelApply => self.apply_model()?,
             Intent::ClearOverride => {
+                ensure!(
+                    !self.is_read_only_pane(),
+                    "Open a conversation pane to change its model"
+                );
                 let source = self.draft_key().context("Open a conversation first")?;
                 self.state.clear_model_override(&source)?;
                 self.notice = "One-message override cleared.".into();
@@ -224,21 +205,11 @@ impl App {
             }
             Intent::Recover(record, lane) => self.retry_record(record, lane)?,
             Intent::Forget(record, lane) => {
-                let env = string(&record, "environmentId");
-                let id = string(&record, "id");
                 ensure!(
-                    !self
-                        .in_flight
-                        .lock()
-                        .unwrap()
-                        .contains(&(env.clone(), lane)),
-                    "Action is still awaiting acknowledgement"
+                    !self.is_read_only_pane(),
+                    "Open a conversation pane to manage recovery"
                 );
-                ensure!(
-                    self.state.pending(&env, lane).as_ref() == Some(&record),
-                    "Saved action changed; reopen Recovery"
-                );
-                self.state.clear_pending(&env, lane, &id)?;
+                self.state.clear_pending_reviewed(lane, &record)?;
                 self.notice =
                     "Local recovery record cleared after review. Native state is unchanged.".into();
             }
@@ -265,23 +236,26 @@ impl App {
                 )?;
             }
             Intent::Recall(text) => {
+                let source = self.draft_key().context("Open a conversation first")?;
+                self.flush_draft()?;
                 if !self.text().is_empty() {
-                    self.flush_draft()?;
-                    let current = self.text();
-                    self.state.update(|v| {
-                        v["rustRecalledDraft"] = json!({"text":current});
-                        Ok(())
-                    })?;
+                    self.state.remember_prompt(
+                        &source.environment,
+                        &source.thread,
+                        "cleared",
+                        self.text(),
+                    )?;
                 }
                 self.replace_text(text);
+                self.flush_draft()?;
                 self.focus = Focus::Composer;
-                self.notice = "Prompt restored as an editable draft. Nothing sent.".into();
+                self.notice = "Prompt restored to the draft".into();
             }
             Intent::NativeScope(scope) => {
                 self.native_scope = scope;
                 self.native_defaults()?;
             }
-            Intent::Close => {}
+            Intent::Close => self.launch = None,
         }
         Ok(())
     }
@@ -292,6 +266,10 @@ impl App {
             .trim_start_matches('/')
             .split_once(' ')
             .unwrap_or((command.trim().trim_start_matches('/'), ""));
+        ensure!(
+            !self.is_read_only_pane() || companion_command(name),
+            "Open a writable conversation to run this action"
+        );
         ensure!(
             !matches!(
                 name,
@@ -327,15 +305,15 @@ impl App {
                 self.rebuild();
             }
             "views" => {
-                let choices = ["Open", "Running", "Pins", "Settled"]
+                let choices = ["Browse", "Open", "Running", "Pins", "Settled"]
                     .into_iter()
                     .map(|name| {
                         Choice::new(name, "Native conversation state", Intent::Lane(name.into()))
                     })
                     .collect();
-                self.menu("Views", "Dev conversations", choices);
+                self.menu("Conversation filters", "", choices);
             }
-            "env" | "switch" | "threads" => {
+            "env" | "threads" => {
                 let mut choices = vec![Choice::new(
                     "All environments",
                     "Keep unavailable sources visible",
@@ -360,7 +338,7 @@ impl App {
             ),
             "refresh" => self.refresh(false, false)?,
             "more" => self.refresh(true, false)?,
-            "search" => {
+            "search" | "switch" => {
                 if args.is_empty() {
                     self.switcher();
                 } else {
@@ -462,7 +440,10 @@ impl App {
                 }
             }
             "earlier" => self.navigate(true)?,
-            "latest" => self.navigate(false)?,
+            "latest" => {
+                self.navigate(false)?;
+                self.notice.clear();
+            }
             "answer-drafts" => {
                 let saved = self.state.snapshot();
                 let choices = saved["attentionDrafts"]
@@ -601,14 +582,6 @@ impl App {
                 self.flush_draft()?;
                 self.pending_external_edit = true;
             }
-            "theme" => self.menu(
-                "Appearance",
-                "Saved with this Rust client's UI settings.",
-                ["violet", "cyan", "lime", "terminal"]
-                    .into_iter()
-                    .map(|t| Choice::new(t, "", Intent::Theme(t.into())))
-                    .collect(),
-            ),
             "mouse" => {
                 self.mouse = !self.mouse;
                 self.notice = if self.mouse {
@@ -674,7 +647,7 @@ impl App {
         let action = match name {
             "reviewed" => "settle",
             "unreviewed" => "unsettle",
-            "pin" if t.pinned() => "navigation-unpin",
+            "pin" if t.navigation_pinned() => "navigation-unpin",
             "pin" => "navigation-pin",
             other => other,
         };
@@ -810,10 +783,8 @@ impl App {
     }
     fn review_saved_action(&mut self, record: Value, lane: PendingLane) -> Result<()> {
         let environment = string(&record, "environmentId");
-        ensure!(
-            self.state.pending(&environment, lane).as_ref() == Some(&record),
-            "Saved action changed; reopen Recovery"
-        );
+        self.state
+            .verify_pending(&environment, lane, &string(&record, "id"), &record)?;
         let mut choices = vec![Choice::new("Keep saved", "", Intent::Close)];
         if self
             .environments
@@ -853,16 +824,14 @@ impl App {
     }
     fn retry_record(&mut self, record: Value, lane: PendingLane) -> Result<()> {
         let environment = string(&record, "environmentId");
-        ensure!(
-            self.state.pending(&environment, lane).as_ref() == Some(&record),
-            "Saved action changed; reopen Recovery"
-        );
+        let id = string(&record, "id");
+        self.state
+            .verify_pending(&environment, lane, &id, &record)?;
         let profile = self
             .environments
             .iter()
             .position(|e| e.environment_id == environment)
             .context("Original environment is not configured; recovery cannot be retargeted")?;
-        let id = string(&record, "id");
         let op = record["op"]
             .as_str()
             .and_then(Mutation::parse)
@@ -881,23 +850,23 @@ impl App {
         self.mutate(profile, op, fields, Some(id))
     }
     fn recall_menu(&mut self) -> Result<()> {
-        let env = self.active_env()?.environment_id.clone();
+        let source = self.draft_key().context("Open a conversation first")?;
         let snapshot = self.state.snapshot();
         let mut choices = Vec::new();
-        for entry in array(&snapshot, "promptHistory").iter().rev() {
-            if entry["environment"] == env {
+        for entry in array(&snapshot, "promptHistory") {
+            if entry["environment"] == source.environment && entry["thread"] == source.thread {
                 let text = string(entry, "text");
                 choices.push(Choice::new(
                     text.lines().next().unwrap_or("Prompt").to_owned(),
-                    format!("{} · {}", string(entry, "kind"), string(entry, "thread")),
+                    string(entry, "kind"),
                     Intent::Recall(text),
                 ));
             }
         }
         if let Some(text) = snapshot["rustRecalledDraft"]["text"].as_str() {
             choices.push(Choice::new(
-                "Draft before recall",
-                "Restore the previous composer",
+                "Legacy draft before recall",
+                "Restore saved text with no source binding",
                 Intent::Recall(text.into()),
             ));
         }
@@ -919,14 +888,39 @@ fn recovery_action_name(op: &str) -> &str {
 }
 
 const EDITOR_KEYS: &str = "\
-- Newline  [ Enter ]\n\
-- Send  [ Ctrl+Enter | Ctrl+] | Ctrl+\\ ]\n\
-- Select all  [ Ctrl+A | Cmd+A ]\n\
-- Copy selection  [ Ctrl+C | Cmd+C ]\n\
-- Copy whole draft  [ Ctrl+Alt+C ]\n\
-- Next / previous focus  [ Tab | Shift+Tab ]\n\
-- Completion  [ ↑↓ | Enter ]\n\
-- Close completion  [ Esc ]\n\
-- Read transcript  [ ↑↓ | PageUp | PageDown ]\n\
-- Stop  [ Ctrl+S ]\n\
-- Commands  [ Ctrl+P | F1 ]";
+- Newline · Enter\n\
+- Send · Ctrl+Enter, Ctrl+] or Ctrl+\\\n\
+- Select all · Ctrl+A or Cmd+A\n\
+- Copy selection · Ctrl+C or Cmd+C\n\
+- Copy whole draft · Ctrl+Alt+C\n\
+- Next or previous control · Tab or Shift+Tab\n\
+- Complete an action · ↑↓ then Enter\n\
+- Close completion · Esc\n\
+- Read transcript · ↑↓ or Page Up and Page Down\n\
+- Stop · Ctrl+S\n\
+- Actions · Ctrl+P or F1";
+
+pub(super) fn companion_command(name: &str) -> bool {
+    matches!(
+        name,
+        "activity"
+            | "browse"
+            | "details"
+            | "env"
+            | "find"
+            | "more"
+            | "native-search"
+            | "palette"
+            | "pins"
+            | "project"
+            | "quit"
+            | "refresh"
+            | "rex-float"
+            | "rex-split"
+            | "rex-tab"
+            | "search"
+            | "settled"
+            | "switch"
+            | "views"
+    )
+}

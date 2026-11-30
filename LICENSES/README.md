@@ -16,7 +16,8 @@ update and review the resulting inventory. `rust-supplements.json` supplies
 upstream license texts for platform-support crates whose published package
 omits a standalone license file. The generator validates locked checksums.
 
-The retained native adapter adaptations have T3, Effect and t3term attribution
-in the root [NOTICE](../NOTICE); the t3term MIT license is also retained here.
+The root [NOTICE](../NOTICE) attributes native adapter adaptations and imported
+fixtures to T3, Effect, t3term, Loupe, terminal-browser, Codex and t1code.
+This directory retains their applicable license texts.
 Include NOTICE and this directory with binary distributions. These third-party
 notices do not grant a blanket license to t3oxide's original application code.

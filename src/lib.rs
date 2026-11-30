@@ -6,6 +6,7 @@ pub mod domain;
 mod operation;
 pub mod projection;
 pub mod reports;
+pub mod rex;
 pub mod slt_ui;
 pub mod state;
 pub mod ui;

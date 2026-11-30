@@ -1,9 +1,15 @@
 //! SLT owns terminal input, focus, output and lifecycle; workers carry native data only.
 use super::*;
-use crate::slt_ui::{self, Action, SurfaceState};
+use crate::{
+    rex::Placement,
+    slt_ui::{self, Action, SurfaceState},
+};
 
 impl App {
     pub(super) fn preserve_open_form(&mut self) -> Result<()> {
+        if self.is_read_only_pane() {
+            return Ok(());
+        }
         self.flush_form()?;
         self.save_question_draft()?;
         self.preserve_workspace_position()
@@ -21,19 +27,30 @@ impl App {
     }
 
     pub(super) fn run_slt(mut self) -> Result<()> {
-        self.refresh(false, false)?;
-        self.restore_tabs()?;
+        if matches!(
+            self.args.rex_view,
+            PaneView::Conversation | PaneView::Browse
+        ) {
+            self.refresh(false, false)?;
+        }
         if !self.args.thread.is_empty() {
             self.open(
                 self.creation_profile.context("--thread requires --env")?,
                 self.args.thread.clone(),
             )?;
-        } else if let Some((profile, thread)) = self.tabs.first().cloned() {
-            self.open(profile, thread)?;
         }
         let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_io()
             .enable_time()
             .build()?;
+        let mut hangup = if rex::is_available() {
+            let _runtime = runtime.enter();
+            Some(tokio::signal::unix::signal(
+                tokio::signal::unix::SignalKind::hangup(),
+            )?)
+        } else {
+            None
+        };
         let shared = Arc::new(Mutex::new(self));
         let outcome = loop {
             let controller = shared.clone();
@@ -43,6 +60,7 @@ impl App {
             };
             let config = ::slt::RunConfig::default()
                 .title("T3oxide")
+                .theme(slt_ui::terminal_theme())
                 .mouse(mouse)
                 .kitty_keyboard(true)
                 // The reader otherwise exits on Ctrl+C before a focused editor
@@ -59,6 +77,10 @@ impl App {
                             if let Err(error) = app.handle(event) {
                                 app.error(error);
                             }
+                        }
+                        if app.quit {
+                            ui.quit();
+                            return;
                         }
                         if app
                             .save_at
@@ -77,6 +99,9 @@ impl App {
                             app.error(error);
                         }
                         if let Err(error) = app.open_pending_question() {
+                            app.error(error);
+                        }
+                        if let Err(error) = app.open_initial_companion() {
                             app.error(error);
                         }
                         let start_attention = app.args.mode == "b";
@@ -134,6 +159,7 @@ impl App {
                         }
                     })?;
                 let sender = run.sender();
+                let quit_sender = sender.clone();
                 // This bridge reads only worker messages. SLT alone reads the terminal.
                 let bridge = thread::spawn(move || {
                     while !sender.is_closed() {
@@ -148,7 +174,22 @@ impl App {
                         }
                     }
                 });
-                let result = run.join().await.map_err(std::io::Error::other);
+                let joined = run.join();
+                let result = if let Some(hangup) = hangup.as_mut() {
+                    // Rex closes a PTY with SIGHUP. Use the regular quit path so
+                    // an edit inside the autosave interval can still be flushed.
+                    tokio::pin!(joined);
+                    tokio::select! {
+                        result = &mut joined => result,
+                        _ = hangup.recv() => {
+                            let _ = quit_sender.send(Background::TerminalClosed).await;
+                            joined.await
+                        }
+                    }
+                } else {
+                    joined.await
+                }
+                .map_err(std::io::Error::other);
                 let _ = bridge.join();
                 result
             });
@@ -165,6 +206,7 @@ impl App {
         let form = app.preserve_open_form();
         let draft = app.flush_draft();
         let ui = app.save_ui();
+        app.draft_lease = None;
         if let Some(connection) = app.active.as_ref().and_then(|a| a.connection.as_ref()) {
             connection.close();
         }
@@ -180,7 +222,7 @@ impl App {
     pub(super) fn switcher(&mut self) {
         self.modal_editor.clear();
         self.dialog = Some(Dialog {
-            title: "Conversations".into(),
+            title: "Switch".into(),
             description: String::new(),
             detail: String::new(),
             choices: Vec::new(),
@@ -243,17 +285,34 @@ impl App {
                 *index,
             )
         });
+        let mut title_hosts = HashMap::new();
+        for row in &self.threads {
+            let seen = title_hosts
+                .entry(row.title.as_str())
+                .or_insert(Some(row.profile));
+            if *seen != Some(row.profile) {
+                *seen = None;
+            }
+        }
         let mut choices: Vec<_> = matches
             .into_iter()
             .map(|(_, _, row)| {
                 let environment = &self.environments[row.profile];
                 let mut choice = Choice::new(
                     if row.title.is_empty() {
-                        row.id.clone()
+                        "Untitled conversation".into()
                     } else {
                         row.title.clone()
                     },
-                    format!("{} · {}", row.project, environment.label),
+                    if title_hosts.get(row.title.as_str()) == Some(&None) {
+                        [row.project.as_str(), environment.label.as_str()]
+                            .into_iter()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" · ")
+                    } else {
+                        row.project.clone()
+                    },
                     Intent::Open(row.profile, row.id.clone()),
                 );
                 choice.checked = self
@@ -303,23 +362,6 @@ impl App {
             ));
         }
         self.menu("Search · project", "", choices);
-    }
-
-    fn restore_tabs(&mut self) -> Result<()> {
-        let saved = self.state.snapshot();
-        for tab in array(&saved["sltUi"], "tabs") {
-            if let Some(profile) = self.environments.iter().position(|env| {
-                env.id == tab["profileId"] && env.environment_id == tab["environmentId"]
-            }) && let Some(thread) = tab["threadId"].as_str().filter(|id| domain::valid_id(id))
-                && !self
-                    .tabs
-                    .iter()
-                    .any(|(p, id)| *p == profile && id == thread)
-            {
-                self.tabs.push((profile, thread.into()));
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn row_source(&self, row: &Thread) -> ui::Source {
@@ -461,25 +503,13 @@ impl App {
             .to_owned();
         surface.program_status = self.terminal_program_status();
 
-        surface.projects = self.project_sources();
-        surface.tabs = self
-            .tabs
-            .iter()
-            .map(|(profile, thread)| {
-                let source = self.source(*profile, thread);
-                let title = self
-                    .threads
-                    .iter()
-                    .find(|row| row.profile == *profile && row.id == *thread)
-                    .map(|row| row.title.clone())
-                    .unwrap_or_else(|| thread.clone());
-                slt_ui::Tab {
-                    key: domain::thread_key(*profile, thread),
-                    title,
-                    source,
-                }
-            })
-            .collect();
+        #[cfg(test)]
+        {
+            surface.projects = self.project_sources();
+        }
+        surface.pane = self.args.rex_view;
+        surface.writable = !self.is_read_only_pane();
+        surface.action_context = self.action_context();
         surface.source = self
             .active
             .as_ref()
@@ -489,6 +519,9 @@ impl App {
             .as_ref()
             .map(|a| domain::thread_key(a.profile, &a.thread))
             .unwrap_or_default();
+        if !cfg!(test) && !surface.attention_mode {
+            return;
+        }
         surface.questions = crate::attention::project_queue(&self.threads)
             .into_iter()
             .flat_map(|group| group.items)
@@ -621,8 +654,9 @@ impl App {
     }
 
     fn terminal_program_status(&self) -> Option<::slt::ProgramStatus> {
-        use ::slt::{ProgramState, ProgramStatus};
-
+        if self.is_read_only_pane() {
+            return None;
+        }
         let active = self.active.as_ref()?;
         let snapshot = active.projection.snapshot()?;
         if active.navigating
@@ -632,23 +666,170 @@ impl App {
         {
             return None;
         }
-        if active.requests.iter().any(|request| {
-            flag(request, "supported")
-                && matches!(
-                    request["kind"].as_str(),
-                    Some("approval_request" | "user_input_request")
-                )
-        }) {
-            return Some(ProgramStatus::new(ProgramState::Blocked).message("T3 needs a response"));
+        rex::program_status(&snapshot.metadata, &active.requests)
+    }
+
+    fn open_initial_companion(&mut self) -> Result<()> {
+        if self.companion_started || self.args.rex_view != PaneView::Activity {
+            return Ok(());
         }
-        let metadata = &snapshot.metadata;
-        let run = metadata["runtimeDetails"]["status"]
-            .as_str()
-            .filter(|status| !status.is_empty())
-            .or_else(|| metadata["status"].as_str())?;
-        matches!(run, "preparing" | "starting" | "running").then(|| {
-            ProgramStatus::new(ProgramState::Working).message("T3 conversation is running")
+        let Some(active) = self.active.as_ref() else {
+            return Ok(());
+        };
+        if active.navigating || !active.projection.snapshot().is_some_and(|s| s.is_live()) {
+            return Ok(());
+        }
+        self.companion_started = true;
+        self.command("activity")
+    }
+
+    fn open_rex(
+        &mut self,
+        source: Option<(usize, String)>,
+        placement: Placement,
+        pane: PaneView,
+    ) -> Result<()> {
+        let source = source.map(|(profile, thread)| {
+            let title = self
+                .threads
+                .iter()
+                .find(|row| row.profile == profile && row.id == thread)
+                .map(|row| {
+                    self.hubs
+                        .hub_name(row, &self.environments[profile].id)
+                        .unwrap_or(&row.title)
+                        .to_owned()
+                })
+                .or_else(|| {
+                    self.active
+                        .as_ref()
+                        .filter(|active| active.profile == profile && active.thread == thread)
+                        .map(|_| string(&self.metadata(), "title"))
+                })
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| "Conversation".into());
+            (self.environments[profile].clone(), thread, title)
+        });
+        let args = self.args.clone();
+        let tx = self.tx.clone();
+        self.rex_pool.submit(move || {
+            let title = match pane {
+                PaneView::Conversation => source.as_ref().map_or("T3oxide", |(_, _, title)| title),
+                PaneView::Browse => "Browse",
+                PaneView::Details => "Details",
+                PaneView::Activity => "Activity",
+            };
+            let identity = source
+                .as_ref()
+                .map(|(env, thread, _)| (env, thread.as_str()));
+            let result = rex::open(&args, identity, title, placement, pane)
+                .map(|_| ())
+                .map_err(|error| error.to_string());
+            let _ = tx.send(Background::RexOpened(result));
         })
+    }
+
+    fn open_selected_source(
+        &mut self,
+        source: ui::Source,
+        surface: &mut SurfaceState,
+    ) -> Result<()> {
+        self.verify_source(&source)?;
+        surface.attention_mode = false;
+        surface.browse_open = false;
+        if rex::is_available() {
+            self.open_rex(
+                Some((source.profile, source.thread)),
+                Placement::Tab,
+                PaneView::Conversation,
+            )
+        } else {
+            self.open(source.profile, source.thread)
+        }
+    }
+
+    fn surface_command(&mut self, command: &str, surface: &mut SurfaceState) -> Result<()> {
+        let name = command.split_whitespace().next().unwrap_or("");
+        if self.is_read_only_pane() && !super::actions::companion_command(name) {
+            return Ok(());
+        }
+        match command {
+            "sidebar" | "browse" => {
+                if self.args.rex_view != PaneView::Browse {
+                    if rex::is_available() {
+                        self.open_rex(None, Placement::Float, PaneView::Browse)?;
+                    } else {
+                        surface.browse_open = true;
+                    }
+                }
+            }
+            "inspector" | "details" => {
+                if self.args.rex_view == PaneView::Details {
+                    return Ok(());
+                }
+                let active = self.active.as_ref().context("Open a conversation first")?;
+                if rex::is_available() {
+                    self.open_rex(
+                        Some((active.profile, active.thread.clone())),
+                        Placement::Float,
+                        PaneView::Details,
+                    )?;
+                } else {
+                    surface.details_open = true;
+                }
+            }
+            "activity" if rex::is_available() && self.args.rex_view == PaneView::Conversation => {
+                let active = self.active.as_ref().context("Open a conversation first")?;
+                self.open_rex(
+                    Some((active.profile, active.thread.clone())),
+                    Placement::Float,
+                    PaneView::Activity,
+                )?;
+            }
+            "needs-you" => {
+                surface.browse_open = false;
+                surface.attention_mode = true;
+            }
+            "rex-split" | "rex-float" | "rex-tab" => {
+                ensure!(
+                    rex::is_available(),
+                    "Open this workspace in Rex to use its panes"
+                );
+                let source = self
+                    .selected_thread()
+                    .map(|row| (row.profile, row.id.clone()))
+                    .or_else(|| {
+                        self.active
+                            .as_ref()
+                            .map(|active| (active.profile, active.thread.clone()))
+                    })
+                    .context("Select a conversation first")?;
+                let placement = match command {
+                    "rex-split" => Placement::Split,
+                    "rex-float" => Placement::Float,
+                    _ => Placement::Tab,
+                };
+                self.open_rex(Some(source), placement, PaneView::Conversation)?;
+            }
+            "copy-draft" => self.clipboard_request = Some(self.text().to_owned()),
+            "reviewed" => {
+                let settled = if self.focus == Focus::Navigator {
+                    self.selected_thread().is_some_and(Thread::reviewed)
+                } else {
+                    self.active_summary().is_some_and(Thread::reviewed)
+                };
+                self.command(if settled { "unsettle" } else { "settle" })?;
+            }
+            command => {
+                if command == "quit" {
+                    self.preserve_open_form()?;
+                } else if command != "refresh" && !self.is_read_only_pane() {
+                    self.save_review_position()?;
+                }
+                self.command(command)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn observe_slt_layout(&mut self, surface: &SurfaceState) {
@@ -735,90 +916,8 @@ impl App {
                     .context("Conversation list changed")?;
                 self.focus = Focus::Navigator;
             }
-            Action::OpenSource(source) => {
-                self.verify_source(&source)?;
-                surface.attention_mode = false;
-                self.open(source.profile, source.thread)?;
-            }
-            Action::SelectTab(key) => {
-                let (profile, thread) = self
-                    .tabs
-                    .iter()
-                    .find(|(p, id)| domain::thread_key(*p, id) == key)
-                    .cloned()
-                    .context("Tab changed")?;
-                self.open(profile, thread)?;
-            }
-            Action::CloseTab(key) => {
-                self.preserve_open_form()?;
-                self.flush_draft()?;
-                let position = self
-                    .tabs
-                    .iter()
-                    .position(|(p, id)| domain::thread_key(*p, id) == key)
-                    .context("Tab changed")?;
-                let removed = self.tabs.remove(position);
-                if self
-                    .active
-                    .as_ref()
-                    .is_some_and(|a| (a.profile, a.thread.clone()) == removed)
-                {
-                    if let Some((profile, thread)) = self
-                        .tabs
-                        .get(position.min(self.tabs.len().saturating_sub(1)))
-                        .cloned()
-                    {
-                        self.open(profile, thread)?;
-                    } else {
-                        if let Some(active) = self.active.take()
-                            && let Some(connection) = active.connection
-                        {
-                            connection.close();
-                        }
-                        self.composer.clear();
-                        self.generation = self.generation.saturating_add(1);
-                    }
-                }
-                self.save_ui()?;
-            }
-            Action::Lane(lane) => {
-                self.set_lane(lane)?;
-            }
-            Action::Command(command) if command == "sidebar" => {
-                surface.navigator_visible = Some(!surface.navigator_shown);
-            }
-            Action::Command(command) if command == "inspector" => {
-                surface.show_context = !surface.show_context;
-            }
-            Action::Command(command) if command == "focus-next" => {
-                surface.focus_cycle = Some(false);
-            }
-            Action::Command(command) if command == "focus-prev" => {
-                surface.focus_cycle = Some(true);
-            }
-            Action::Command(command) if command == "copy-draft" => {
-                self.clipboard_request = Some(self.text().to_owned());
-            }
-            Action::Command(command) if command == "internal-tabs" => {
-                self.save_ui()?;
-            }
-            Action::Command(command) => {
-                if command == "quit" {
-                    self.preserve_open_form()?;
-                } else if command != "refresh" {
-                    self.save_review_position()?;
-                }
-                if command == "reviewed" {
-                    let settled = if self.focus == Focus::Navigator {
-                        self.selected_thread().is_some_and(Thread::reviewed)
-                    } else {
-                        self.active_summary().is_some_and(Thread::reviewed)
-                    };
-                    self.command(if settled { "unsettle" } else { "settle" })?;
-                } else {
-                    self.command(&command)?;
-                }
-            }
+            Action::OpenSource(source) => self.open_selected_source(source, surface)?,
+            Action::Command(command) => self.surface_command(&command, surface)?,
             Action::Answer(item) => {
                 let source = item.source;
                 self.verify_source(&source)?;
@@ -846,14 +945,23 @@ impl App {
             }
             Action::InspectQuestion(item) => {
                 self.verify_source(&item.source)?;
-                surface.loading_question = Some(item.key);
                 if self.active.as_ref().is_none_or(|active| {
                     active.profile != item.source.profile || active.thread != item.source.thread
-                }) {
-                    self.open(item.source.profile, item.source.thread)?;
+                }) && rex::is_available()
+                {
+                    self.open_selected_source(item.source, surface)?;
+                } else {
+                    surface.loading_question = Some(item.key);
+                    if self.active.as_ref().is_none_or(|active| {
+                        active.profile != item.source.profile || active.thread != item.source.thread
+                    }) {
+                        self.open(item.source.profile, item.source.thread)?;
+                    }
                 }
             }
-            Action::Send => self.command("send")?,
+            Action::Send if !self.is_read_only_pane() => self.command("send")?,
+            Action::Send => {}
+            Action::Stop if self.is_read_only_pane() => {}
             Action::Stop => {
                 let preserved = self.preserve_open_form();
                 self.command("stop")?;
@@ -898,17 +1006,53 @@ impl App {
                     .context("Action changed")?
                     .intent
                     .clone();
-                self.dispatch(choice)?;
+                let switching = self
+                    .dialog
+                    .as_ref()
+                    .is_some_and(|d| matches!(d.kind, DialogKind::Switcher));
+                match choice {
+                    Intent::Command(command) => {
+                        self.preserve_open_form()?;
+                        self.dialog = None;
+                        self.surface_command(&command, surface)?;
+                    }
+                    Intent::Open(profile, thread) if switching => {
+                        self.dialog = None;
+                        self.open_selected_source(self.source(profile, &thread), surface)?;
+                    }
+                    other => self.dispatch(other)?,
+                }
             }
             Action::ModalSubmit => self.accept_surface_dialog()?,
+            Action::CloseModal if self.dialog.is_none() => {
+                surface.attention_mode = false;
+                surface.browse_open = false;
+                surface.details_open = false;
+            }
             Action::CloseModal => {
+                if self.args.rex_view == PaneView::Activity {
+                    self.quit = true;
+                }
                 self.preserve_open_form()?;
+                self.launch = None;
                 self.dialog = None;
                 self.cancel_modal_read();
             }
             Action::CopyId => {
                 if let Some(active) = &self.active {
-                    self.clipboard_request = Some(active.thread.clone());
+                    let env = &self.environments[active.profile];
+                    let metadata = self.metadata();
+                    let workspace = string(&metadata, "workspace");
+                    self.clipboard_request = Some(format!(
+                        "Environment: {}\nThread: {}{}",
+                        env.environment_id,
+                        active.thread,
+                        if workspace.is_empty() {
+                            String::new()
+                        } else {
+                            format!("\nWorkspace: {workspace}")
+                        },
+                    ));
                 }
             }
         }

@@ -25,6 +25,24 @@ function childRequestParents(threads) {
   return pending;
 }
 
+const nativePinned = thread => typeof thread.pinnedAt === 'string' && thread.pinnedAt.length > 0;
+const pinned = thread => nativePinned(thread) || navigationPinned(thread);
+const pinKey = thread => nativePinned(thread) && typeof thread.pinOrderKey === 'string'
+  ? thread.pinOrderKey : '';
+
+// T3 Code's sortPinnedThreadsByOrderKey (MIT, see NOTICE) provides shelf order.
+function comparePins(left, right) {
+  const native = Number(nativePinned(right)) - Number(nativePinned(left));
+  const leftKey = pinKey(left), rightKey = pinKey(right);
+  if (native !== 0) return native;
+  if (leftKey && rightKey) {
+    if (leftKey === rightKey) return left.id.localeCompare(right.id);
+    return leftKey < rightKey ? -1 : 1;
+  }
+  if (leftKey || rightKey) return leftKey ? -1 : 1;
+  return (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0) || left.id.localeCompare(right.id);
+}
+
 export function threadList(shell, query = '', options = {}) {
   requireThat(Array.isArray(shell?.threads) && Array.isArray(shell?.projects), 'Unsupported T3 shell.', 'incompatible');
   const filter = options.typeFilter ?? 'all';
@@ -63,10 +81,7 @@ export function threadList(shell, query = '', options = {}) {
   }
   const eligible = available.filter(t => !scoped || options.navigationPinsOnly===true || options.includeChildren === true || threadType(t) !== 'subagent' ||
     ((q || lifecycle !== 'active' || working(t)) && (q || filter === 'subagents' || open.has(lineage(t.lineage)?.parentThreadId))));
-  const activity = new Map(eligible.map(t => [t, meaningfulActivity(t)]));
-  eligible.sort((a, b) => activity.get(b).at.localeCompare(activity.get(a).at) || String(a.id).localeCompare(String(b.id)));
   const all = new Map(), children = new Map();
-  const positions = new Map(eligible.map((t,i) => [t.id,i]));
   for (const t of eligible) {
     identifier(t.id);
     requireThat(!all.has(t.id), 'Duplicate thread identity in T3 shell.', 'incompatible');
@@ -76,14 +91,37 @@ export function threadList(shell, query = '', options = {}) {
       const list = children.get(l.parentThreadId) ?? []; list.push(t); children.set(l.parentThreadId, list);
     }
   }
+  const browse = options.browsePriority === true;
+  const activity = new Map(), priority = new Map();
+  const activityFor = t => {
+    if (!activity.has(t)) activity.set(t, meaningfulActivity(t));
+    return activity.get(t);
+  };
+  const browseRank = t => {
+    if (!priority.has(t)) {
+      const runtime = shellRuntime(t, pendingChildRequests.has(t.id));
+      const request = t.pendingRuntimeRequest;
+      priority.set(t, pinned(t) ? 0
+        : runtime.attention || (request && request.kind !== 'auth_refresh') ? 1
+        : t.settledOverride !== 'settled' ? 2 : 3);
+    }
+    return priority.get(t);
+  };
+  const byActivity = (left, right) => activityFor(right).at.localeCompare(activityFor(left).at)
+    || left.id.localeCompare(right.id);
+  const order = browse
+    ? (left, right) => browseRank(left) - browseRank(right)
+      || (browseRank(left) === 0 ? comparePins(left, right) : byActivity(left, right))
+    : byActivity;
   const matchesType = t => filter === 'all' || threadType(t) === ({main:'main',subagents:'subagent',forks:'fork'}[filter]);
   // Apply exact-source and navigation membership before page limits, including
   // settled threads and children from the untrimmed shell.
   const matches = eligible.filter(t => (!options.threadId || t.id===options.threadId) &&
-    (options.navigationPinsOnly!==true || navigationPinned(t)) && matchesType(t) && (!q || `${t.title} ${projects.get(t.projectId) ?? ''}`.toLocaleLowerCase().includes(q)));
+    (options.navigationPinsOnly!==true || (browse ? pinned(t) : navigationPinned(t))) &&
+    matchesType(t) && (!q || `${t.title} ${projects.get(t.projectId) ?? ''}`.toLocaleLowerCase().includes(q)));
   const found = new Set(matches.map(t => t.id));
   const grouped = options.grouped === true && filter === 'all';
-  const included = new Set(found);
+  const included = new Set(grouped ? matches.sort(order).map(t => t.id) : found);
   // Search hidden children server-side, adding their known ancestors as context.
   const searchedAncestors = new Set();
   if (grouped && q) for (const t of matches) {
@@ -97,7 +135,7 @@ export function threadList(shell, query = '', options = {}) {
   }
   const rank = t => ({main:0, fork:1, unknown:2, subagent:3}[threadType(t)]);
   const roots = [...included].map(id => all.get(id)).filter(t => !grouped || threadType(t) !== 'subagent' || !included.has(lineage(t.lineage)?.parentThreadId))
-    .sort((a,b) => (grouped ? rank(a)-rank(b) : 0) || positions.get(a.id)-positions.get(b.id));
+    .sort((a,b) => (grouped ? rank(a)-rank(b) : 0) || order(a,b));
   // Reserve room for roots before expanding children, preventing a busy
   // subagent family from crowding primary conversations out of the page.
   const chosenRoots = roots.slice(0, rootLimit), nodes = [], visited = new Set();
@@ -108,7 +146,7 @@ export function threadList(shell, query = '', options = {}) {
     if (nodes.length >= rowLimit) { more = true; return; }
     visited.add(t.id); nodes.push({t, depth});
     if (!grouped || !open.has(t.id)) return;
-    for (const c of children.get(t.id) ?? []) {
+    for (const c of (children.get(t.id) ?? []).sort(order)) {
       if (!included.has(c.id) || visited.has(c.id)) continue;
       if (childBudget <= 0) { more = true; continue; }
       childBudget--; add(c, Math.min(12, depth+1));
@@ -146,9 +184,10 @@ export function threadList(shell, query = '', options = {}) {
     const runtime = shellRuntime(t,pendingChildRequests.has(t.id));
     const {status,...state} = runtime;
     const inbox = inboxMetadata(t,{...state,pendingChildRequest:pendingChildRequests.has(t.id),
-      nativeStatus:clip(t.status,64).text,activityStatus:clip(t.activityRunStatus,64).text}, activity.get(t));
+      nativeStatus:clip(t.status,64).text,activityStatus:clip(t.activityRunStatus,64).text}, activityFor(t));
     const instanceId = t.providerInstanceId == null && t.modelSelection?.instanceId == null ? '' : identifier(t.providerInstanceId ?? t.modelSelection.instanceId,'provider instance');
     const row = { id: t.id, title: clip(t.title,512).text,
+      ...(typeof t.createdAt==='string' ? {createdAt:clip(t.createdAt,64).text} : {}),
       ...(typeof t.updatedAt==='string' ? {updatedAt:clip(t.updatedAt,64).text} : {}),
       ...(inbox ? {inbox} : {}),
       ...(t.projectId == null ? {} : { projectId: identifier(t.projectId, 'project id') }),

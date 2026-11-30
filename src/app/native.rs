@@ -2,6 +2,10 @@ use super::*;
 
 impl App {
     pub(super) fn begin_new(&mut self, purpose: NewPurpose) -> Result<()> {
+        ensure!(
+            !self.is_read_only_pane(),
+            "Open a conversation pane to edit a launch form"
+        );
         let snapshot = self.state.snapshot();
         let pin = &snapshot["creationDestination"];
         let profile = if let Some(p) = self.creation_profile {
@@ -67,8 +71,12 @@ impl App {
         profile: usize,
         project: Value,
         purpose: NewPurpose,
-        restored_form_key: Option<String>,
+        restored_form: Option<(String, Value)>,
     ) -> Result<()> {
+        ensure!(
+            !self.is_read_only_pane(),
+            "Open a conversation pane to edit a launch form"
+        );
         ensure!(
             domain::valid_id(&string(&project, "id")),
             "Project identity is invalid"
@@ -89,9 +97,22 @@ impl App {
             !explicit_import || imported.is_some(),
             "Saved launch destination changed; choose its original source"
         );
+        let form_key = restored_form
+            .as_ref()
+            .map(|(key, _)| key.clone())
+            .unwrap_or_else(|| self.launch_form_key(profile, &project));
+        let lease = self
+            .launch
+            .as_ref()
+            .filter(|launch| launch.form_key == form_key)
+            .map(|launch| Ok(launch.lease.clone()))
+            .unwrap_or_else(|| self.state.claim_launch_form(&form_key))?;
         let snapshot = self.state.snapshot();
-        let form_key = restored_form_key.unwrap_or_else(|| self.launch_form_key(profile, &project));
         let saved = &snapshot["rustLaunchForms"][&form_key];
+        ensure!(
+            restored_form.is_none_or(|(_, expected)| *saved == expected),
+            "Saved form changed; reopen it"
+        );
         ensure!(
             !saved["batchBinding"].is_object(),
             "Saved task forms are retained for readback and recovery only"
@@ -132,6 +153,7 @@ impl App {
         self.launch = Some(Launch {
             profile,
             form_key,
+            lease,
             project: project.clone(),
             defaults: Value::Null,
             title,
@@ -266,6 +288,7 @@ impl App {
                 self.model_edit = Some(ModelEdit {
                     source: Some(workspace::ViewSource::active(self)?),
                     scope,
+                    staged: matches!(&kind, ReadKind::Models(_)),
                     original: value["current"].clone(),
                     selection,
                     catalog: value,
@@ -285,12 +308,22 @@ impl App {
                 );
                 let mut choices = array(&value["activity"], "items")
                     .iter()
+                    .rev()
                     .map(|item| {
-                        Choice::new(
-                            format!("{} · {}", string(item, "title"), string(item, "status")),
-                            string(item, "summary"),
-                            Intent::Inspect(item.clone()),
-                        )
+                        // As in Loupe, routine activity stays quiet. The exact
+                        // source and its full summary remain available through Inspect.
+                        let title = string(item, "title");
+                        let label = match item["status"].as_str() {
+                            Some("running" | "in_progress") => format!("{title} · Running"),
+                            Some("pending" | "waiting") => format!("{title} · Waiting"),
+                            Some("failed" | "error") => format!("{title} · Failed"),
+                            _ => title,
+                        };
+                        let summary = item["summary"]
+                            .as_str()
+                            .and_then(|text| text.lines().next())
+                            .unwrap_or_default();
+                        Choice::new(label, plain(summary), Intent::Inspect(item.clone()))
                     })
                     .collect::<Vec<_>>();
                 if let Some(cursor) = value["activity"]["historyCursor"].as_str() {
@@ -301,8 +334,12 @@ impl App {
                     ));
                 }
                 self.menu(
-                    "Tools and activity",
-                    "Each item keeps its exact native source thread and item identity.",
+                    "Activity",
+                    if choices.is_empty() {
+                        "No activity in this page"
+                    } else {
+                        ""
+                    },
                     choices,
                 );
             }
@@ -352,8 +389,10 @@ impl App {
                 if !self.navigation_ack(navigation) {
                     return Ok(());
                 }
-                self.notice =
-                    "Attached to native conversation. Viewing never marks it reviewed.".into();
+                if self.notice == "Earlier native page · live detail paused · ] returns to Latest"
+                {
+                    self.notice.clear();
+                }
             }
         }
         Ok(())
@@ -652,6 +691,7 @@ impl App {
         self.model_edit = Some(ModelEdit {
             source: None,
             scope: ModelScope::Launch,
+            staged: true,
             catalog: l.defaults["catalog"].clone(),
             original: l.defaults["modelSelection"].clone(),
             selection: l.selection.clone(),
@@ -665,19 +705,8 @@ impl App {
             .context("Model selection expired")?;
         let selected = string(&edit.selection, "model");
         let mut choices = Vec::new();
-        for (i, model) in array(&edit.catalog, "models").iter().enumerate() {
-            let name = string(model, "name");
-            let mut choice = Choice::new(
-                if name.is_empty() {
-                    string(model, "slug")
-                } else {
-                    name
-                },
-                "",
-                Intent::Model(i),
-            );
-            choice.checked = model["slug"] == selected;
-            choices.push(choice);
+        if edit.selection != edit.original {
+            choices.push(Choice::new("Apply selection", "", Intent::ModelApply));
         }
         if let Some(model) = array(&edit.catalog, "models")
             .iter()
@@ -696,16 +725,26 @@ impl App {
                 ));
             }
         }
-        // Saved favorites still need an explicit application after catalog validation.
-        if edit.selection != edit.original {
-            choices.push(Choice::new("Apply selection", "", Intent::ModelApply));
-        }
         if edit.scope == ModelScope::Next {
             choices.push(Choice::new(
                 "Use conversation model",
                 "",
                 Intent::ClearOverride,
             ));
+        }
+        for (i, model) in array(&edit.catalog, "models").iter().enumerate() {
+            let name = string(model, "name");
+            let mut choice = Choice::new(
+                if name.is_empty() {
+                    string(model, "slug")
+                } else {
+                    name
+                },
+                "",
+                Intent::Model(i),
+            );
+            choice.checked = model["slug"] == selected;
+            choices.push(choice);
         }
         self.menu(
             if edit.scope == ModelScope::Next {
@@ -740,7 +779,9 @@ impl App {
                 "This provider requires a new conversation to change models"
             );
         }
-        if edit.selection["model"] != model["slug"] {
+        if edit.selection["model"] != model["slug"] && model["slug"] == edit.original["model"] {
+            edit.selection = edit.original.clone();
+        } else if edit.selection["model"] != model["slug"] {
             let selection = edit
                 .selection
                 .as_object_mut()
@@ -748,7 +789,11 @@ impl App {
             selection.insert("model".into(), model["slug"].clone());
             selection.remove("options");
         }
-        self.apply_model()
+        if edit.staged {
+            self.model_menu()
+        } else {
+            self.apply_model()
+        }
     }
     pub(super) fn model_option_menu(&mut self, kind: &str) -> Result<()> {
         let edit = self
@@ -825,9 +870,17 @@ impl App {
             .as_object_mut()
             .context("Invalid native model selection")?
             .insert("options".into(), json!(options));
-        self.apply_model()
+        if edit.staged {
+            self.model_menu()
+        } else {
+            self.apply_model()
+        }
     }
     pub(super) fn apply_model(&mut self) -> Result<()> {
+        ensure!(
+            !self.is_read_only_pane(),
+            "Open a conversation pane to change its model"
+        );
         let edit = self
             .model_edit
             .as_ref()
@@ -889,6 +942,10 @@ impl App {
         Ok(())
     }
     pub(super) fn review_request(&mut self, request: Value) -> Result<()> {
+        ensure!(
+            !self.is_read_only_pane(),
+            "Open the conversation to answer this request"
+        );
         self.ensure_request(&request)?;
         match string(&request, "kind").as_str() {
             "approval_request" => {

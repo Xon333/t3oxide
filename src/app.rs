@@ -16,8 +16,10 @@ use crate::{
     domain::{self, Thread, ThreadPage, array, flag, plain, string},
     operation::Mutation,
     projection::Projection,
+    rex::{self, PaneView},
     state::{
-        LegacyThreadInput, MAX_DRAFT_BYTES, MAX_EDITOR_LINES, PendingLane, State, ThreadIdentity,
+        LegacyThreadInput, MAX_DRAFT_BYTES, MAX_EDITOR_LINES, PendingLane, State, StateLease,
+        ThreadIdentity,
     },
     ui::{self, Focus, Mode},
     wire::{self, Connection, Packet},
@@ -88,6 +90,8 @@ pub(super) enum Background {
         fields: Value,
         result: Result<Value, String>,
     },
+    RexOpened(Result<(), String>),
+    TerminalClosed,
     Saved {
         key: ThreadIdentity,
         version: u64,
@@ -143,7 +147,6 @@ pub(super) enum Intent {
     Lane(String),
     Environment(Option<usize>),
     Type(String),
-    Theme(String),
     Open(usize, String),
     NewEnvironment(usize, NewPurpose),
     Project(usize, Value, NewPurpose),
@@ -222,6 +225,7 @@ pub(super) struct Dialog {
 pub(super) struct Launch {
     profile: usize,
     form_key: String,
+    lease: Arc<StateLease>,
     project: Value,
     defaults: Value,
     title: String,
@@ -233,6 +237,7 @@ pub(super) struct Launch {
 pub(super) struct ModelEdit {
     source: Option<workspace::ViewSource>,
     scope: ModelScope,
+    staged: bool,
     catalog: Value,
     original: Value,
     selection: Value,
@@ -278,6 +283,12 @@ pub(super) struct Host {
 }
 pub(super) type DraftCache = Arc<Mutex<HashMap<ThreadIdentity, (u64, String)>>>;
 
+#[derive(Default)]
+struct BrowseProjection {
+    rows: Arc<[ui::ThreadView]>,
+    row_for_selection: Vec<usize>,
+}
+
 pub struct App {
     pub(super) args: Args,
     pub(super) environments: Vec<Environment>,
@@ -285,6 +296,7 @@ pub struct App {
     pub(super) hosts: Vec<Host>,
     pub(super) threads: Vec<Thread>,
     pub(super) visible: Vec<(usize, usize)>,
+    browse: BrowseProjection,
     pub(super) selected: usize,
     pub(super) active: Option<Active>,
     pub(super) generation: u64,
@@ -292,7 +304,6 @@ pub struct App {
     pub(super) navigation_serial: u64,
     pub(super) mode: Mode,
     pub(super) focus: Focus,
-    pub(super) theme: String,
     pub(super) filter: String,
     pub(super) server_search: bool,
     pub(super) lane: String,
@@ -316,6 +327,8 @@ pub struct App {
     pub(super) transcript_scroll: usize,
     pub(super) follow: bool,
     transcript_layout: ui::TranscriptLayout,
+    transcript_messages: Arc<[ui::MessageView]>,
+    transcript_revision: Option<(u64, u64)>,
     pub(super) tx: Sender<Background>,
     pub(super) rx: Receiver<Background>,
     pub(super) pool: Pool,
@@ -326,9 +339,11 @@ pub struct App {
     pub(super) save_at: Option<Instant>,
     pub(super) form_save_at: Option<Instant>,
     pub(super) draft_error: String,
-    pub(super) in_flight: Arc<Mutex<HashSet<(String, PendingLane)>>>,
+    pub(super) draft_lease: Option<Arc<StateLease>>,
+    rex_pool: Pool,
+    hubs: domain::HubRouting,
+    companion_started: bool,
     pub(super) recents: VecDeque<(usize, String)>,
-    pub(super) tabs: Vec<(usize, String)>,
     pub(super) return_positions: HashMap<String, (usize, bool)>,
     pub(super) read_connection: Option<Connection>,
     pub(super) read_cancel: Option<(Connection, String)>,
@@ -344,14 +359,7 @@ impl App {
     pub fn new(args: Args, environments: Vec<Environment>, state: Arc<State>) -> Result<Self> {
         workspace::migrate_launch_forms(&state, &environments)?;
         let snapshot = state.snapshot();
-        let preferences = &snapshot["sltUi"];
         let mode = Mode::Dev;
-        let theme = if args.theme.is_empty() {
-            let t = string(preferences, "theme");
-            if t.is_empty() { "violet".into() } else { t }
-        } else {
-            args.theme.clone()
-        };
         let creation_profile = if args.env.is_empty() {
             None
         } else {
@@ -366,6 +374,7 @@ impl App {
         let hosts = (0..environments.len()).map(|_| Host::default()).collect();
         let workspace = workspace::WorkspaceState::new(&snapshot, &environments);
         let host_workers = environments.len().clamp(1, 8);
+        let hubs = domain::HubRouting::load(&args.config)?;
         Ok(Self {
             mouse: !args.no_mouse,
             args,
@@ -374,6 +383,7 @@ impl App {
             hosts,
             threads: Vec::new(),
             visible: Vec::new(),
+            browse: BrowseProjection::default(),
             selected: 0,
             active: None,
             generation: 0,
@@ -381,10 +391,9 @@ impl App {
             navigation_serial: 0,
             mode,
             focus: Focus::Navigator,
-            theme: theme.clone(),
             filter: String::new(),
             server_search: false,
-            lane: "Open".into(),
+            lane: "Browse".into(),
             completed_collapsed: false,
             completed_count: 0,
             opened_completion: None,
@@ -404,6 +413,8 @@ impl App {
             transcript_scroll: 0,
             follow: true,
             transcript_layout: ui::TranscriptLayout::default(),
+            transcript_messages: Arc::default(),
+            transcript_revision: None,
             tx,
             rx,
             pool: Pool::new(2, 16),
@@ -414,9 +425,11 @@ impl App {
             save_at: None,
             form_save_at: None,
             draft_error: String::new(),
-            in_flight: Arc::new(Mutex::new(HashSet::new())),
+            draft_lease: None,
+            rex_pool: Pool::new(1, 4),
+            hubs,
+            companion_started: false,
             recents: VecDeque::new(),
-            tabs: Vec::new(),
             return_positions: HashMap::new(),
             read_connection: None,
             read_cancel: None,
@@ -431,6 +444,10 @@ impl App {
 
     pub fn run(self) -> Result<()> {
         self.run_slt()
+    }
+
+    pub(super) fn is_read_only_pane(&self) -> bool {
+        self.args.rex_view != PaneView::Conversation
     }
 
     fn external_editor(&mut self) -> Result<()> {
@@ -564,7 +581,9 @@ impl App {
         self.changed_draft();
     }
     pub(super) fn changed_draft(&mut self) {
-        if let Some(key) = self.draft_key() {
+        if self.draft_lease.is_some()
+            && let Some(key) = self.draft_key()
+        {
             let mut cache = self.draft_cache.lock().unwrap();
             self.draft_version = self
                 .draft_version
@@ -576,7 +595,9 @@ impl App {
     }
     pub(super) fn flush_draft(&mut self) -> Result<()> {
         self.save_at = None;
-        if let Some(key) = self.draft_key() {
+        if self.draft_lease.is_some()
+            && let Some(key) = self.draft_key()
+        {
             let mut cache = self.draft_cache.lock().unwrap();
             let text = self.text();
             // An ACK can reach the worker before the UI consumes its event.
@@ -600,15 +621,19 @@ impl App {
     }
     fn schedule_save(&mut self) -> Result<()> {
         self.save_at = None;
-        let Some(key) = self.draft_key() else {
+        let (Some(key), Some(lease)) = (self.draft_key(), self.draft_lease.as_ref()) else {
             return Ok(());
         };
+        let lease = Arc::downgrade(lease);
         let version = self.draft_version;
         let state = self.state.clone();
         let cache = self.draft_cache.clone();
         let tx = self.tx.clone();
         self.storage_pool.submit(move || {
             let result = (|| -> Result<()> {
+                let Some(_lease) = lease.upgrade() else {
+                    return Ok(());
+                };
                 let cache = cache.lock().unwrap();
                 if let Some((current, text)) = cache.get(&key)
                     && *current == version
@@ -625,21 +650,11 @@ impl App {
         })
     }
     pub(super) fn save_ui(&self) -> Result<()> {
+        if self.is_read_only_pane() {
+            return Ok(());
+        }
         self.save_reading_position()?;
-        self.save_review_position()?;
-        let theme = self.theme.clone();
-        self.state.update(|v| {
-            if !v["sltUi"].is_object() {
-                v["sltUi"] = json!({});
-            }
-            v["sltUi"]["theme"] = json!(theme);
-            v["sltUi"]["tabPlacement"] = json!("internal");
-            v["sltUi"]["tabs"] = json!(self.tabs.iter().map(|(profile, thread)| {
-                let env = &self.environments[*profile];
-                json!({"profileId":env.id,"environmentId":env.environment_id,"threadId":thread})
-            }).collect::<Vec<_>>());
-            Ok(())
-        })
+        self.save_review_position()
     }
 
     pub(super) fn active_summary(&self) -> Option<&Thread> {
@@ -656,12 +671,14 @@ impl App {
         self.rebuild();
         let pins = self.lane == "Pins";
         for profile in 0..self.environments.len() {
+            let (search, query) = self.metadata_query(profile);
+            let browse_priority = !search && matches!(self.lane.as_str(), "Browse" | "Pins");
             if self.scope.is_none_or(|scope| scope == profile)
                 && (self.hosts[profile].page.navigation_pins_only != pins
+                    || self.hosts[profile].page.browse_priority != browse_priority
                     || pins
                     || self.hosts[profile].loading)
             {
-                let (search, query) = self.metadata_query(profile);
                 self.refresh_profile(profile, false, search, query, false)?;
             }
         }
@@ -718,7 +735,9 @@ impl App {
         query: String,
         refresh_loaded: bool,
     ) -> Result<()> {
-        let refresh_loaded = refresh_loaded && self.lane != "Pins";
+        let navigation_pins_only = self.lane == "Pins";
+        let browse_priority = !search && matches!(self.lane.as_str(), "Browse" | "Pins");
+        let refresh_loaded = refresh_loaded && !navigation_pins_only;
         let include_thread = self
             .active
             .as_ref()
@@ -733,8 +752,11 @@ impl App {
         }
         if append {
             ensure!(
-                host.page.search == search && host.page.query == query,
-                "Native search changed; request More again for its current page"
+                host.page.search == search
+                    && host.page.query == query
+                    && host.page.navigation_pins_only == navigation_pins_only
+                    && host.page.browse_priority == browse_priority,
+                "Browse scope changed. Refresh before loading more conversations."
             );
         }
         let cursor = if append {
@@ -752,12 +774,12 @@ impl App {
         let env = self.environments[profile].clone();
         let tx = self.tx.clone();
         host.request = Some((append, search, query.clone(), refresh_loaded));
-        let navigation_pins_only = self.lane == "Pins";
         let task=self.metadata_pool.submit(move||{
             let result=(||->Result<Value>{let c=Connection::start(env)?;let result=(||{
                 c.hello()?;
-                let mut value=c.request("list",json!({"query":if search{query.clone()}else{String::new()},"serverSearch":search,"limit":200,"cursor":cursor,"lifecycle":"all","grouped":false,"includeChildren":true,"navigationPinsOnly":navigation_pins_only,"includeThreadId":include_thread}),None)?;
-                value["_clientQuery"]=json!(if search{query}else{String::new()});Ok(value)
+                let mut value=c.request("list",json!({"query":if search{query.clone()}else{String::new()},"serverSearch":search,"limit":200,"cursor":cursor,"lifecycle":"all","grouped":false,"includeChildren":true,"navigationPinsOnly":navigation_pins_only,"browsePriority":browse_priority,"includeThreadId":include_thread}),None)?;
+                value["_clientQuery"]=json!(if search{query}else{String::new()});
+                value["_clientBrowsePriority"]=json!(browse_priority);Ok(value)
             })();c.close();result})();
             let _=tx.send(Background::Page{profile,generation,append,result:result.map_err(|e|e.to_string())});
         });
@@ -817,6 +839,81 @@ impl App {
             })
             .unwrap_or(self.selected)
             .min(self.visible.len().saturating_sub(1));
+        self.browse = self.project_browse_rows(&unread);
+    }
+
+    fn project_browse_rows(&self, unread: &HashSet<String>) -> BrowseProjection {
+        let threads: Vec<_> = self
+            .visible
+            .iter()
+            .map(|(index, _)| {
+                let thread = &self.threads[*index];
+                let hub = self
+                    .hubs
+                    .hub_name(thread, &self.environments[thread.profile].id);
+                let title = hub.unwrap_or(if thread.title.is_empty() {
+                    "Untitled conversation"
+                } else {
+                    &thread.title
+                });
+                (thread, title, hub.is_some())
+            })
+            .collect();
+
+        let mut titles = HashMap::new();
+        let mut projects = HashMap::new();
+        for (thread, title, _) in &threads {
+            for (groups, name) in [
+                (&mut titles, *title),
+                (&mut projects, thread.project.as_str()),
+            ] {
+                let first_host = groups.entry(name).or_insert(Some(thread.profile));
+                if *first_host != Some(thread.profile) {
+                    *first_host = None;
+                }
+            }
+        }
+        let mut order: Vec<_> = (0..threads.len()).collect();
+        order.sort_by(|left, right| {
+            let (left, _, left_hub) = threads[*left];
+            let (right, _, right_hub) = threads[*right];
+            if left_hub && right_hub {
+                left.pin_order(right)
+            } else {
+                right_hub.cmp(&left_hub)
+            }
+        });
+        let mut row_for_selection = vec![0; order.len()];
+        let rows = order
+            .into_iter()
+            .enumerate()
+            .map(|(row, selection)| {
+                row_for_selection[selection] = row;
+                let (thread, title, hub) = threads[selection];
+                let key = thread.key();
+                let section = if unread.contains(&key) {
+                    "Unread"
+                } else {
+                    "Completed"
+                };
+                ui::ThreadView {
+                    key,
+                    title: title.to_owned(),
+                    source: self.row_source(thread),
+                    status: thread.status.clone(),
+                    pinned: thread.pinned(),
+                    hub,
+                    host_badge: titles.get(title) == Some(&None),
+                    project_host_badge: projects.get(thread.project.as_str()) == Some(&None),
+                    needs_you: thread.needs_you(),
+                    section: section.into(),
+                }
+            })
+            .collect();
+        BrowseProjection {
+            rows,
+            row_for_selection,
+        }
     }
     pub(super) fn open(&mut self, profile: usize, thread: String) -> Result<()> {
         self.preserve_workspace_position()?;
@@ -826,12 +923,22 @@ impl App {
         );
         self.preserve_open_form()?;
         self.flush_draft()?;
-        if !self
-            .tabs
-            .iter()
-            .any(|(p, id)| *p == profile && id == &thread)
-        {
-            self.tabs.push((profile, thread.clone()));
+        let env = self.environments[profile].clone();
+        let source = ThreadIdentity::new(&env.environment_id, &thread);
+        if !self.is_read_only_pane() && self.draft_key().as_ref() != Some(&source) {
+            let lease = self.state.claim_draft(&source)?;
+            if rex::is_available() {
+                let pending = Arc::downgrade(&lease);
+                let tx = self.tx.clone();
+                self.rex_pool.submit(move || {
+                    if let Some(lease) = pending.upgrade()
+                        && let Err(error) = rex::publish_owner(&lease)
+                    {
+                        let _ = tx.send(Background::RexOpened(Err(error.to_string())));
+                    }
+                })?;
+            }
+            self.draft_lease = Some(lease);
         }
         self.opened_completion = match self
             .threads
@@ -844,6 +951,9 @@ impl App {
                 .or_else(|| Some((profile, thread.clone(), None))),
             None => Some((profile, thread.clone(), None)),
         };
+        if self.is_read_only_pane() {
+            self.opened_completion = None;
+        }
         if let Some(old) = self.active.take() {
             let key = domain::thread_key(old.profile, &old.thread);
             self.return_positions
@@ -860,11 +970,14 @@ impl App {
         self.cancel_modal_read();
         self.generation += 1;
         let generation = self.generation;
-        let env = self.environments[profile].clone();
         let (saved, version) = {
             let mut cache = self.draft_cache.lock().unwrap();
             let key = ThreadIdentity::new(&env.environment_id, &thread);
-            let saved = self.state.draft(&env.environment_id, &thread);
+            let saved = if self.is_read_only_pane() {
+                String::new()
+            } else {
+                self.state.draft(&env.environment_id, &thread)
+            };
             let version = cache
                 .get(&key)
                 .filter(|(_, text)| text == &saved)
@@ -914,6 +1027,7 @@ impl App {
         self.receipt = None;
         self.dialog = None;
         self.request_edit = None;
+        self.launch = None;
         self.focus = Focus::Composer;
         self.recents.retain(|(p, t)| *p != profile || t != &thread);
         self.recents.push_front((profile, thread));
@@ -946,6 +1060,8 @@ impl App {
 
     fn handle(&mut self, event: Background) -> Result<()> {
         match event {
+            Background::RexOpened(result) => result.map_err(anyhow::Error::msg)?,
+            Background::TerminalClosed => self.quit = true,
             Background::Saved {
                 key,
                 version,
@@ -1049,11 +1165,23 @@ impl App {
                             .threads
                             .iter()
                             .filter_map(|row| {
-                                row.activity_generation()
-                                    .map(|generation| (row.id.clone(), generation))
+                                row.activity_generation().map(|generation| {
+                                    let inbox = row.inbox();
+                                    let at = ["activityEventAt", "updatedAt"]
+                                        .into_iter()
+                                        .filter_map(|field| inbox[field].as_str())
+                                        .find_map(|value| {
+                                            time::OffsetDateTime::parse(
+                                                value,
+                                                &time::format_description::well_known::Rfc3339,
+                                            )
+                                            .ok()
+                                        });
+                                    (row.id.clone(), generation, at)
+                                })
                             })
                             .collect();
-                        self.state.observe_thread_activity(
+                        self.state.observe_native_thread_activity(
                             &self.environments[profile].environment_id,
                             &events,
                         )?;
@@ -1062,7 +1190,8 @@ impl App {
                         host.error.clear();
                         let same_scope = host.page.search == page.search
                             && host.page.query == page.query
-                            && host.page.navigation_pins_only == page.navigation_pins_only;
+                            && host.page.navigation_pins_only == page.navigation_pins_only
+                            && host.page.browse_priority == page.browse_priority;
                         if host.refresh_loaded && same_scope && !host.page.threads.is_empty() {
                             for fresh in page.threads {
                                 if let Some(current) =
@@ -1105,9 +1234,22 @@ impl App {
                 let queued = host.queued.take();
                 self.rebuild();
                 self.observe_completion()?;
-                self.notice = self.host_status();
                 if let Some((append, search, query, refresh_loaded)) = queued {
                     self.refresh_profile(profile, append, search, query, refresh_loaded)?;
+                }
+                if !self.hosts.iter().any(|host| host.loading)
+                    && matches!(
+                        self.notice.as_str(),
+                        "" | "Refreshing native conversation metadata…"
+                            | "Searching names and native recent messages…"
+                    )
+                {
+                    self.notice = self
+                        .hosts
+                        .iter()
+                        .position(|host| !host.error.is_empty())
+                        .map(|failed| format!("{} unavailable", self.environments[failed].label))
+                        .unwrap_or_default();
                 }
             }
             Background::Opened {
@@ -1525,70 +1667,100 @@ impl App {
             }
         })
     }
-    fn view(&self) -> ui::View {
-        let metadata = self.metadata();
-        let env = self.active.as_ref().map(|a| &self.environments[a.profile]);
-        let title = if let Some(e) = env {
-            format!("{} / {}", e.label, string(&metadata, "title"))
-        } else {
-            "Your T3 workspace".into()
+    fn transcript_messages(&mut self) -> Arc<[ui::MessageView]> {
+        let Some((active, snapshot)) = self.active.as_ref().and_then(|active| {
+            active
+                .projection
+                .snapshot()
+                .map(|snapshot| (active, snapshot))
+        }) else {
+            self.transcript_revision = None;
+            self.transcript_messages = Arc::default();
+            return self.transcript_messages.clone();
         };
-        let rows = self
-            .visible
+        let revision = (active.generation, active.projection.epoch());
+        if self.transcript_revision == Some(revision) {
+            return self.transcript_messages.clone();
+        }
+        let previous: HashMap<_, _> = self
+            .transcript_messages
             .iter()
-            .map(|(i, _)| {
-                let t = &self.threads[*i];
-                ui::ThreadView {
-                    key: t.key(),
-                    title: t.title.clone(),
-                    source: self.row_source(t),
-                    status: if t.status != "failed" && t.attention() {
-                        "needs_input".into()
-                    } else {
-                        t.status.clone()
-                    },
-                    pinned: t.pinned(),
-                    section: self.open_section(t).into(),
+            .map(|item| (item.key.as_str(), item))
+            .collect();
+        self.transcript_messages = snapshot
+            .items
+            .iter()
+            .map(|row| {
+                let key = workspace::transcript_key(
+                    active.profile,
+                    &active.thread,
+                    active.generation,
+                    &row.key,
+                );
+                let role = match row.kind.as_str() {
+                    "user_message" => "You",
+                    "assistant_message" if row.source_thread_id == active.thread => {
+                        match snapshot.metadata["lineage"]["relationshipToParent"].as_str() {
+                            Some("subagent") => "Subagent",
+                            Some("fork") => "Agent · fork",
+                            _ => "Agent",
+                        }
+                    }
+                    "assistant_message" => "Agent",
+                    "tool" | "tool_call" | "tool_result" => "Tool",
+                    other => other,
+                };
+                let (text, revision) = previous
+                    .get(key.as_str())
+                    .filter(|item| item.text.as_ref() == row.text)
+                    .map_or_else(
+                        || {
+                            (
+                                Arc::from(row.text.as_str()),
+                                Arc::from(crate::reports::content_revision(&row.text)),
+                            )
+                        },
+                        |item| (item.text.clone(), item.revision.clone()),
+                    );
+                ui::MessageView {
+                    key,
+                    role: role.to_owned(),
+                    text,
+                    revision,
+                    streaming: row.streaming,
+                    truncated: row.truncated,
                 }
             })
             .collect();
-        let messages = self
-            .active
-            .as_ref()
-            .and_then(|a| {
-                a.projection.snapshot().map(|s| {
-                    s.items
-                        .iter()
-                        .map(|r| ui::MessageView {
-                            key: workspace::transcript_key(
-                                a.profile,
-                                &a.thread,
-                                a.generation,
-                                &r.key,
-                            ),
-                            role: match r.kind.as_str() {
-                                "user_message" => "You",
-                                "assistant_message" if r.source_thread_id == a.thread => {
-                                    match s.metadata["lineage"]["relationshipToParent"].as_str() {
-                                        Some("subagent") => "Subagent",
-                                        Some("fork") => "Agent · fork",
-                                        _ => "Agent",
-                                    }
-                                }
-                                "assistant_message" => "Agent",
-                                other => other,
-                            }
-                            .to_owned(),
-                            text: r.text.clone(),
-                            streaming: r.streaming,
-                            truncated: r.truncated,
-                        })
-                        .collect()
+        self.transcript_revision = Some(revision);
+        self.transcript_messages.clone()
+    }
+
+    fn view(&mut self) -> ui::View {
+        let messages = self.transcript_messages();
+        let metadata = self.metadata();
+        let env = self.active.as_ref().map(|a| &self.environments[a.profile]);
+        let title = match &self.active {
+            None => "T3oxide".into(),
+            Some(_) => metadata["title"]
+                .as_str()
+                .filter(|title| !title.is_empty())
+                .or_else(|| {
+                    self.active_summary()
+                        .map(|row| row.title.as_str())
+                        .filter(|title| !title.is_empty())
                 })
-            })
-            .unwrap_or_default();
+                .unwrap_or("Conversation")
+                .to_owned(),
+        };
+        let selected = self
+            .browse
+            .row_for_selection
+            .get(self.selected)
+            .copied()
+            .unwrap_or(0);
         let requests = self.active.as_ref().map(|a| a.requests.len()).unwrap_or(0);
-        let pending = self.state.pending_records().len();
+        let pending = self.state.recovery_count();
         let status = if let Some(a) = &self.active {
             [
                 if a.status == "Live" { "" } else { &a.status },
@@ -1612,64 +1784,29 @@ impl App {
         } else {
             self.notice.clone()
         };
-        let mut inspector = vec![
+        let inspector = vec![
             (
                 "Environment".into(),
                 env.map(|e| e.label.clone()).unwrap_or_default(),
             ),
-            ("Thread".into(), string(&metadata, "threadId")),
+            (
+                "Thread".into(),
+                self.active
+                    .as_ref()
+                    .map(|a| a.thread.clone())
+                    .unwrap_or_default(),
+            ),
             ("Workspace".into(), string(&metadata, "workspace")),
             ("Model".into(), string(&metadata, "model")),
             ("Run".into(), string(&metadata, "status")),
-            ("Delivery".into(), self.delivery.clone()),
-            ("Requests".into(), requests.to_string()),
-            ("Recovery".into(), pending.to_string()),
             ("Hosts".into(), self.host_status()),
         ];
-        if flag(&metadata, "limited") {
-            inspector.push((
-                "History".into(),
-                "Excerpt · Earlier and native source actions remain available".into(),
-            ));
-        }
-        if let Some(selection) = metadata.get("modelSelection") {
-            for o in array(selection, "options") {
-                inspector.push((
-                    string(o, "id"),
-                    o["value"]
-                        .as_str()
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| o["value"].to_string()),
-                ));
-            }
-        }
-        if let Some(row) = self.active_summary() {
-            inspector.push((
-                "Navigation pin".into(),
-                if row.pinned() { "Pinned" } else { "Unpinned" }.into(),
-            ));
-            inspector.push(("Native shelf pin".into(), string(row.inbox(), "pinnedAt")));
-            inspector.push((
-                "Native shelf order".into(),
-                string(row.inbox(), "pinOrderKey"),
-            ));
-            if flag(&row.raw, "_metadataStale") {
-                inspector.push(("Source metadata".into(), "Stale · Refresh".into()));
-            }
-            inspector.push((
-                "Subagents".into(),
-                row.child_count()
-                    .map(|count| count.to_string())
-                    .unwrap_or_else(|| "Unavailable".into()),
-            ));
-        }
-        inspector.push(("Browsing".into(), self.workspace_scope_label()));
         ui::View {
             title,
-            theme: self.theme.clone(),
+            loading: self.hosts.iter().any(|host| host.loading),
             lane: self.lane.clone(),
-            rows,
-            selected: self.selected,
+            rows: Arc::clone(&self.browse.rows),
+            selected,
             messages,
             transcript_scroll: self.transcript_scroll,
             follow: self.follow,
@@ -1691,6 +1828,8 @@ fn lifecycle_key(projection: &Projection) -> Option<Value> {
             .iter()
             .map(|r| json!([r["id"], r["revision"]]))
             .collect::<Vec<_>>(),
-        s.metadata["navigationPinned"]
+        s.metadata["navigationPinned"],
+        s.metadata["pinnedAt"],
+        s.metadata["pinOrderKey"]
     ]))
 }

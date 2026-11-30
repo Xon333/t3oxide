@@ -137,6 +137,29 @@ impl ProgramState {
     }
 }
 
+/// What the user needs to provide before a blocked program can continue.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ProgramKind {
+    /// Authorize an action.
+    Permission,
+    /// Answer a question.
+    Question,
+    /// Provide authentication.
+    Auth,
+}
+
+impl ProgramKind {
+    #[cfg(feature = "crossterm")]
+    pub(crate) fn wire(self) -> &'static str {
+        match self {
+            Self::Permission => "permission",
+            Self::Question => "question",
+            Self::Auth => "auth",
+        }
+    }
+}
+
 /// Program status record for the `OSC 7501` protocol
 /// (<https://www.superlogical.com/rex/docs/build/program-status>).
 ///
@@ -167,6 +190,10 @@ pub struct ProgramStatus {
     /// One human-readable line. Control characters are replaced and the text
     /// is truncated to the protocol's 2048-byte limit before encoding.
     pub message: Option<String>,
+    /// Stable program ID used by the terminal for grouping and display.
+    pub app: Option<String>,
+    /// The required input when the program is blocked.
+    pub kind: Option<ProgramKind>,
 }
 
 impl ProgramStatus {
@@ -176,6 +203,8 @@ impl ProgramStatus {
             state,
             progress: None,
             message: None,
+            app: None,
+            kind: None,
         }
     }
 
@@ -190,6 +219,20 @@ impl ProgramStatus {
     #[must_use]
     pub fn message(mut self, message: impl Into<String>) -> Self {
         self.message = Some(message.into());
+        self
+    }
+
+    /// Set the program ID. The wire format accepts 1–32 ASCII alphanumeric or `_.+-` bytes.
+    #[must_use]
+    pub fn app(mut self, app: impl Into<String>) -> Self {
+        self.app = Some(app.into());
+        self
+    }
+
+    /// Set the type of required input for a blocked program.
+    #[must_use]
+    pub fn kind(mut self, kind: ProgramKind) -> Self {
+        self.kind = Some(kind);
         self
     }
 }

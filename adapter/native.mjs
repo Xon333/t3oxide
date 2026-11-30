@@ -113,7 +113,7 @@ export function meaningfulActivity(t) {
   const dates = [stamp(t.createdAt),stamp(t.latestUserAuthoredMessageAt ?? t.latestUserMessageAt),
     stamp(t.latestRunRequestedAt),stamp(t.latestRunStartedAt),completed,...events.map(event => event.at)].filter(Boolean);
   dates.sort((a,b) => Date.parse(b)-Date.parse(a));
-  return {at:dates[0] ?? '',generation:current ? hash({threadId:t.id,kind:current.kind,...current.identity}) : null,
+  return {at:dates[0] ?? '',eventAt:current?.at ?? '',generation:current ? hash({threadId:t.id,kind:current.kind,...current.identity}) : null,
     kind:current?.kind ?? null};
 }
 export function inboxMetadata(t, extra = {}, activity) {
@@ -124,7 +124,7 @@ export function inboxMetadata(t, extra = {}, activity) {
     ? {role:latest.role, ...clip(latest.text, 1024), updatedAt:clip(latest.updatedAt,64).text} : null;
   activity ??= meaningfulActivity(t);
   return {nativeRevision:nativeRevision(t), updatedAt:t.updatedAt,
-    activityAt:activity.at, activityGeneration:activity.generation, activityKind:activity.kind,
+    activityAt:activity.at, activityEventAt:activity.eventAt, activityGeneration:activity.generation, activityKind:activity.kind,
     settled:t.settledOverride === 'settled', snoozedUntil:clip(t.snoozedUntil,64).text,
     pinnedAt:clip(t.pinnedAt,64).text, pinOrderKey:clip(t.pinOrderKey,256).text,
     navigationPinned:navigationPinned(t),

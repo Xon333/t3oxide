@@ -11,6 +11,7 @@ import json
 import re
 from pathlib import Path
 import tempfile
+import time
 
 from rust_terminal import ENTER, ESC, Terminal, fixture, native_payloads, private_json, wait_file
 
@@ -19,6 +20,11 @@ CTRL_ENTER = b"\x1b[13;5:1u\x1b[13;5:3u"
 
 def draft_key(environment, thread):
     return json.dumps([environment, thread], ensure_ascii=False, separators=(",", ":"))
+
+
+def saved_operation(state, thread="thread-a", *, environment="fixture-env", lane="pending"):
+    return next((record for record in state.get(lane, {}).values()
+                 if record["environmentId"] == environment and record["threadId"] == thread), None)
 
 
 def slash_identity_recovery(binary, directory):
@@ -47,7 +53,7 @@ def slash_identity_recovery(binary, directory):
                 terminal.wait("Copy saved text")
                 click(terminal, "Copy saved text")
                 expected = b"\x1b]52;c;" + base64.b64encode(original.encode())
-                assert expected in terminal.raw
+                terminal.wait_bytes(expected)
             terminal.wait("Prompt")
             prompt_row, prompt_line = next((row, line) for row, line in enumerate(terminal.lines) if "Prompt" in line)
             terminal.click(prompt_line.index("Prompt") + 1, prompt_row + 2)
@@ -83,7 +89,7 @@ def ordered_sends(binary, directory):
             terminal.send(b"first" + CTRL_ENTER + b"second", settle=0.3)
             saved = wait_file(terminal, paths["state"], lambda value:
                               value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "second")
-            original = saved["pending"]["fixture-env"]
+            original = saved_operation(saved)
             assert original["message"] == "first" and original["threadId"] == "thread-a", original
             assert original["environmentId"] == "fixture-env" and original["op"] == "send"
             assert any(row["kind"] == "attempt" and row["text"] == "first" and
@@ -93,7 +99,7 @@ def ordered_sends(binary, directory):
                 wait_file(terminal, paths["native"], lambda value: value.get("dropped"))
                 terminal.wait("Unconfirmed")
                 saved = json.loads(paths["state"].read_text())
-                assert saved["pending"]["fixture-env"] == original
+                assert saved_operation(saved) == original
             else:
                 if outcome == "rejected":
                     terminal.wait("Fixture rejected this exact send.")
@@ -113,7 +119,7 @@ def ordered_sends(binary, directory):
             resumed.pump(0.2)
             assert len(native_payloads(paths)) == 1, "restart never retries a mutation"
             if outcome == "uncertain":
-                assert json.loads(paths["state"].read_text())["pending"]["fixture-env"] == original
+                assert saved_operation(json.loads(paths["state"].read_text())) == original
             assert resumed.close() == 0
         finally:
             resumed.close()
@@ -126,9 +132,10 @@ def commands_pointer_and_copy(binary, directory):
     terminal = Terminal(binary, paths["config"], paths["state"], columns=86, rows=31)
     try:
         terminal.wait("Ready for review")
-        for label in ["Inbox", "Active", "Pins", "Settled", "Scope", "Env", "Stop"]:
+        for label in ["Browse", "Fixture project", "Actions", "Stop"]:
             terminal.wait(label)
-        click(terminal, "Env")
+        assert "[ Stop ]" not in terminal.text
+        terminal.command("env")
         terminal.wait("Environment scope")
         terminal.wait("All environments")
         terminal.wait("Fixture host")
@@ -143,7 +150,7 @@ def commands_pointer_and_copy(binary, directory):
         assert not native_payloads(paths)
         terminal.send(ESC)
         terminal.send(b"/help\r")
-        terminal.wait("Commands")
+        terminal.wait("Actions")
         terminal.send(ESC)
         saved = wait_file(terminal, paths["state"], lambda value:
                           value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "/help")
@@ -153,7 +160,7 @@ def commands_pointer_and_copy(binary, directory):
         terminal.send(b"\x1b[97;5:1u\x1b[97;5:3u\x1b[99;5:1u\x1b[99;5:3u")
         assert terminal.process.poll() is None
         expected = b"\x1b]52;c;" + base64.b64encode(b"/help")
-        assert expected in terminal.raw, "selected editor copy must emit its exact OSC52 text"
+        terminal.wait_bytes(expected)
         terminal.send(b"\x7f")
         terminal.send(b"\x03")  # No selection: no copied text and no reader-level exit.
         assert terminal.process.poll() is None
@@ -161,32 +168,32 @@ def commands_pointer_and_copy(binary, directory):
         terminal.send(b"mouse-first" + CTRL_ENTER + b"mouse-next", settle=0.3)
         saved = wait_file(terminal, paths["state"], lambda value:
                           value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "mouse-next")
-        assert saved["pending"]["fixture-env"]["message"] == "mouse-first"
+        assert saved_operation(saved)["message"] == "mouse-first"
         wait_file(terminal, paths["state"], lambda value: not value.get("pending"))
         assert [row["text"] for row in native_payloads(paths)] == ["mouse-first"]
         terminal.resize(140, 38)
         terminal.wait("mouse-next")
         terminal.resize(80, 31)
-        terminal.wait("[ Stop ]")
+        terminal.wait("Stop")
         terminal.resize(86, 31)
-        click(terminal, "Commands")
-        terminal.send(b"Enter command\r")
+        click(terminal, "Actions")
+        terminal.send(b"command\r")
         terminal.wait("Continue")
         terminal.send(b"layout\r")
         terminal.wait("Unknown action /layout")
         assert "Workspace layout" not in terminal.text
         terminal.send(ESC)
         # Exact text before modal save; tail is routed to the next prompt draft.
-        click(terminal, "Commands")
-        terminal.send(b"Enter command\r")
+        click(terminal, "Actions")
+        terminal.send(b"command\r")
         terminal.wait("Continue")
         terminal.send(b"latest\x1dTAIL", settle=0.4)
         saved = wait_file(terminal, paths["state"], lambda value:
                           value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "mouse-nextTAIL")
         assert len(native_payloads(paths)) == 1
         assert "Unknown action" not in terminal.text
-        click(terminal, "Commands")
-        terminal.send(b"Enter command\r")
+        click(terminal, "Actions")
+        terminal.send(b"command\r")
         terminal.wait("Continue")
         matches = [(line.index("Continue") + 1, row + 1) for row, line in enumerate(terminal.lines) if "Continue" in line]
         x, y = matches[-1]
@@ -198,7 +205,7 @@ def commands_pointer_and_copy(binary, directory):
         assert terminal.close() == 0
     finally:
         terminal.close()
-    return ["sidebar Env opens the supported environment scope without dispatching a mutation",
+    return ["searchable environment scope opens without dispatching a mutation",
             "batched command Enter consumes without newline/send; compact controls and draft survive resize",
             "SLT keeps responsive panes and rejects the retired /layout command",
             "batched Ctrl+P/editor-keys/Enter opens compact key reference without changing draft",
@@ -219,19 +226,19 @@ def run(binary, directory):
     draft = "/help stays literal · café 日本語\nsecond line"
     try:
         terminal.wait("Ready for review")
-        terminal.wait("Ctrl+Enter send")
-        assert b"\x1b]7501;state=working:" in terminal.raw
+        terminal.wait_bytes(b"\x1b]7501;state=working:")
         terminal.paste(draft.split("\n")[0])
         terminal.send(ENTER)
         terminal.paste("second line")
         saved = wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == draft)
         assert not saved.get("pending")
         assert not native_payloads(paths)
+        status_start = len(terminal.raw)
         click(terminal, "Finished refactor")
         terminal.wait("Inspect Finished refactor")
-        assert b"\x1b]7501;state=clear\x1b\\" in terminal.raw
-        terminal.paste("independent tab draft")
-        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-review")) == "independent tab draft")
+        terminal.wait_bytes(b"\x1b]7501;state=done:", since=status_start)
+        terminal.paste("independent conversation draft")
+        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-review")) == "independent conversation draft")
         click(terminal, "Active implementation")
         terminal.wait("second line▎")  # The painted caret confirms composer focus.
         # Enhanced Ctrl+Enter Press + Release: exactly one native send, no newline.
@@ -246,27 +253,26 @@ def run(binary, directory):
         terminal.send("/")
         terminal.send("help")
         terminal.send(ENTER)
-        terminal.wait("Commands")
+        terminal.wait("Actions")
         assert json.loads(paths["native"].read_text())["effects"] == 1
         terminal.send(ESC)
         terminal.send(b"\x1bOQ")  # F2: actual human queue, not failed/prose rows.
         terminal.wait("Needs you")
         terminal.wait("Question to answer")
-        click(terminal, "Search")
-        terminal.wait("Conversations")
+        terminal.send(ESC)
+        terminal.send(b"\x06")
+        terminal.wait("Switch")
         terminal.send(b"nonmatching-query")
         click(terminal, "Search T3")
         terminal.wait("Empty project")
         terminal.send(ESC)
-        assert "Finished refactor" not in "\n".join(line[:28] for line in terminal.lines)
         assert terminal.close() == 0
     finally:
         terminal.close()
     resumed = Terminal(binary, paths["config"], paths["state"], thread="thread-review")
     try:
-        resumed.wait("independent tab draft")
+        resumed.wait("independent conversation draft")
         saved = json.loads(paths["state"].read_text())
-        assert len(saved["sltUi"]["tabs"]) == 2
         assert saved["drafts"][draft_key("fixture-env", "thread-a")] == "/help"
         assert json.loads(paths["native"].read_text())["effects"] == 1
         assert resumed.close() == 0
@@ -275,10 +281,10 @@ def run(binary, directory):
     return [
         "SLT wake-aware runtime attaches real adapter data and exits normally",
         "plain Enter and pasted slash/newlines preserve exact Unicode draft without dispatch",
-        "conversation tabs autosave independent drafts and restore them after restart",
+        "conversations autosave independent drafts and restore them after restart",
         "Ctrl+Enter Press+Release dispatches exactly one native send with no added newline",
         "typed command Enter opens help without dispatch or newline and retains unsent text",
-        "Mode B admits actual questions; native-search inventory retains an empty project",
+        "Needs you admits actual questions; native-search inventory retains an empty project",
     ]
 
 
@@ -327,7 +333,7 @@ def composer_and_transcript_reflow(binary, directory):
         start = len(terminal.raw)
         terminal.send(copy_draft)
         expected_copy = b"\x1b]52;c;" + base64.b64encode(draft.encode())
-        assert expected_copy in terminal.raw[start:], "whole-draft copy retains exact Unicode, whitespace and newlines"
+        terminal.wait_bytes(expected_copy, since=start)
         terminal.send("X")
         edited = draft[:-1] + "X" + draft[-1]
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == edited)
@@ -339,7 +345,7 @@ def composer_and_transcript_reflow(binary, directory):
         terminal.wait("LASTROW ENX")
         start = len(terminal.raw)
         terminal.send(copy_draft)
-        assert b"\x1b]52;c;" + base64.b64encode(edited.encode()) in terminal.raw[start:]
+        terminal.wait_bytes(b"\x1b]52;c;" + base64.b64encode(edited.encode()), since=start)
         terminal.send(select_all + b"\x7f")
         wait_file(terminal, paths["state"], lambda value: not value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")))
         terminal.send("/help")
@@ -350,7 +356,7 @@ def composer_and_transcript_reflow(binary, directory):
         terminal.send(ESC)
         terminal.send(select_all + b"\x7f")
         wait_file(terminal, paths["state"], lambda value: not value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")))
-        click(terminal, "Latest")
+        terminal.command("latest")
         terminal.wait("TRANSCRIPT TAIL")
         click(terminal, "READ-", last=True)
         bottom = reading_rows()
@@ -365,7 +371,7 @@ def composer_and_transcript_reflow(binary, directory):
         terminal.send(b"\x1b[5~")
         assert reading_rows() != before, "transcript keyboard focus survives real resize"
         terminal.send(b"\x1bOP")
-        terminal.wait("Commands")
+        terminal.wait("Actions")
         terminal.resize(112, 39)
         terminal.send(ESC)
         before = reading_rows()
@@ -378,13 +384,14 @@ def composer_and_transcript_reflow(binary, directory):
         assert reading_rows() == before, ("composer arrows and PageDown must not scroll the transcript", before, reading_rows(), terminal.text)
         terminal.paste("held under modal")
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "held under modal")
-        terminal.command("help")
-        terminal.wait("Commands")
+        before = reading_rows()
+        terminal.send(b"\x10")
+        terminal.wait("Actions")
         start = len(terminal.raw)
         terminal.send(copy_draft + b"\x1b[6~\x1b[B")
         assert b"\x1b]52;c;" not in terminal.raw[start:], "modal disables whole-draft copy"
         terminal.send(ESC)
-        assert reading_rows() == before, "modal navigation must not scroll the underlying transcript"
+        assert reading_rows() == before, ("modal navigation must not scroll the underlying transcript", before, reading_rows(), terminal.text)
         assert not native_payloads(paths), "editing, copying and reading never dispatch a native mutation"
         assert terminal.close() == 0
     finally:
@@ -396,13 +403,15 @@ def composer_and_transcript_reflow(binary, directory):
 
 def answers(binary, directory):
     paths = fixture(directory / "answers", stream=False)
-    terminal = Terminal(binary, paths["config"], paths["state"], mode="b")
+    terminal = Terminal(binary, paths["config"], paths["state"])
     try:
+        terminal.wait("Ready for review")
+        terminal.send(b"\x1bOQ")  # F2 opens the native question queue.
         terminal.wait("Needs you")
         click(terminal, "Question to answer")
         terminal.wait("What should happen next?")
         terminal.wait("Ready for review")
-        assert b"\x1b]7501;state=blocked:" in terminal.raw
+        terminal.wait_bytes(b"\x1b]7501;state=blocked:kind=question:app=t3oxide:")
         click(terminal, "Answer")
         terminal.wait("Question 1 / 1")
         click(terminal, "Continue")
@@ -421,7 +430,118 @@ def answers(binary, directory):
         assert terminal.close() == 0
     finally:
         terminal.close()
-    return ["Mode B source selection loads real wording/support; edits autosave and explicit Submit acknowledges exactly one original native answer"]
+    return ["Needs you source selection loads real wording/support; edits autosave and explicit Submit acknowledges exactly one original native answer"]
+
+
+def concurrent_writable_processes(binary, directory):
+    pause = directory / "concurrent-panes" / "pause-shell"
+    paths = fixture(directory / "concurrent-panes", stream=False, dropAckOnce=True, ackDelayMs=1200,
+                    shellPauseFile=str(pause))
+    state = paths["state"]
+    first = Terminal(binary, paths["config"], state, columns=60, rows=22)
+    second = None
+    original_text = "An exact send from pane one"
+    next_text = "An unsent draft from pane two"
+    try:
+        first.wait("Ready for review")
+        prompt_row = next(row for row, line in enumerate(first.lines, 1) if "Prompt" in line)
+        first.click(4, prompt_row + 1)
+        first.send(original_text.encode() + CTRL_ENTER)
+        original = saved_operation(wait_file(first, state, lambda value: saved_operation(value)))
+        wait_file(first, paths["native"], lambda value: value.get("dropped"))
+        first.wait("Unconfirmed")
+
+        second = Terminal(binary, paths["config"], state, thread="thread-review", columns=65, rows=24)
+        second.wait("Ready for review")
+        prompt_row, prompt_line = next((row, line) for row, line in enumerate(second.lines, 1) if "Prompt" in line)
+        second.click(prompt_line.index("Prompt") + 2, prompt_row + 1)
+        duplicate = Terminal(binary, paths["config"], state, columns=48, rows=18)
+        try:
+            duplicate.wait("already has a")
+            assert duplicate.close() != 0
+            assert b"already has a writable pane" in duplicate.raw
+        finally:
+            duplicate.close()
+
+        # Both live processes save to the same path. The second operation can
+        # enter its own lane while pane one has an unresolved native effect.
+        first.paste(original_text)
+        second.send(b"A send from pane two" + CTRL_ENTER + next_text.encode())
+        both = wait_file(second, state, lambda value: saved_operation(value, "thread-review"))
+        assert saved_operation(both) == original
+        assert saved_operation(both, "thread-review")["message"] == "A send from pane two"
+        wait_file(second, state, lambda value:
+                  not saved_operation(value, "thread-review")
+                  and value["drafts"].get(draft_key("fixture-env", "thread-review")) == next_text)
+        assert first.close() == 0
+        assert second.process.poll() is None
+
+        pause.touch()
+        first = Terminal(binary, paths["config"], state, columns=60, rows=22)
+        first.wait("Ready for review")
+        prompt_row = next(row for row, line in enumerate(first.lines) if "Prompt" in line)
+        assert original_text in first.lines[prompt_row + 1]
+        assert len(native_payloads(paths)) == 2, "reattaching must never replay an uncertain send"
+        first.wait("Stop")
+        assert "Refreshing native conversation metadata" in first.text
+        x, y = next((line.index("Stop") + 1, row + 1) for row, line in enumerate(first.lines)
+                    if line.rstrip().endswith("Stop"))
+        pause.unlink()
+        deadline = time.monotonic() + 8
+        while "Refreshing native conversation metadata" in first.text and time.monotonic() < deadline:
+            first.pump()
+        assert "Refreshing native conversation metadata" not in first.text
+        # Use the painted position from before the asynchronous notice disappears.
+        first.click(x, y)
+        wait_file(first, paths["native"], lambda value: value["effects"] == 3)
+        wait_file(first, state, lambda value: not value.get("pendingStops"))
+        stop = native_payloads(paths)[-1]
+        assert stop["type"] == "run.interrupt" and stop["runId"] == "run-thread-a" and stop["holdQueue"]
+
+        click(first, "Recovery", last=True)
+        click(first, "Send message · Fixture host", last=True)
+        click(first, "Check or retry original action", last=True)
+        restored = wait_file(first, state, lambda value: not value.get("pending"))
+        payloads = native_payloads(paths)
+        assert payloads[0] == payloads[-1]
+        assert payloads[-1]["commandId"] == original["id"]
+        assert json.loads(paths["native"].read_text())["effects"] == 3
+        assert restored["drafts"][draft_key("fixture-env", "thread-a")] == original_text
+        assert restored["drafts"][draft_key("fixture-env", "thread-review")] == next_text
+        assert first.close() == second.close() == 0
+    finally:
+        pause.unlink(missing_ok=True)
+        first.close()
+        if second is not None:
+            second.close()
+    return ["two client processes keep independent drafts, receipts and Stop lanes in the same environment; duplicate editing is refused and recovery keeps an equal-byte next draft"]
+
+
+def prompt_recall(binary, directory):
+    # Adapted from Codex OSS TUI chat_composer_history.rs (Apache-2.0).
+    paths = fixture(directory / "prompt-recall", stream=False)
+    terminal = Terminal(binary, paths["config"], paths["state"])
+    try:
+        terminal.wait("Ready for review")
+        terminal.paste("Earlier human prompt")
+        terminal.send(CTRL_ENTER)
+        wait_file(terminal, paths["state"], lambda value: not value.get("pending"))
+        terminal.paste("Next unsent draft")
+        terminal.command("recall")
+        terminal.wait("Prompt recall")
+        click(terminal, "Earlier human prompt", last=True)
+        source = draft_key("fixture-env", "thread-a")
+        saved = wait_file(terminal, paths["state"], lambda value:
+                          value.get("drafts", {}).get(source) == "Earlier human prompt")
+        assert any(
+            entry["thread"] == "thread-a" and entry["text"] == "Next unsent draft"
+            for entry in saved["promptHistory"]
+        )
+        assert [item["text"] for item in native_payloads(paths)] == ["Earlier human prompt"]
+        assert terminal.close() == 0
+    finally:
+        terminal.close()
+    return ["Prompt recall restores the original source text and keeps the newer scratch draft without sending either"]
 
 
 def main():
@@ -435,6 +555,8 @@ def main():
         checks.extend(ordered_sends(args.binary.resolve(), Path(directory)))
         checks.extend(commands_pointer_and_copy(args.binary.resolve(), Path(directory)))
         checks.extend(slash_identity_recovery(args.binary.resolve(), Path(directory)))
+        checks.extend(prompt_recall(args.binary.resolve(), Path(directory)))
+        checks.extend(concurrent_writable_processes(args.binary.resolve(), Path(directory)))
     print(json.dumps({"scope": "synthetic PTY; native Rex/M4 acceptance remains separate", "checks": checks}, indent=2))
 
 
