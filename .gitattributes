@@ -1,4 +1,2 @@
-# Source archives contain the active terminal product and its verification.
-/mac export-ignore
-/tests/*.swift export-ignore
-/scripts/build-mac.sh export-ignore
+/tests/** linguist-detectable=false
+/scripts/** linguist-detectable=false
