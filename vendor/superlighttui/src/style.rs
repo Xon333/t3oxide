@@ -53,6 +53,8 @@ pub enum Border {
     Rounded,
     /// Thick single-line box: `┏━┓┃┗━┛`
     Thick,
+    /// Single-line corners and horizontal edges with an inset vertical bar.
+    Inset,
     /// Dashed border using light dash characters: ┄╌┄╌
     Dashed,
     /// Heavy dashed border: ┅╍┅╍
@@ -186,6 +188,10 @@ impl Border {
                 br: '┛',
                 h: '━',
                 v: '┃',
+            },
+            Self::Inset => BorderChars {
+                v: '▎',
+                ..Self::Single.chars()
             },
             Self::Dashed => BorderChars {
                 tl: '┌',

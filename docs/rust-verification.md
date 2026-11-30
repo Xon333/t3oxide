@@ -1,20 +1,21 @@
 # Rex conversation and controls
 
-On M1 Pro, formatting, strict Clippy, rustdoc and all 170 Rust tests passed.
+On M1 Pro, formatting, strict Clippy, rustdoc and all 171 Rust tests passed.
 The adapter checks passed 265 Node tests and five Python tests. The loopback
 fixture passed its HTTP, WebSocket and stdio recovery checks.
 
-The release passed all 25 SLT PTY checks. Pointer input opened the model, effort
-and delivery controls. Changing delivery sent no message. The fixture checked
-padded controls, transparent gaps and composer, raised You blocks, Browse
-selection, draft reflow and Stop at narrow widths.
+The release passed all 25 SLT PTY checks. The fixture checked the You rail and
+right padding, the Browse section gaps and selection inset, and every cell
+behind the composer and footer controls. A Rust render test also checked the
+longest line with Markdown, wide characters and wrapping. Pointer input opened
+the model, effort and delivery controls. Changing delivery sent no message.
 
 Rex rendered the release with the synthetic demo. A native 1120 × 700-point
-window produced a 2240 × 1400 PNG at 2× scale. The capture showed two turns of
-each role, the focused composer and Browse with Needs you expanded. The same
-Rex pane rendered its default canvas as `#3A3A3A`. A terminal background
-override for the capture pane gave a `#161719` canvas, with `#1F2227` on
-raised surfaces. The demo recorded zero native mutations.
+window produced a 2240 × 1400 PNG at 2× scale. Pixel samples confirmed the
+`#161719` canvas, the `#1F2227` cards and pills, and the canvas cells next to
+the selection and around the composer and footer. The capture showed two turns
+of each role, the focused composer and Browse with Needs you expanded. The
+demo recorded zero native mutations.
 
 # Hub-first Browse and Rex themes
 

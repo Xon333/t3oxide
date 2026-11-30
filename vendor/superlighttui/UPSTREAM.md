@@ -43,6 +43,11 @@ Patch `markdown-list-indent-v1` gives list markers a fixed gutter and uses
 SLT's existing inline wrapping and hyperlinks for the item body.
 The application report tests check marker and continuation positions.
 
+Patch `content-background-v1` adds a container background that follows the
+widest laid-out child line with optional right paint padding. The renderer
+uses the existing wrapped text layout, including lines above or below the
+viewport. An inset border style supplies the You card rail.
+
 This standalone package retains upstream src/, README and both licence files. Cargo.toml
 retains the upstream library dependencies/features and lints, removes the wasm
 workspace, examples/bench targets and dev-only dependencies, and records the

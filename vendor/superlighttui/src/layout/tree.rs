@@ -94,16 +94,8 @@ pub(crate) struct LayoutNode {
     pub(crate) align_self: Option<Align>,
     pub(crate) justify: Justify,
     pub(crate) wrap: bool,
-    /// Opt-in container-level flex-wrap flag. Default `false`.
-    ///
-    /// Set by `build_children` when a [`Command::WrapMarker`] precedes the
-    /// node's `Begin*` command. Read by [`super::flexbox::layout_row`]: when
-    /// set, row children that overflow the available width flow onto
-    /// subsequent lines (multi-line row) rather than overflowing past the
-    /// right edge. Applies to `Direction::Row` only; a no-op for columns.
-    /// Distinct from [`LayoutNode::wrap`], which is text line-wrapping.
-    /// Closes #258.
-    pub(crate) wrap_children: bool,
+    /// Container behavior bits share the byte used for the former wrap flag.
+    container_flags: u8,
     pub(crate) truncate: bool,
     /// Inter-child gap on the main axis, in cells.
     ///
@@ -116,7 +108,7 @@ pub(crate) struct LayoutNode {
     pub(crate) gap: i32,
     /// Cross-axis (between-line) gap for a wrapping row, in cells.
     ///
-    /// Only meaningful when [`LayoutNode::wrap_children`] is set on a
+    /// Only meaningful when [`LayoutNode::wraps_children`] is set on a
     /// `Direction::Row` container. Resolves to `row_gap` when set, else the
     /// main-axis `gap`. Within-line spacing continues to use
     /// [`LayoutNode::gap`]. Closes #258.
@@ -221,6 +213,17 @@ impl LayoutNode {
     /// flex-basis that large is never a meaningful main-axis size. Closes #258.
     pub(crate) const NO_BASIS: u32 = u32::MAX;
 
+    const WRAP_CHILDREN: u8 = 1 << 0;
+    const CONTENT_BG: u8 = 1 << 1;
+
+    pub(crate) fn wraps_children(&self) -> bool {
+        self.container_flags & Self::WRAP_CHILDREN != 0
+    }
+
+    pub(crate) fn has_content_background(&self) -> bool {
+        self.container_flags & Self::CONTENT_BG != 0
+    }
+
     /// The resolved flex-basis, or `None` when unset (`NO_BASIS`).
     ///
     /// Reads the [`LayoutNode::flex_basis_raw`] sentinel field. Closes #258.
@@ -269,7 +272,7 @@ impl LayoutNode {
             align_self: None,
             justify: Justify::Start,
             wrap: false,
-            wrap_children: false,
+            container_flags: 0,
             truncate: false,
             gap: 0,
             cross_gap: 0,
@@ -709,7 +712,7 @@ impl LayoutNode {
                 let gaps = self.children.len().saturating_sub(1) as i128 * i128::from(self.gap);
                 (i128::from(total) + gaps).clamp(0, i128::from(u32::MAX)) as u32
             }
-            NodeKind::Container(Direction::Row) if self.wrap_children => {
+            NodeKind::Container(Direction::Row) if self.wraps_children() => {
                 let ranges = super::flexbox::row_ranges(&self.children, inner_width, self.gap);
                 let mut total = 0u64;
                 for &(start, end) in &ranges {
@@ -1505,6 +1508,7 @@ fn build_children(
     // holds the cross-axis (between-line) gap carried by the marker. Closes #258.
     let mut pending_wrap: Option<i32> = None;
     let mut pending_basis: Option<u32> = None;
+    let mut pending_content_bg = false;
     while let Some(command) = commands.next() {
         match command {
             Command::FocusMarker(id) => pending_focus_id = Some(id),
@@ -1512,6 +1516,7 @@ fn build_children(
             Command::ShrinkMarker => pending_shrink = true,
             Command::WrapMarker(cross_gap) => pending_wrap = Some(cross_gap),
             Command::BasisMarker(basis) => pending_basis = Some(basis),
+            Command::ContentBackgroundMarker => pending_content_bg = true,
             Command::Text {
                 content,
                 cursor_offset,
@@ -1620,12 +1625,15 @@ fn build_children(
                 node.focus_id = pending_focus_id.take();
                 node.interaction_id = pending_interaction_id.take();
                 node.group_name = group_name;
+                if std::mem::take(&mut pending_content_bg) {
+                    node.container_flags |= LayoutNode::CONTENT_BG;
+                }
                 if pending_shrink {
                     node.shrink = true;
                     pending_shrink = false;
                 }
                 if let Some(cross_gap) = pending_wrap.take() {
-                    node.wrap_children = true;
+                    node.container_flags |= LayoutNode::WRAP_CHILDREN;
                     node.cross_gap = cross_gap;
                 }
                 if let Some(basis) = pending_basis.take() {
@@ -1690,6 +1698,9 @@ fn build_children(
                 node.focus_id = pending_focus_id.take();
                 node.interaction_id = pending_interaction_id.take();
                 node.group_name = group_name;
+                if std::mem::take(&mut pending_content_bg) {
+                    node.container_flags |= LayoutNode::CONTENT_BG;
+                }
                 if pending_shrink {
                     node.shrink = true;
                     pending_shrink = false;
@@ -1699,7 +1710,7 @@ fn build_children(
                 // cross-axis gap is recorded for completeness; basis is recorded
                 // but only consumed by row resolution.
                 if let Some(cross_gap) = pending_wrap.take() {
-                    node.wrap_children = true;
+                    node.container_flags |= LayoutNode::WRAP_CHILDREN;
                     node.cross_gap = cross_gap;
                 }
                 if let Some(basis) = pending_basis.take() {

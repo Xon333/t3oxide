@@ -935,6 +935,66 @@ fn visible_inner_area(
     ))
 }
 
+// Find the right edge in layout coordinates so scrolling past a long line
+// cannot change the background width on the remaining lines.
+fn content_right(node: &LayoutNode) -> u32 {
+    let edge = node.pos.0.saturating_add(node.size.0);
+    if node.size.0 == 0 || node.size.1 == 0 {
+        return node.pos.0;
+    }
+    if let Some(td) = node.text_data() {
+        let width = if let Some(lines) = &td.cached_wrapped_segments {
+            lines
+                .iter()
+                .map(|line| {
+                    line.iter()
+                        .map(|(text, _)| crate::cell::display_width(text))
+                        .sum()
+                })
+                .max()
+                .unwrap_or(0)
+        } else if let Some(lines) = &td.cached_wrapped {
+            lines
+                .iter()
+                .map(|line| crate::cell::display_width(line))
+                .max()
+                .unwrap_or(0)
+        } else {
+            td.width as usize
+        };
+        let width = u32::try_from(width).unwrap_or(u32::MAX);
+        let unused = node.size.0.saturating_sub(width);
+        let alignment = if td.segments.is_some() {
+            0
+        } else {
+            match node.align {
+                Align::Start => 0,
+                Align::Center => unused / 2,
+                Align::End => unused,
+            }
+        };
+        return node
+            .pos
+            .0
+            .saturating_add(width)
+            .saturating_add(alignment)
+            .min(edge);
+    }
+    if node.border.is_some() || node.bg_color.is_some() || matches!(node.kind, NodeKind::RawDraw(_))
+    {
+        return edge;
+    }
+    children_right(node).min(edge)
+}
+
+fn children_right(node: &LayoutNode) -> u32 {
+    node.children
+        .iter()
+        .map(content_right)
+        .max()
+        .unwrap_or_else(|| node.pos.0.saturating_add(node.border_left_inset()))
+}
+
 fn render_inner(
     node: &LayoutNode,
     buf: &mut Buffer,
@@ -1128,6 +1188,16 @@ fn render_inner(
             {
                 // Bulk blank fill; edge cells that cut a wide grapheme take
                 // the general write path inside `fill_rect` (#493).
+                let mut area = area;
+                if node.has_content_background() {
+                    let right = screen_x(
+                        children_right(node).saturating_add(node.padding.right),
+                        x_offset,
+                    );
+                    area.width = area
+                        .width
+                        .min(u32::try_from(right.saturating_sub(i64::from(area.x))).unwrap_or(0));
+                }
                 buf.fill_rect(area, Style::new().bg(color));
             }
             let child_bg = node.bg_color.or(parent_bg);

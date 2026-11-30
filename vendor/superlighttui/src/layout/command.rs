@@ -158,6 +158,8 @@ pub(crate) enum Command {
     /// [`super::tree::LayoutNode::flex_basis`]. A scalar variant so the
     /// `Command` enum stays small. Closes #258.
     BasisMarker(u32),
+    /// Restrict the next container background to its content plus right padding.
+    ContentBackgroundMarker,
     RawDraw {
         draw_id: usize,
         constraints: Constraints,

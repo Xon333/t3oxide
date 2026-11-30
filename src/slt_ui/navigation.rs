@@ -32,6 +32,15 @@ enum Entry {
     Thread(usize),
 }
 
+impl Entry {
+    fn starts_section(&self) -> bool {
+        matches!(
+            self,
+            Self::Heading(_) | Self::Attention(_) | Self::Project { .. }
+        )
+    }
+}
+
 fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
     let mut groups: Vec<(String, String, Vec<usize>)> = Vec::new();
     let mut positions = BTreeMap::new();
@@ -71,12 +80,12 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
     }
     let mut entries = Vec::new();
     if !pinned_hubs.is_empty() {
-        entries.push(Entry::Heading("Pinned hubs"));
+        entries.push(Entry::Heading("PINNED HUBS"));
         entries.extend(pinned_hubs);
     }
     if !pinned_threads.is_empty() {
         const PIN_PREVIEW: usize = 3;
-        entries.push(Entry::Heading("Pinned threads"));
+        entries.push(Entry::Heading("PINNED THREADS"));
         if browse && pinned_threads.len() > PIN_PREVIEW {
             let remaining = pinned_threads.split_off(PIN_PREVIEW);
             entries.extend(pinned_threads);
@@ -92,7 +101,7 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
         if browse {
             entries.push(Entry::Attention(needs_you.len()));
         } else {
-            entries.push(Entry::Heading("Needs you"));
+            entries.push(Entry::Heading("NEEDS YOU"));
         }
         if !browse || state.navigation.attention_expanded {
             entries.extend(needs_you);
@@ -133,7 +142,8 @@ pub(super) fn draw_navigator(
     actions: &mut Vec<Action>,
 ) {
     let theme = *ctx.theme();
-    let row_width = width.saturating_sub(1);
+    // Leave a canvas cell between the row and the sidebar's border.
+    let row_width = width.saturating_sub(2);
     ctx.container()
         .w(width)
         .border(Border::Single)
@@ -182,6 +192,13 @@ pub(super) fn draw_navigator(
                     .navigation
                     .list
                     .set_selected_index(selected.unwrap_or(0));
+                state.navigation.list.set_item_heights(
+                    entries
+                        .iter()
+                        .enumerate()
+                        .map(|(index, entry)| 1 + u32::from(index > 0 && entry.starts_section()))
+                        .collect(),
+                );
                 state.navigation.keys = keys;
             }
             let clicked = Cell::new(None);
@@ -190,20 +207,20 @@ pub(super) fn draw_navigator(
             let pins_expanded = state.navigation.pins_expanded;
             let attention_expanded = state.navigation.attention_expanded;
             let focused = ctx.register_focusable_named("navigator");
-            let response = ctx.virtual_list(
+            let response = ctx.virtual_list_variable(
                 &mut state.navigation.list,
-                height.saturating_sub(5).max(1),
+                height.saturating_sub(4).max(2),
                 |ctx, index| {
+                    if index > 0 && entries[index].starts_section() {
+                        ctx.text(" ");
+                    }
                     let key = &state.navigation.keys[index];
                     let selected = focused && selected == Some(index);
                     let clicked_row = match &entries[index] {
                         Entry::Heading(title) => {
                             ctx.text(format!("  {title}"))
-                                .fg(if *title == "Needs you" {
-                                    theme.warning
-                                } else {
-                                    theme.text_dim
-                                })
+                                .fg(theme.text_dim)
+                                .dim()
                                 .truncate();
                             false
                         }
@@ -216,7 +233,7 @@ pub(super) fn draw_navigator(
                                     _ if row.needs_you => ("● ", theme.warning),
                                     "running" | "starting" | "preparing" => ("● ", theme.success),
                                     _ if row.hub => ("◆ ", theme.secondary),
-                                    _ if row.pinned => ("◆ ", theme.text_dim),
+                                    _ if row.pinned => ("▪ ", theme.text_dim),
                                     _ if row.section == "Unread" => ("● ", theme.secondary),
                                     _ => ("  ", theme.text_dim),
                                 };
@@ -229,7 +246,7 @@ pub(super) fn draw_navigator(
                                     theme.text_dim
                                 };
                                 let title = ctx.text(&row.title).grow(1).truncate().fg(title_color);
-                                if attached {
+                                if attached || row.hub {
                                     title.bold();
                                 }
                                 if row.host_badge {
@@ -251,19 +268,23 @@ pub(super) fn draw_navigator(
                                 ),
                                 Entry::Attention(count) => (
                                     attention_expanded,
-                                    format!("Needs you ({count})"),
+                                    format!("NEEDS YOU ({count})"),
                                     theme.warning,
                                 ),
                                 Entry::Project { key, title } => {
-                                    (!collapsed.contains(key), title.clone(), theme.text)
+                                    (!collapsed.contains(key), title.clone(), theme.text_dim)
                                 }
                                 _ => unreachable!("section labels and threads are styled above"),
                             };
                             choice_row_content(ctx, key, row_width, selected, |ctx| {
-                                ctx.text(format!("{} {label}", if expanded { "▾" } else { "▸" }))
+                                let text = ctx
+                                    .text(format!("{} {label}", if expanded { "▾" } else { "▸" }))
                                     .fg(color)
                                     .grow(1)
                                     .truncate();
+                                if !selected && matches!(entry, Entry::Project { .. }) {
+                                    text.dim();
+                                }
                             })
                         }
                     };

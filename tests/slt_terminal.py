@@ -145,12 +145,26 @@ def commands_pointer_and_copy(binary, directory):
                 assert cells[edge].data == " " and cells[edge].bg == "1f2227"
             assert cells[column - 2].bg == "default"
         row = composer_row(terminal)
-        column = terminal.lines[row].index(QUILL)
-        assert terminal.screen.buffer[row][column + 2].bg == "default"
+        for y in range(row - 1, row + 2):
+            assert all(terminal.screen.buffer[y][x].bg == "default"
+                       for x in range(terminal.columns)), terminal.text
+        footer = terminal.screen.buffer[row + 2]
+        pills = ["fixture-model", "medium", "Delivery · Auto", "Stop"]
+        footer_text = terminal.lines[row + 2]
+        tinted = {x for pill in pills
+                  for x in range(footer_text.index(pill) - 1,
+                                 footer_text.index(pill) + len(pill) + 1)}
+        assert all(footer[x].bg == ("1f2227" if x in tinted else "default")
+                   for x in range(terminal.columns)), terminal.text
         row = next(row for row, line in enumerate(terminal.lines) if "Inspect Active implementation." in line)
         column = terminal.lines[row].index("Inspect Active implementation.")
         assert terminal.screen.buffer[row][column].bg == "1f2227"
+        assert terminal.screen.buffer[row][column - 2].data == "▎"
+        assert terminal.screen.buffer[row][column - 2].fg == "brightcyan"
         assert terminal.screen.buffer[row][column - 3].bg == "default"
+        right = column + len("Inspect Active implementation.")
+        assert terminal.screen.buffer[row][right].bg == "1f2227"
+        assert terminal.screen.buffer[row][right + 1].bg == "default"
         click(terminal, " fixture-model ")
         terminal.wait("Reasoning: Medium")
         terminal.send(ESC)
@@ -593,19 +607,26 @@ def browse_and_themes(binary, directory):
         "projects": {"fixture": {"id": "project-a", "environment": "fixture"}},
     })
     environment = {"T3OXIDE_HUB_ROUTING": str(routing)}
-    terminal = Terminal(binary, config, state, thread=None, columns=60, rows=18,
+    terminal = Terminal(binary, config, state, thread=None, columns=60, rows=22,
                         view="browse", environment=environment)
     try:
-        terminal.wait("Needs you (26)")
-        assert "Pinned hubs" in terminal.lines[1], terminal.text
+        terminal.wait("NEEDS YOU (26)")
+        assert "PINNED HUBS" in terminal.lines[1], terminal.text
         for index in range(1, 6):
             assert f"Hub {index}" in terminal.lines[1 + index], terminal.text
-        assert "Pinned threads" in terminal.text and "Ordinary pin 1" in terminal.text
+        assert "PINNED THREADS" in terminal.text and "Ordinary pin 1" in terminal.text
         assert "Ordinary pin 4" not in terminal.text and "Failed fixture" not in terminal.text
         active = terminal.screen.buffer[2]
         assert active[0].data == "▎" and active[0].fg == "brightcyan"
-        assert active[6].bg == "1f2227"
-        attention = next(row for row, line in enumerate(terminal.lines) if "Needs you (26)" in line)
+        assert active[2].data == "◆" and active[6].bg == "1f2227"
+        assert active[terminal.columns - 3].bg == "1f2227"
+        assert active[terminal.columns - 2].bg == "default"
+        assert active[terminal.columns - 1].data == "│"
+        threads = next(row for row, line in enumerate(terminal.lines) if "PINNED THREADS" in line)
+        assert not terminal.lines[threads - 1][:-1].strip()
+        assert terminal.screen.buffer[threads + 1][2].data == "▪"
+        attention = next(row for row, line in enumerate(terminal.lines) if "NEEDS YOU (26)" in line)
+        assert not terminal.lines[attention - 1][:-1].strip()
         assert terminal.screen.buffer[attention][4].fg == "brightbrown"
         assert terminal.screen.buffer[0][terminal.columns - 1].bg == "default"
 
@@ -613,13 +634,13 @@ def browse_and_themes(binary, directory):
         terminal.wait("Ordinary pin 4")
         click(terminal, "More pins (1)")
         terminal.wait("▸ More pins (1)")
-        click(terminal, "Needs you (26)")
+        click(terminal, "NEEDS YOU (26)")
         terminal.wait("Failed fixture")
         failure = next(row for row, line in enumerate(terminal.lines) if "Failed fixture" in line)
         assert terminal.screen.buffer[failure][2].data == "!"
         assert terminal.screen.buffer[failure][2].fg == "brightred"
         terminal.send(ENTER)
-        terminal.wait("▸ Needs you (26)")
+        terminal.wait("▸ NEEDS YOU (26)")
         assert "Failed fixture" not in terminal.text
 
         terminal.command("theme")
@@ -657,7 +678,7 @@ def browse_and_themes(binary, directory):
                             view="browse", theme=theme)
         try:
             reopened.wait("Ordinary pin 1")
-            assert "Pinned threads" in reopened.lines[1], reopened.text
+            assert "PINNED THREADS" in reopened.lines[1], reopened.text
             assert "Failed fixture" not in reopened.text
             assert reopened.screen.buffer[0][reopened.columns - 1].bg == background
             assert reopened.close() == 0

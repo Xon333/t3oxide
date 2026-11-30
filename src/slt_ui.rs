@@ -22,6 +22,7 @@ const QUILL: &str = "✒";
 const COMPOSER_GUTTER: u32 = 2;
 const TRANSCRIPT_INSET: u32 = 4;
 const MESSAGE_INSET: u32 = 2;
+const CARD_RIGHT_PADDING: u32 = 1;
 const MESSAGE_WIDTH: u32 = 86;
 
 /// Source-qualified native question; reports and diagrams are supporting content only.
@@ -431,9 +432,10 @@ fn choice_row_content(
 }
 
 fn draw_transcript(ctx: &mut Context, view: &ui::View, state: &mut SurfaceState) {
+    let pane_inner_width = pane_width(ctx.width(), state).saturating_sub(TRANSCRIPT_INSET);
     let geometry = reports::Geometry {
-        width: pane_width(ctx.width(), state)
-            .saturating_sub(TRANSCRIPT_INSET + MESSAGE_INSET)
+        width: pane_inner_width
+            .saturating_sub(MESSAGE_INSET)
             .clamp(1, MESSAGE_WIDTH),
         height: ctx.height().saturating_sub(14).max(3),
     };
@@ -584,7 +586,7 @@ fn draw_transcript(ctx: &mut Context, view: &ui::View, state: &mut SurfaceState)
                         if turn_gap {
                             ctx.text(" ");
                         }
-                        draw_message(ctx, message, starts_turn, state, geometry);
+                        draw_message(ctx, message, starts_turn, state, geometry, pane_inner_width);
                     });
                 }
             });
@@ -631,9 +633,11 @@ fn draw_message(
     message: &ui::MessageView,
     starts_turn: bool,
     state: &mut SurfaceState,
-    geometry: reports::Geometry,
+    mut geometry: reports::Geometry,
+    pane_inner_width: u32,
 ) {
     let mut theme = *ctx.theme();
+    let you = message.role == "You";
     let role_color = match message.role.as_str() {
         "You" => theme.primary,
         "Agent" | "Agent · fork" | "Subagent" => theme.accent,
@@ -642,16 +646,25 @@ fn draw_message(
     let mut frame = ctx
         .container()
         .w(geometry.width + MESSAGE_INSET)
-        .border(Border::Thick)
+        .border(if you { Border::Inset } else { Border::Thick })
         .border_sides(BorderSides {
             left: true,
             ..BorderSides::none()
         })
         .border_fg(role_color)
         .pl(1);
-    if message.role == "You" {
+    if you {
+        let card_width =
+            (geometry.width + MESSAGE_INSET + CARD_RIGHT_PADDING).min(pane_inner_width);
+        geometry.width = card_width
+            .saturating_sub(MESSAGE_INSET + CARD_RIGHT_PADDING)
+            .max(1);
         theme.text = theme.surface_text;
-        frame = frame.bg(theme.surface).theme(theme);
+        frame = frame
+            .w(card_width)
+            .pr(CARD_RIGHT_PADDING)
+            .content_bg(theme.surface)
+            .theme(theme);
     }
     frame.col(|ctx| {
         if starts_turn {
@@ -764,7 +777,6 @@ fn draw_composer(
         .w(width)
         .border(Border::Rounded)
         .border_fg(edge)
-        .bg(theme.bg)
         .row(|ctx| {
             ctx.text(QUILL).fg(edge).w(COMPOSER_GUTTER);
             if ctx.textarea(&mut state.composer, rows).changed {
@@ -1822,6 +1834,60 @@ pub(crate) mod tests {
                     );
                 },
             );
+        }
+    }
+
+    #[test]
+    fn you_card_surface_follows_the_longest_rendered_line() {
+        let theme = crate::theme::Selection::default().colors;
+        let mut state = SurfaceState::new();
+        for (text, pane_width, longest) in [
+            (
+                "Tiny\nA **longer** [行](https://example.test/long-destination)",
+                40,
+                11,
+            ),
+            ("hello world cats", 15, 11),
+        ] {
+            let mut backend = slt::TestBackend::new(pane_width, 8);
+            let message = ui::MessageView {
+                key: "you".into(),
+                role: "You".into(),
+                text: text.into(),
+                ..Default::default()
+            };
+            backend.render(|ctx| {
+                ctx.set_theme(theme);
+                draw_message(
+                    ctx,
+                    &message,
+                    true,
+                    &mut state,
+                    reports::Geometry {
+                        width: pane_width - MESSAGE_INSET,
+                        height: 8,
+                    },
+                    pane_width,
+                );
+            });
+            let pad = MESSAGE_INSET + longest;
+            for y in 0..3 {
+                let rail = backend.buffer().get(0, y);
+                assert_eq!(rail.symbol.as_str(), "▎", "rail on row {y} of {text:?}");
+                assert_eq!(rail.style.fg, Some(theme.primary));
+                let padding = backend.buffer().get(pad, y);
+                assert_eq!(padding.symbol.as_str(), " ");
+                assert_eq!(
+                    padding.style.bg,
+                    Some(theme.surface),
+                    "right padding on row {y} of {text:?}"
+                );
+                assert_eq!(
+                    backend.buffer().get(pad + 1, y).style.bg,
+                    None,
+                    "canvas beyond the card on row {y} of {text:?}"
+                );
+            }
         }
     }
 
