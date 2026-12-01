@@ -154,26 +154,31 @@ impl State {
         let _transaction = StateLease::transaction(&transaction_path)?;
         let source = directory.join("go-drafts.json");
         let existing = state_revision(path)?.is_some();
-        let (mut saved, imported) = if existing {
-            (read_state(path)?.0, false)
-        } else if source.exists() && source != path {
-            let _import_lock = StateLease::shared(
+        // Keep the Go writer excluded through validation and publication.
+        let import_lease = if !existing && source != path && source.try_exists()? {
+            Some(StateLease::shared(
                 &lock::sibling(&source, ".lock"),
                 "Close the previous client before importing its drafts and recovery records",
-            )?;
+            )?)
+        } else {
+            None
+        };
+        let mut saved = if existing {
+            read_state(path)?.0
+        } else if import_lease.is_some() {
             let bytes = read_bounded(&source, MAX_STATE_BYTES)?;
             let mut value: Value = serde_json::from_slice(&bytes)
                 .context("original drafts/actions could not be imported; original preserved")?;
             import_prompt_sidecar(&source, &bytes, &mut value)?;
             import_inbox_preferences(&source, &mut value)?;
-            (value, true)
+            value
         } else {
-            (json!({"drafts":{}, "pending":{}, "pendingStops":{}}), false)
+            json!({"drafts":{}, "pending":{}, "pendingStops":{}})
         };
         normalize(&mut saved)?;
         let migrated = identity::migrate(&mut saved)?;
         validate(&saved)?;
-        if imported || (existing && migrated) {
+        if import_lease.is_some() || (existing && migrated) {
             write_state(path, &saved)?;
         }
         Ok(Self {
@@ -2524,12 +2529,20 @@ mod tests {
             .unwrap();
     }
     #[test]
-    fn import_retains_unknown_fields_and_does_not_change_original() {
+    fn go_import_requires_an_idle_writer_and_preserves_original_data() {
         let directory = temp();
         let source = directory.join("go-drafts.json");
         let original=json!({"drafts":{"env/thread":"exact 🦀"},"pending":{"env":operation("original","send")},"future":{"opaque":9007199254740991u64}}).to_string();
         fs::write(&source, &original).unwrap();
-        let state = State::open(&directory.join("rust-state.json")).unwrap();
+        let path = directory.join("rust-state.json");
+        let go_lock = lock::sibling(&source, ".lock");
+        let writer = StateLease::exclusive(&go_lock, "Go writer owns the source").unwrap();
+        assert!(State::open(&path).is_err());
+        assert!(!path.exists());
+        drop(writer);
+
+        let state = State::open(&path).unwrap();
+        assert!(StateLease::exclusive(&go_lock, "Import has finished").is_ok());
         assert_eq!(state.draft("env", "thread"), "exact 🦀");
         state.set_draft("env", "other", "different").unwrap();
         assert_eq!(fs::read_to_string(&source).unwrap(), original);

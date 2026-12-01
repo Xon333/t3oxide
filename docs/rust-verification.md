@@ -1,3 +1,15 @@
+# Architecture follow-ups
+
+On M1 Pro, formatting, strict Clippy and rustdoc passed. All 174 Rust tests
+passed, including refusal to import while the Go writer owns the source and
+rejection of companions that lack a required feature. The adapter and script
+checks passed 266 Node tests and five Python tests.
+
+The signed ARM64 release passed 26 synthetic SLT terminal checks. They covered
+responsive panes, the retired layout command, and slash-containing draft keys
+after restart. The ruleset contexts match all three GitHub Actions jobs on
+[PR #30](https://github.com/Xon333/t3oxide/pull/30).
+
 # Loupe Activity contract
 
 The [Loupe evaluation](loupe-evaluation.md) uses one synthetic fixture for both readers. Run the companion test with `node --test tests/activity-trace-contract.test.mjs`. For Loupe, supply the v1.8.0 executable and the matching upstream schema. The Python check builds a private temporary SQLite database from that schema and the same fixture.

@@ -1,0 +1,35 @@
+{
+  "name": "Default branch checks",
+  "target": "branch",
+  "enforcement": "active",
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "~DEFAULT_BRANCH"
+      ],
+      "exclude": []
+    }
+  },
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [
+          {
+            "context": "Rust / ubuntu-24.04",
+            "integration_id": 15368
+          },
+          {
+            "context": "Rust / macos-15",
+            "integration_id": 15368
+          },
+          {
+            "context": "Native adapter and scripts",
+            "integration_id": 15368
+          }
+        ]
+      }
+    }
+  ]
+}

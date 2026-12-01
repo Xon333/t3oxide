@@ -68,12 +68,13 @@ t3oxide --env desk
 
 An unavailable host is reported independently. It does not make a healthy environment's metadata disappear or authorize a fallback mutation on another host.
 
-The minimum supported companion release is installer build `4d11b0cfabafe6c3`.
-The client checks for inclusive thread lists, read cancellation, and project
-inventory. If the companion lacks the required handshake features, install a
-supported release on the target host. The handshake's `adapterRevision` is a
-source reference. The installer hashes the packaged files separately. M4 uses
-the companion on its configured target host. Saved-data support is independent.
+The oldest verified companion release is installer build `4d11b0cfabafe6c3`.
+The handshake checks companion protocol 1, orchestration protocol 2, the
+configured environment ID and a boolean write policy. Later builds can
+connect if they also offer inclusive thread lists and read cancellation.
+Browse validates project inventory when it loads. The handshake's
+`adapterRevision` identifies source. The installer computes a separate package hash.
+Saved-data support is independent of the host handshake.
 [State formats and recovery](docs/state-recovery.md)
 
 ## Prepare a new adapter host
@@ -154,7 +155,7 @@ The defaults are:
 | Data | Location and owner |
 | --- | --- |
 | Profiles | `~/.config/t3oxide/environments.json`, read by the Rust client. |
-| Rust drafts, recovery and UI preferences | `~/.config/t3oxide/rust-state.json`, exclusively locked by one Rust client. |
+| Rust drafts, recovery and UI preferences | `~/.config/t3oxide/rust-state.json`, shared by panes with one editor per exact source. |
 | Host credential and configuration | Private files on each adapter host. |
 | Exact adapter operation receipts | `operations-v1/` beside the host configuration. |
 | Threads, runs, permissions, worktrees and queues | Native T3. |

@@ -62,8 +62,14 @@ uv run --no-project --with-requirements tests/requirements-pty.txt \
   python tests/slt_terminal.py --binary dist/t3oxide
 ```
 
-GitHub Actions runs these checks on Linux and macOS. To check staged Rust
-formatting and script syntax during a local commit, run
+GitHub Actions runs the Rust and SLT checks on Linux and macOS. It also runs
+the adapter and script checks on Linux. Keep these jobs available for every
+pull request, including changes outside source paths. To require the jobs on
+the default branch, import the [ruleset](.github/rulesets/default-branch.json)
+in GitHub once the three checks appear on a pull request.
+[GitHub ruleset import](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/creating-rulesets-for-a-repository#importing-a-ruleset)
+
+To check staged Rust formatting and script syntax during a local commit, run
 `git -c core.hooksPath=.githooks commit`.
 
 [NOTICE](NOTICE), [dependency notices](LICENSES/rust-third-party.txt) and [locked inventory](docs/dependencies.json) retain source attribution. Restricted selected-source integrations and any replacement work are identified explicitly in the source-reuse record; basic SLT Markdown is not a claim of Mermaid rendering.
