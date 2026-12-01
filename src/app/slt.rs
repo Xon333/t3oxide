@@ -5,6 +5,27 @@ use crate::{
     slt_ui::{self, Action, SurfaceState},
 };
 
+struct SessionController {
+    app: Option<App>,
+    return_app: Sender<App>,
+}
+
+impl SessionController {
+    fn app(&mut self) -> &mut App {
+        self.app.as_mut().expect("SLT callback owns the controller")
+    }
+}
+
+impl Drop for SessionController {
+    fn drop(&mut self) {
+        if !thread::panicking()
+            && let Some(app) = self.app.take()
+        {
+            let _ = self.return_app.try_send(app);
+        }
+    }
+}
+
 impl App {
     pub(super) fn preserve_open_form(&mut self) -> Result<()> {
         if self.is_read_only_pane() {
@@ -64,12 +85,12 @@ impl App {
         } else {
             None
         };
-        let shared = Arc::new(Mutex::new(self));
         let outcome = loop {
-            let controller = shared.clone();
-            let (mouse, rx) = {
-                let app = shared.lock().expect("SLT controller lock poisoned");
-                (app.mouse, app.rx.clone())
+            let (mouse, rx) = (self.mouse, self.rx.clone());
+            let (return_app, returned) = bounded(1);
+            let mut controller = SessionController {
+                app: Some(self),
+                return_app,
             };
             let config = ::slt::RunConfig::default()
                 .title("T3oxide")
@@ -84,7 +105,7 @@ impl App {
             let session = runtime.block_on(async {
                 let run =
                     ::slt::run_async_with(config, move |ui, events: &mut Vec<Background>| {
-                        let mut app = controller.lock().expect("SLT controller lock poisoned");
+                        let app = controller.app();
                         for event in events.drain(..) {
                             if let Err(error) = app.handle(event) {
                                 app.error(error);
@@ -207,24 +228,29 @@ impl App {
                 let _ = bridge.join();
                 result
             });
-            let mut app = shared.lock().expect("SLT controller lock poisoned");
-            if session.is_err() || app.quit || !app.pending_external_edit {
+            // SLT returns the controller when it drops the frame callback.
+            self = match returned.try_recv() {
+                Ok(app) => app,
+                Err(error) => {
+                    session?;
+                    return Err(error).context("SLT did not return the controller");
+                }
+            };
+            if session.is_err() || self.quit || !std::mem::take(&mut self.pending_external_edit) {
                 break session;
             }
-            app.pending_external_edit = false;
-            if let Err(error) = app.external_editor() {
-                app.error(error);
+            if let Err(error) = self.external_editor() {
+                self.error(error);
             }
         };
-        let mut app = shared.lock().expect("SLT controller lock poisoned");
-        let form = app.preserve_open_form();
-        let draft = app.flush_draft();
-        let ui = app.save_ui();
-        app.draft_lease = None;
-        if let Some(connection) = app.active.as_ref().and_then(|a| a.connection.as_ref()) {
+        let form = self.preserve_open_form();
+        let draft = self.flush_draft();
+        let ui = self.save_ui();
+        drop(self.draft_lease.take());
+        if let Some(connection) = self.active.as_mut().and_then(|a| a.connection.take()) {
             connection.close();
         }
-        if let Some(connection) = &app.read_connection {
+        if let Some(connection) = self.read_connection.take() {
             connection.close();
         }
         outcome?;
@@ -603,7 +629,7 @@ impl App {
             .collect();
         // A detailed live offer can arrive before its shell summary refresh.
         if let Some(active) = &self.active {
-            if !active.navigating
+            if active.navigation.is_none()
                 && active
                     .projection
                     .snapshot()
@@ -649,7 +675,7 @@ impl App {
         }
         if surface.loading_question.is_some()
             && let Some(active) = &self.active
-            && !active.navigating
+            && active.navigation.is_none()
             && active
                 .projection
                 .snapshot()
@@ -674,7 +700,7 @@ impl App {
         }
         let active = self.active.as_ref()?;
         let snapshot = active.projection.snapshot()?;
-        if active.navigating
+        if active.navigation.is_some()
             || active.projection.needs_resnapshot
             || !snapshot.is_live()
             || active.connection.as_ref().is_none_or(Connection::is_closed)
@@ -691,7 +717,8 @@ impl App {
         let Some(active) = self.active.as_ref() else {
             return Ok(());
         };
-        if active.navigating || !active.projection.snapshot().is_some_and(|s| s.is_live()) {
+        if active.navigation.is_some() || !active.projection.snapshot().is_some_and(|s| s.is_live())
+        {
             return Ok(());
         }
         self.companion_started = true;
@@ -877,7 +904,7 @@ impl App {
         let Some(active) = self
             .active
             .as_ref()
-            .filter(|a| a.profile == profile && a.thread == thread && !a.navigating)
+            .filter(|a| a.profile == profile && a.thread == thread && a.navigation.is_none())
         else {
             return Ok(());
         };

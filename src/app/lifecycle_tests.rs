@@ -111,7 +111,7 @@ impl Fixture {
             .app
             .active
             .as_ref()
-            .is_none_or(|active| active.navigating)
+            .is_none_or(|active| active.navigation.is_some())
         {
             let event = self
                 .app
@@ -411,7 +411,7 @@ fn explicit_verified_open_records_only_its_source_read_and_never_settles() {
             .is_empty()
     );
     let deadline = Instant::now() + Duration::from_secs(8);
-    while fixture.app.active.as_ref().unwrap().navigating {
+    while fixture.app.active.as_ref().unwrap().navigation.is_some() {
         let event = fixture
             .app
             .rx
@@ -829,7 +829,6 @@ fn synthetic_attachment(app: &mut App) {
         profile: 0,
         thread: "thread-a".into(),
         generation: 7,
-        navigating: false,
         navigation: None,
         connection: None,
         hello: Value::Null,
@@ -1021,13 +1020,11 @@ fn obsolete_navigation_ack_cannot_unlock_the_current_live_transition() {
     synthetic_attachment(&mut fixture.app);
     fixture.app.follow = true;
     let active = fixture.app.active.as_mut().unwrap();
-    active.navigating = true;
     active.navigation = Some(Navigation {
         token: 4,
-        historical: false,
+        target: NavigationTarget::Live { saw_sync: false },
         base: 1,
         acknowledged: false,
-        saw_sync: false,
     });
     fixture
         .app
@@ -1049,7 +1046,7 @@ fn obsolete_navigation_ack_cannot_unlock_the_current_live_transition() {
         .app
         .read_result(ReadKind::Watch { navigation: 4 }, json!({}))
         .unwrap();
-    assert!(fixture.app.active.as_ref().unwrap().navigating);
+    assert!(fixture.app.active.as_ref().unwrap().navigation.is_some());
     let mut sync = live_snapshot(2);
     sync["state"] = json!("synchronizing");
     sync["live"] = json!(false);
@@ -1060,7 +1057,7 @@ fn obsolete_navigation_ack_cannot_unlock_the_current_live_transition() {
             packet: Packet::event("native-0", "view", sync),
         })
         .unwrap();
-    assert!(fixture.app.active.as_ref().unwrap().navigating);
+    assert!(fixture.app.active.as_ref().unwrap().navigation.is_some());
     fixture
         .app
         .handle(Background::Packet {
@@ -1068,7 +1065,36 @@ fn obsolete_navigation_ack_cannot_unlock_the_current_live_transition() {
             packet: Packet::event("native-0", "view", live_snapshot(3)),
         })
         .unwrap();
-    assert!(!fixture.app.active.as_ref().unwrap().navigating);
+    assert!(fixture.app.active.as_ref().unwrap().navigation.is_none());
+}
+
+#[test]
+fn historical_snapshot_waits_for_its_navigation_acknowledgement() {
+    let mut fixture = Fixture::new(0);
+    synthetic_attachment(&mut fixture.app);
+    fixture.app.active.as_mut().unwrap().navigation = Some(Navigation {
+        token: 5,
+        target: NavigationTarget::History,
+        base: 1,
+        acknowledged: false,
+    });
+    let mut history = live_snapshot(2);
+    history["state"] = json!("historical");
+    history["historical"] = json!(true);
+    history["live"] = json!(false);
+    fixture
+        .app
+        .handle(Background::Packet {
+            generation: 7,
+            packet: Packet::event("native-0", "view", history),
+        })
+        .unwrap();
+    assert!(fixture.app.active.as_ref().unwrap().navigation.is_some());
+
+    fixture
+        .app
+        .read_result(ReadKind::History { navigation: 5 }, json!({}))
+        .unwrap();
     assert!(fixture.app.active.as_ref().unwrap().navigation.is_none());
 }
 
@@ -1865,7 +1891,7 @@ fn terminal_default_ignores_retained_context_and_preserves_uncertain_identity() 
         }
         fixture.app.command("reconnect").unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while fixture.app.active.as_ref().unwrap().navigating {
+        while fixture.app.active.as_ref().unwrap().navigation.is_some() {
             let event = fixture
                 .app
                 .rx

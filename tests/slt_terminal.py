@@ -9,6 +9,7 @@ import argparse
 import base64
 import json
 import re
+import shlex
 from pathlib import Path
 import tempfile
 import time
@@ -692,6 +693,42 @@ def browse_and_themes(binary, directory):
     ]
 
 
+def external_editor_handoff(binary, directory):
+    paths = fixture(directory / "external-editor", stream=False)
+    key = draft_key("fixture-env", "thread-a")
+    original = "original editor draft"
+    edited = "edited draft returned"
+    recovery = "edit from failed editor"
+    editor = paths["state"].with_name("fixture-editor")
+    editor.write_text(f'#!/bin/sh\nprintf "%s" {shlex.quote(edited)} > "$1"\n')
+    editor.chmod(0o700)
+
+    terminal = Terminal(binary, paths["config"], paths["state"],
+                        environment={"VISUAL": shlex.quote(str(editor))})
+    try:
+        terminal.wait("Ready for review")
+        terminal.paste(original)
+        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(key) == original)
+        terminal.command("edit")
+        terminal.wait(edited)
+        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(key) == edited)
+        assert not list(editor.parent.glob("t3oxide-draft-*.md"))
+
+        editor.write_text(f'#!/bin/sh\nprintf "%s" {shlex.quote(recovery)} > "$1"\nexit 1\n')
+        terminal.command("edit")
+        terminal.wait("Editor exited unsuccessfully")
+        saved = json.loads(paths["state"].read_text())
+        assert saved["drafts"][key] == edited, saved
+        files = list(editor.parent.glob("t3oxide-draft-*.md"))
+        assert len(files) == 1 and files[0].read_text() == recovery, files
+        assert not native_payloads(paths)
+        assert terminal.close() == 0
+    finally:
+        terminal.close()
+
+    return ["external editor returns to the same draft and keeps a recovery file on failure"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -706,6 +743,7 @@ def main():
         checks.extend(prompt_recall(args.binary.resolve(), Path(directory)))
         checks.extend(concurrent_writable_processes(args.binary.resolve(), Path(directory)))
         checks.extend(browse_and_themes(args.binary.resolve(), Path(directory)))
+        checks.extend(external_editor_handoff(args.binary.resolve(), Path(directory)))
     print(json.dumps({"scope": "synthetic PTY; native Rex/M4 acceptance remains separate", "checks": checks}, indent=2))
 
 

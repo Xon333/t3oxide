@@ -419,7 +419,7 @@ fn inactive_model_favorites_cannot_mutate_preserved_selections() {
     fixture.until(|app| {
         app.active
             .as_ref()
-            .is_some_and(|a| !a.navigating && a.projection.snapshot().is_some())
+            .is_some_and(|a| a.navigation.is_none() && a.projection.snapshot().is_some())
     });
     fixture.app.state.update(|v| {
         v["modelPresets"]["native-test"] = json!([{"name":"Focused","selection":{"instanceId":"fixture-provider","model":"fixture-model"}}]);
@@ -697,7 +697,7 @@ fn native_review_restores_only_matching_source_hashes() {
     fixture.until(|app| {
         app.active
             .as_ref()
-            .is_some_and(|a| !a.navigating && a.projection.snapshot().is_some())
+            .is_some_and(|a| a.navigation.is_none() && a.projection.snapshot().is_some())
     });
     fixture.app.command("review").unwrap();
     fixture.until(|app| {
@@ -820,7 +820,7 @@ fn successful_same_id_recovery_preserves_identical_new_draft_with_or_without_cac
             fixture.app.open(0, "thread-review".into()).unwrap();
             fixture.until(|app| {
                 app.active.as_ref().is_some_and(|active| {
-                    !active.navigating && active.projection.snapshot().is_some()
+                    active.navigation.is_none() && active.projection.snapshot().is_some()
                 })
             });
             fixture.app.replace_text(message.into());
