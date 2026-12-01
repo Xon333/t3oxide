@@ -1,0 +1,38 @@
+{
+  "root": {
+    "thread": {
+      "id": "root", "title": "LABEL_FIXTURE", "projectId": "project",
+      "lineage": { "parentThreadId": null, "rootThreadId": "root", "relationshipToParent": null }
+    },
+    "runs": [
+      { "id": "first", "ordinal": 1, "status": "completed", "requestedAt": "2026-11-11T12:00:00Z", "startedAt": "2026-11-11T12:00:00Z", "completedAt": "2026-11-11T12:01:00Z" },
+      { "id": "resume", "ordinal": 2, "status": "running", "requestedAt": "2026-11-11T12:02:00Z", "startedAt": "2026-11-11T12:02:00Z", "completedAt": null, "restartContinuationOfRunId": "first", "workStartedAt": "2026-11-11T12:00:00Z" }
+    ],
+    "turnItems": [
+      { "id": "timed", "runId": "first", "type": "command_execution", "status": "completed", "input": "cargo test ARG_FIXTURE", "output": "OUTPUT_FIXTURE SECRET_FIXTURE", "startedAt": "2026-11-11T12:00:00Z", "completedAt": "2026-11-11T12:01:00Z", "updatedAt": "2026-11-11T12:01:00Z" },
+      { "id": "shell", "runId": "resume", "type": "command_execution", "status": "completed", "input": "cargo test ARG_FIXTURE", "output": "OUTPUT_FIXTURE SECRET_FIXTURE", "startedAt": null, "completedAt": null, "updatedAt": "2026-11-11T12:03:00Z" },
+      { "id": "reply", "messageId": "root-message", "runId": "resume", "type": "assistant_message", "status": "completed", "text": "Can you review the result?", "updatedAt": "2026-11-11T12:03:00Z" }
+    ],
+    "subagents": [
+      { "id": "dispatch", "runId": "first", "parentNodeId": "parent", "origin": "provider_native", "status": "waiting", "childThreadId": "child", "startedAt": "2026-11-11T12:00:00Z", "completedAt": null, "prompt": "PROMPT_FIXTURE", "result": "RESULT_FIXTURE" }
+    ],
+    "runtimeRequests": []
+  },
+  "child": {
+    "thread": {
+      "id": "child", "title": "LABEL_FIXTURE", "projectId": "project",
+      "lineage": { "parentThreadId": "root", "rootThreadId": "root", "relationshipToParent": "subagent" }
+    },
+    "runs": [
+      { "id": "child-run", "ordinal": 1, "status": "waiting", "requestedAt": "2026-11-11T12:00:00Z", "startedAt": "2026-11-11T12:00:00Z", "completedAt": null }
+    ],
+    "turnItems": [
+      { "id": "check", "runId": "child-run", "type": "file_search", "status": "completed", "updatedAt": "2026-11-11T12:02:00Z" },
+      { "id": "ask", "runId": "child-run", "type": "user_input_request", "status": "pending", "requestId": "permission", "nodeId": "request-node", "questions": [{ "id": "scope", "header": "Scope", "question": "PROMPT_FIXTURE", "required": true }], "prompt": "PROMPT_FIXTURE", "updatedAt": "2026-11-11T12:03:00Z" }
+    ],
+    "subagents": [],
+    "runtimeRequests": [
+      { "id": "permission", "kind": "user_input", "status": "pending", "nodeId": "request-node", "createdAt": "2026-11-11T12:03:00Z", "responseCapability": { "type": "live" } }
+    ]
+  }
+}

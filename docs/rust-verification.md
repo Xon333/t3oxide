@@ -1,3 +1,15 @@
+# Loupe Activity contract
+
+The [Loupe evaluation](loupe-evaluation.md) uses one synthetic fixture for both readers. Run the companion test with `node --test tests/activity-trace-contract.test.mjs`. For Loupe, supply the v1.8.0 executable and the matching upstream schema. The Python check builds a private temporary SQLite database from that schema and the same fixture.
+
+```sh
+python3 tests/loupe_reports.py "$loupe_binary" "$loupe_source/checks/fixtures/t3-schema-main-096.sql"
+```
+
+On Apple silicon the checksum-verified universal preview passed Trace, status, Tools and Recap. The test checks the emitted JSON and checks stdout and stderr for private fixture values. The companion test passed with two simulated environments, equal native IDs and a fresh subscription after disconnect.
+
+Upstream's `trace::tests::` suite passed 37 tests. It skips its load benchmark by default. The Recap reader privacy test passed. The upstream Tools fixture `la-dst-fall` matched its reference across 19 program runs. [Release and source](https://github.com/0xBreadguy/loupe/releases/tag/v1.8.0)
+
 # Rex conversation and controls
 
 On M1 Pro, formatting, strict Clippy, rustdoc and all 171 Rust tests passed.

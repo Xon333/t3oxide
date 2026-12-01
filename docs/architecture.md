@@ -109,6 +109,8 @@ The limits prevent a disconnected host, huge result or long transcript from turn
 
 Snapshots and deltas validate complete candidate state before replacing the current projection. Revision gaps, duplicate row keys, wrong sources and invalid order reject atomically. A gap requests resynchronization rather than guessing the missing changes.
 
+The [Loupe evaluation](loupe-evaluation.md) proposes a read-only task trace for Activity. It specifies the host capability, timing coverage and source identity needed for that view.
+
 ## Human mutation path
 
 An explicit action first verifies source, live navigation state, offered capability and provider policy. New launches use a chosen native project and a reviewed defaults revision. Existing-thread operations use the attached thread; approvals and questions retain the offered request ID/revision. Stop retains the reviewed run ID and native queue hold. Local labels, highlights and browser scope cannot substitute for these identities.
