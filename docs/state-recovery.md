@@ -27,12 +27,11 @@ the original state lock exclusively. Compatible clients hold it shared while
 using a separate transaction lock.
 
 When the Rust file is absent, the client can import the adjacent `go-drafts.json`
-and its prompt-recall and inbox-preference sidecars. It takes the previous
-client's lock during import, validates identities and known records, preserves
-unknown fields and writes only the new Rust state. Invalid or ambiguous input
-fails closed. An existing Rust file always wins, including an intentionally
-empty one. Original files are never overwritten or used as an ongoing second
-state owner. All migration tests use temporary fixtures.
+and its prompt-recall and inbox-preference sidecars. The import holds the Go
+writer lock until it publishes the new Rust file. It validates known records and
+preserves unknown fields. Invalid input stops the import. Ambiguous source keys
+go to Recovery. The original files stay available, and an existing Rust file
+takes precedence over them on startup.
 
 ## Thread identity migration
 

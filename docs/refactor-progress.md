@@ -43,16 +43,15 @@ validation and runtime contract fixtures.
 The first review candidate removed a net 2,947 app and adapter source lines.
 Its pinned release passed Rust and PTY checks on M1 Pro and OMV.
 
-## Approved follow-up
+## Issue #18 follow-ups
 
-- Removed `/layout` and the disconnected Rust Context, graph, and ranking modules. Preserved Swift, current recovery fixtures, shared PTY helpers, and attribution.
-- Moved durable thread keys to versioned pairs. Recovery shows ambiguous original keys and input for manual restoration.
-- Recorded the installed companion build and feature evidence on M1 Pro and OMV. [Tracking issue](https://github.com/Xon333/t3oxide/issues/18)
-
-The Rex follow-up requires the approved companion floor, shows native run and
-request status in Rex, and restores the named SLT pane after overlay resize.
-The release receipt records source, fixture checks, real Rex and provider
-reads, measurements, and the hardware and route limits. [Verification](rust-verification.md)
+| Decision | Result |
+| --- | --- |
+| Durable keys | Store versioned environment and thread pairs. Keep ambiguous input in Recovery with its original key. [PR #19](https://github.com/Xon333/t3oxide/pull/19) |
+| Companion support | Require the live features verified on the oldest supported build. Preserve local recovery independently. [PR #20](https://github.com/Xon333/t3oxide/pull/20) · [Compatibility](../NATIVE.md#reuse-existing-environment-profiles) |
+| Layout | SLT adjusts panes to terminal size. Rex owns placement. The terminal suite checks that `/layout` is retired. [PR #19](https://github.com/Xon333/t3oxide/pull/19) |
+| Historical source | Keep retired Rust, Go and Swift code in Git history. Keep recovery fixtures and attribution in the current tree. [PR #19](https://github.com/Xon333/t3oxide/pull/19) · [PR #26](https://github.com/Xon333/t3oxide/pull/26) · [Legacy source](../NATIVE-GO.md) |
+| Required checks | Select Linux Rust, macOS Rust and adapter checks from GitHub Actions. Activation is a repository settings change. [Ruleset](../.github/rulesets/default-branch.json) |
 
 ## Engineering properties
 
