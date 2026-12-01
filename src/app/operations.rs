@@ -92,7 +92,7 @@ impl App {
                 let metadata = &snapshot.metadata;
                 if !matches!(op, Mutation::Stop | Mutation::Answer) {
                     ensure!(
-                        !active.navigating
+                        active.navigation.is_none()
                             && !active.projection.needs_resnapshot
                             && snapshot.is_live()
                             && !matches!(

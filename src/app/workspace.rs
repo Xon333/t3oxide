@@ -190,7 +190,7 @@ impl App {
         else {
             return Ok(());
         };
-        let verified = !active.navigating
+        let verified = active.navigation.is_none()
             && !active.projection.needs_resnapshot
             && active
                 .connection
@@ -1199,7 +1199,9 @@ impl App {
     }
     pub(super) fn restore_reading_position_if_ready(&mut self) {
         let Some(active) = &self.active else { return };
-        if active.navigating || self.workspace.restored_generation == Some(active.generation) {
+        if active.navigation.is_some()
+            || self.workspace.restored_generation == Some(active.generation)
+        {
             return;
         }
         let Some(snapshot) = active.projection.snapshot() else {

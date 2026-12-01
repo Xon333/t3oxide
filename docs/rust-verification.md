@@ -10,6 +10,16 @@ On Apple silicon the checksum-verified universal preview passed Trace, status, T
 
 Upstream's `trace::tests::` suite passed 37 tests. It skips its load benchmark by default. The Recap reader privacy test passed. The upstream Tools fixture `la-dst-fall` matched its reference across 19 program runs. [Release and source](https://github.com/0xBreadguy/loupe/releases/tag/v1.8.0)
 
+# Connection and terminal state transitions
+
+On M1 Pro, formatting, strict Clippy and rustdoc passed. All 174 Rust tests
+passed, including disconnects with pending requests, late verification and
+historical navigation acknowledgements.
+
+The adapter suite passed 265 Node tests and five Python tests. The release
+passed 26 synthetic SLT PTY checks. The external editor case verified draft
+return to the original conversation and recovery after an editor failure.
+
 # Rex conversation and controls
 
 On M1 Pro, formatting, strict Clippy, rustdoc and all 171 Rust tests passed.

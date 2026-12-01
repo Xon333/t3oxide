@@ -8,11 +8,12 @@ use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::io::{self, BufRead, BufReader, Read, Write};
+use std::mem;
 use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc, Mutex, MutexGuard,
+    atomic::{AtomicUsize, Ordering},
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -106,18 +107,61 @@ struct Queues {
     regular_writes: usize,
     stop_writes: usize,
 }
+enum ConnectionState {
+    Handshaking,
+    Verified { writable: bool },
+    Closed(Fault),
+}
+impl ConnectionState {
+    fn check_access(&self, op: &str, mutation: Option<Mutation>) -> Result<(), Fault> {
+        if op != "hello" && !matches!(self, Self::Verified { .. }) {
+            return Err(Fault::new(
+                "incompatible",
+                "verify the environment handshake before requesting work",
+                false,
+            ));
+        }
+        if mutation.is_some() && !matches!(self, Self::Verified { writable: true }) {
+            return Err(Fault::new(
+                "read_only",
+                "this verified environment has not enabled human mutations",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    fn verify(&mut self, writable: bool) {
+        match self {
+            Self::Handshaking | Self::Verified { .. } => *self = Self::Verified { writable },
+            Self::Closed(_) => {}
+        }
+    }
+}
+
+struct Transport {
+    state: ConnectionState,
+    queues: Queues,
+    child: Option<Child>,
+}
 struct Inner {
     environment: Environment,
-    child: Mutex<Child>,
-    queues: Mutex<Queues>,
-    closed: AtomicBool,
-    verified: AtomicBool,
-    writable: AtomicBool,
+    transport: Mutex<Transport>,
     handles: AtomicUsize,
-    fault: Mutex<Option<Fault>>,
     wake: Sender<()>,
     events: Mutex<Option<Sender<Packet>>>,
     event_bytes: Arc<AtomicUsize>,
+}
+impl Inner {
+    fn lock_transport(&self) -> MutexGuard<'_, Transport> {
+        self.transport
+            .lock()
+            .expect("adapter transport lock poisoned")
+    }
+
+    fn is_closed(&self) -> bool {
+        matches!(self.lock_transport().state, ConnectionState::Closed(_))
+    }
 }
 
 pub struct Connection {
@@ -164,42 +208,64 @@ impl Connection {
         if flags < 0
             || unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
         {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::last_os_error()).context("set bounded adapter pipe writes");
+            let error = io::Error::last_os_error();
+            reap_adapter(child);
+            return Err(error).context("set bounded adapter pipe writes");
         }
         let (wake, awake) = bounded(1);
         let (events, receiver) = bounded(1024);
         let inner = Arc::new(Inner {
             environment,
-            child: Mutex::new(child),
-            queues: Mutex::new(Queues::default()),
-            closed: AtomicBool::new(false),
-            verified: AtomicBool::new(false),
-            writable: AtomicBool::new(false),
+            transport: Mutex::new(Transport {
+                state: ConnectionState::Handshaking,
+                queues: Queues::default(),
+                child: Some(child),
+            }),
             handles: AtomicUsize::new(1),
-            fault: Mutex::new(None),
             wake,
             events: Mutex::new(Some(events)),
             event_bytes: Arc::new(AtomicUsize::new(0)),
         });
-        let reader = inner.clone();
-        thread::Builder::new()
-            .name("t3oxide-adapter-read".into())
-            .spawn(move || {
-                read_output(&reader, output);
-                // Reap only after complete stdout frames have been delivered, including a final ACK.
-                let _ = reader.child.lock().unwrap().wait();
-            })?;
         let writer = inner.clone();
-        thread::Builder::new()
+        let writer_started = thread::Builder::new()
             .name("t3oxide-adapter-write".into())
-            .spawn(move || write_input(&writer, input, awake))?;
-        thread::Builder::new()
-            .name("t3oxide-adapter-stderr".into())
             .spawn(move || {
-                let _ = io::copy(&mut BufReader::new(diagnostics), &mut io::sink());
-            })?;
+                // Keep the child with the writer so shutdown can reap it without a shared lock.
+                let child = writer
+                    .lock_transport()
+                    .child
+                    .take()
+                    .expect("writer starts with the adapter child");
+                write_input(&writer, input, awake);
+                reap_adapter(child);
+            });
+        if let Err(error) = writer_started {
+            let child = inner
+                .lock_transport()
+                .child
+                .take()
+                .expect("failed writer startup leaves the adapter child");
+            reap_adapter(child);
+            return Err(error).context("start adapter writer");
+        }
+        let reader = inner.clone();
+        let readers_started = thread::Builder::new()
+            .name("t3oxide-adapter-read".into())
+            .spawn(move || read_output(&reader, output))
+            .and_then(|_| {
+                thread::Builder::new()
+                    .name("t3oxide-adapter-stderr".into())
+                    .spawn(move || {
+                        let _ = io::copy(&mut BufReader::new(diagnostics), &mut io::sink());
+                    })
+            });
+        if let Err(error) = readers_started {
+            finish(
+                &inner,
+                Fault::new("disconnected", "host adapter could not start", false),
+            );
+            return Err(error).context("start adapter readers");
+        }
         Ok(Self {
             inner,
             events: receiver,
@@ -210,13 +276,19 @@ impl Connection {
         self.events.clone()
     }
     pub fn is_closed(&self) -> bool {
-        self.inner.closed.load(Ordering::Acquire)
+        self.inner.is_closed()
     }
     pub fn is_verified(&self) -> bool {
-        self.inner.verified.load(Ordering::Acquire)
+        matches!(
+            self.inner.lock_transport().state,
+            ConnectionState::Verified { .. }
+        )
     }
     pub fn fault(&self) -> Option<Fault> {
-        self.inner.fault.lock().unwrap().clone()
+        match &self.inner.lock_transport().state {
+            ConnectionState::Closed(fault) => Some(fault.clone()),
+            ConnectionState::Handshaking | ConnectionState::Verified { .. } => None,
+        }
     }
     pub fn environment(&self) -> &Environment {
         &self.inner.environment
@@ -274,20 +346,10 @@ impl Connection {
                 false,
             ));
         }
-        if op != "hello" && !self.is_verified() {
-            return Err(Fault::new(
-                "incompatible",
-                "verify the environment handshake before requesting work",
-                false,
-            ));
-        }
-        if mutation.is_some() && !self.inner.writable.load(Ordering::Acquire) {
-            return Err(Fault::new(
-                "read_only",
-                "this verified environment has not enabled human mutations",
-                false,
-            ));
-        }
+        self.inner
+            .lock_transport()
+            .state
+            .check_access(op, mutation)?;
         if mutation.is_some() && id.is_none() {
             return Err(Fault::new(
                 "invalid_request",
@@ -299,7 +361,7 @@ impl Connection {
         if !valid_id(&id, 4096) {
             return Err(Fault::new("invalid_request", "invalid request ID", false));
         }
-        let Some(mut object) = fields.as_object().cloned() else {
+        let Value::Object(mut object) = fields else {
             return Err(Fault::new(
                 "invalid_request",
                 "request fields must be an object",
@@ -325,14 +387,16 @@ impl Connection {
         bytes.push(b'\n');
         let (reply, response) = bounded(1);
         {
-            let mut queues = self.inner.queues.lock().unwrap();
-            if self.is_closed() {
+            let mut transport = self.inner.lock_transport();
+            if matches!(transport.state, ConnectionState::Closed(_)) {
                 return Err(Fault::new(
                     "disconnected",
                     "not connected; nothing sent",
                     false,
                 ));
             }
+            transport.state.check_access(op, mutation)?;
+            let queues = &mut transport.queues;
             let stop = mutation == Some(Mutation::Stop);
             let count = queues.pending.values().filter(|p| p.stop == stop).count();
             if queues.pending.contains_key(&id)
@@ -388,7 +452,7 @@ impl Connection {
                 }
             },
         };
-        self.inner.queues.lock().unwrap().pending.remove(&id);
+        self.inner.lock_transport().queues.pending.remove(&id);
         if op == "hello" {
             let hello = result?;
             if hello["protocol"] != 1
@@ -417,19 +481,23 @@ impl Connection {
                 return Err(fault);
             }
             self.inner
-                .writable
-                .store(hello["writesEnabled"] == true, Ordering::Release);
-            self.inner.verified.store(true, Ordering::Release);
+                .lock_transport()
+                .state
+                .verify(hello["writesEnabled"] == true);
             return Ok(hello);
         }
         result
     }
 
     pub fn cancel_read(&self, id: &str) {
-        if !valid_id(id, 4096) || self.is_closed() || !self.is_verified() {
+        if !valid_id(id, 4096) {
             return;
         }
-        let mut queues = self.inner.queues.lock().unwrap();
+        let mut transport = self.inner.lock_transport();
+        if !matches!(transport.state, ConnectionState::Verified { .. }) {
+            return;
+        }
+        let queues = &mut transport.queues;
         let Some(pending) = queues.pending.get(id).filter(|pending| pending.cancellable) else {
             return;
         };
@@ -451,39 +519,49 @@ impl Connection {
         bytes.push(b'\n');
         queues.regular.push_back(Frame { bytes, stop: false });
         queues.regular_writes += 1;
+        drop(transport);
         let _ = self.inner.wake.try_send(());
     }
 }
 
 fn finish(inner: &Inner, fault: Fault) {
-    if inner.closed.swap(true, Ordering::AcqRel) {
+    let mut transport = inner.lock_transport();
+    if matches!(transport.state, ConnectionState::Closed(_)) {
         return;
     }
-    inner.verified.store(false, Ordering::Release);
-    inner.writable.store(false, Ordering::Release);
-    *inner.fault.lock().unwrap() = Some(fault.clone());
-    {
-        let mut queues = inner.queues.lock().unwrap();
-        for (_, pending) in queues.pending.drain() {
-            let mut failure = fault.clone();
-            failure.uncertain = pending.mutation;
-            let _ = pending.reply.try_send(Err(failure));
-        }
-        queues.regular.clear();
-        queues.stop.clear();
+    transport.state = ConnectionState::Closed(fault.clone());
+    let queues = mem::take(&mut transport.queues);
+    drop(transport);
+
+    for pending in queues.pending.into_values() {
+        let mut failure = fault.clone();
+        failure.uncertain = pending.mutation;
+        let _ = pending.reply.try_send(Err(failure));
     }
     let _ = inner.wake.try_send(());
-    // End the event stream after buffered frames; retained public handles must
-    // not keep consumers blocked after their helper has failed or closed.
-    inner.events.lock().unwrap().take();
-    // Only this connection's child is terminated. T3 runs belong to the existing service.
-    let _ = inner.child.lock().unwrap().kill();
+    // End the event stream after buffered frames, even if public handles remain.
+    let events = inner
+        .events
+        .lock()
+        .expect("adapter event lock poisoned")
+        .take();
+    drop(events);
+}
+
+fn reap_adapter(mut child: Child) {
+    // Only the adapter child belongs to this connection. Native T3 runs keep their owner.
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 fn write_input(inner: &Inner, mut input: ChildStdin, awake: Receiver<()>) {
-    while !inner.closed.load(Ordering::Acquire) {
+    loop {
         let frame = {
-            let mut queues = inner.queues.lock().unwrap();
+            let mut transport = inner.lock_transport();
+            if matches!(transport.state, ConnectionState::Closed(_)) {
+                return;
+            }
+            let queues = &mut transport.queues;
             queues
                 .stop
                 .pop_front()
@@ -495,7 +573,7 @@ fn write_input(inner: &Inner, mut input: ChildStdin, awake: Receiver<()>) {
         };
         let deadline = Instant::now() + WRITE_TIMEOUT;
         let mut bytes = frame.bytes.as_slice();
-        while !bytes.is_empty() && !inner.closed.load(Ordering::Acquire) {
+        while !bytes.is_empty() && !inner.is_closed() {
             match input.write(bytes) {
                 Ok(0) => {
                     finish(
@@ -541,7 +619,8 @@ fn write_input(inner: &Inner, mut input: ChildStdin, awake: Receiver<()>) {
                 }
             }
         }
-        let mut queues = inner.queues.lock().unwrap();
+        let mut transport = inner.lock_transport();
+        let queues = &mut transport.queues;
         if frame.stop {
             queues.stop_writes = queues.stop_writes.saturating_sub(1);
         } else {
@@ -672,7 +751,7 @@ fn read_output(inner: &Inner, output: impl Read) {
                 );
                 return;
             };
-            if let Some(pending) = inner.queues.lock().unwrap().pending.get(id) {
+            if let Some(pending) = inner.lock_transport().queues.pending.get(id) {
                 let _ = pending.reply.try_send(result);
             }
         } else if let Some(event) = event {
@@ -685,11 +764,10 @@ fn read_output(inner: &Inner, output: impl Read) {
             }
             if event == "status"
                 && let Some(writable) = value["data"]["writesEnabled"].as_bool()
+                && let ConnectionState::Verified { writable: current } =
+                    &mut inner.lock_transport().state
             {
-                inner.writable.store(
-                    writable && inner.verified.load(Ordering::Acquire),
-                    Ordering::Release,
-                );
+                *current = writable;
             }
             let previous = inner.event_bytes.fetch_add(frame.len(), Ordering::AcqRel);
             let lease = Arc::new(EventLease {
@@ -748,6 +826,14 @@ mod tests {
             Some(b"{}".to_vec())
         );
     }
+    #[test]
+    fn late_verification_keeps_the_first_close_fault() {
+        let fault = Fault::new("disconnected", "host adapter ended", true);
+        let mut state = ConnectionState::Closed(fault.clone());
+        state.verify(true);
+        assert!(matches!(state, ConnectionState::Closed(closed) if closed == fault));
+    }
+
     #[test]
     fn event_budget_is_released_only_after_last_packet_clone() {
         let total = Arc::new(AtomicUsize::new(100));
@@ -972,6 +1058,45 @@ for await (const line of readline.createInterface({input:process.stdin})) {
         thread.join().unwrap();
         fs::remove_dir_all(directory).unwrap();
     }
+    #[test]
+    fn shutdown_retires_pending_reads_and_mutations() {
+        let (directory, env) = helper("cancel");
+        let connection = Connection::start(env).unwrap();
+        connection.hello().unwrap();
+        let events = connection.events();
+        let timeout = Duration::from_secs(3);
+        thread::scope(|scope| {
+            let read = scope.spawn(|| {
+                connection.request_with_timeout("list", json!({}), Some("read"), timeout)
+            });
+            wait_state(&events, "read-held");
+            let write = scope.spawn(|| {
+                connection.request_with_timeout(
+                    "send",
+                    json!({"threadId":"a","message":"saved"}),
+                    Some("write"),
+                    timeout,
+                )
+            });
+            wait_state(&events, "held");
+            connection.close();
+
+            let read_error = read.join().unwrap().unwrap_err();
+            let write_error = write.join().unwrap().unwrap_err();
+            assert_eq!(read_error.code, "disconnected");
+            assert_eq!(write_error.code, "disconnected");
+            assert!(!read_error.uncertain);
+            assert!(write_error.uncertain);
+        });
+        assert!(connection.is_closed());
+        assert!(!connection.is_verified());
+        assert!(matches!(
+            events.recv_timeout(timeout),
+            Err(crossbeam_channel::RecvTimeoutError::Disconnected)
+        ));
+        fs::remove_dir_all(directory).unwrap();
+    }
+
     #[test]
     fn identity_mismatch_and_oversized_frames_fail_closed() {
         for mode in ["foreign", "oversize"] {

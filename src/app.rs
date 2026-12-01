@@ -250,18 +250,20 @@ pub(super) struct RequestEdit {
     index: usize,
     answers: serde_json::Map<String, Value>,
 }
+enum NavigationTarget {
+    Live { saw_sync: bool },
+    History,
+}
 pub(super) struct Navigation {
     token: u64,
-    historical: bool,
+    target: NavigationTarget,
     base: u64,
     acknowledged: bool,
-    saw_sync: bool,
 }
 pub(super) struct Active {
     profile: usize,
     thread: String,
     generation: u64,
-    navigating: bool,
     navigation: Option<Navigation>,
     connection: Option<Connection>,
     hello: Value,
@@ -472,6 +474,7 @@ impl App {
             )?;
         file.write_all(original.as_bytes())?;
         file.as_file().sync_all()?;
+        let path = file.into_temp_path();
         let command = std::env::var("VISUAL")
             .or_else(|_| std::env::var("EDITOR"))
             .unwrap_or_else(|_| "vi".into());
@@ -479,7 +482,7 @@ impl App {
         ensure!(!argv.is_empty(), "VISUAL / EDITOR is empty");
         let mut child = std::process::Command::new(&argv[0])
             .args(&argv[1..])
-            .arg(file.path())
+            .arg(&path)
             .spawn()
             .context("Could not start external editor")?;
         let status = loop {
@@ -493,24 +496,24 @@ impl App {
             }
         };
         if !status.success() {
-            let (_, path) = file.keep()?;
+            let path = path.keep()?;
             bail!(
                 "Editor exited unsuccessfully. Original draft preserved; edited file: {}",
                 path.display()
             )
         }
         let mut bytes = Vec::new();
-        if let Err(error) = std::fs::File::open(file.path())
+        if let Err(error) = std::fs::File::open(&path)
             .and_then(|f| f.take((MAX_DRAFT_BYTES + 1) as u64).read_to_end(&mut bytes))
         {
-            let (_, path) = file.keep()?;
+            let path = path.keep()?;
             bail!(
                 "Edited draft could not be read ({error}); preserved at {}",
                 path.display()
             )
         }
         if bytes.len() > MAX_DRAFT_BYTES {
-            let (_, path) = file.keep()?;
+            let path = path.keep()?;
             bail!(
                 "Edited draft exceeds 64 KiB; preserved at {}",
                 path.display()
@@ -519,7 +522,7 @@ impl App {
         let text = match String::from_utf8(bytes) {
             Ok(text) => text,
             Err(error) => {
-                let (_, path) = file.keep()?;
+                let path = path.keep()?;
                 bail!(
                     "Edited draft is not UTF-8 ({error}); preserved at {}",
                     path.display()
@@ -527,7 +530,7 @@ impl App {
             }
         };
         if text.split('\n').count() > MAX_EDITOR_LINES {
-            let (_, path) = file.keep()?;
+            let path = path.keep()?;
             bail!(
                 "Edited draft exceeds the supported line limit; preserved at {}",
                 path.display()
@@ -1019,13 +1022,11 @@ impl App {
             profile,
             thread: thread.clone(),
             generation,
-            navigating: true,
             navigation: Some(Navigation {
                 token: 0,
-                historical: false,
+                target: NavigationTarget::Live { saw_sync: false },
                 base: 0,
                 acknowledged: false,
-                saw_sync: false,
             }),
             connection: None,
             hello: Value::Null,
@@ -1507,7 +1508,7 @@ impl App {
         let c = a.connection.clone().context("Connection is not ready")?;
         self.navigation_serial = self.navigation_serial.wrapping_add(1);
         let token = self.navigation_serial;
-        let (op, fields, kind) = if earlier {
+        let (target, op, fields, kind) = if earlier {
             let cursor = a
                 .projection
                 .snapshot()
@@ -1515,12 +1516,14 @@ impl App {
                 .filter(|v| v.is_string())
                 .context("No earlier page is available")?;
             (
+                NavigationTarget::History,
                 "history",
                 json!({"cursor":cursor}),
                 ReadKind::History { navigation: token },
             )
         } else {
             (
+                NavigationTarget::Live { saw_sync: false },
                 "watch",
                 json!({"threadId":a.thread}),
                 ReadKind::Watch { navigation: token },
@@ -1530,18 +1533,16 @@ impl App {
         // temporary menus. Opening Commands must not cancel a live attachment.
         self.read_on(c, op, fields, kind, false)?;
         if let Some(active) = &mut self.active {
-            active.navigating = true;
             active.status = "Synchronizing".into();
             active.navigation = Some(Navigation {
                 token,
-                historical: earlier,
+                target,
                 base: active
                     .projection
                     .snapshot()
                     .map(|s| s.revision)
                     .unwrap_or(0),
                 acknowledged: false,
-                saw_sync: false,
             });
         }
         self.follow = !earlier;
@@ -1576,14 +1577,14 @@ impl App {
             return;
         };
         if snapshot.revision > nav.base {
-            nav.saw_sync |= snapshot.metadata["state"] == "synchronizing";
-            let arrived = if nav.historical {
-                flag(&snapshot.metadata, "historical")
-            } else {
-                nav.saw_sync && snapshot.is_live()
+            let arrived = match &mut nav.target {
+                NavigationTarget::Live { saw_sync } => {
+                    *saw_sync |= snapshot.metadata["state"] == "synchronizing";
+                    *saw_sync && snapshot.is_live()
+                }
+                NavigationTarget::History => flag(&snapshot.metadata, "historical"),
             };
             if nav.acknowledged && arrived {
-                active.navigating = false;
                 active.navigation = None;
             }
         }
