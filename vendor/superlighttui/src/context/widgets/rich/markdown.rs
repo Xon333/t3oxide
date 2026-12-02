@@ -584,7 +584,13 @@ impl Context {
         }
         let paren_end = paren_end?;
         let text: String = chars[start + 1..bracket_end].iter().collect();
-        let url: String = chars[paren_start..paren_end].iter().collect();
+        let destination = &chars[paren_start..paren_end];
+        let url = match destination {
+            ['<', inner @ .., '>'] => inner,
+            _ => destination,
+        }
+        .iter()
+        .collect();
         let consumed = paren_end - start + 1;
         Some((text, url, consumed))
     }

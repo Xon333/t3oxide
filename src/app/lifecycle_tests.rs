@@ -2919,6 +2919,36 @@ fn escape_closes_an_unchanged_legacy_launch_message_at_the_old_line_limit() {
 }
 
 #[test]
+fn thread_links_use_exact_native_environment_and_thread_ids() {
+    let fixture = Fixture::new(0);
+    let envs = &fixture.app.environments;
+    let current = ui::Source {
+        environment: envs[0].environment_id.clone(),
+        ..Default::default()
+    };
+    let rows = ["a/b", "literal%2Fid", "literal/id"]
+        .into_iter()
+        .map(|id| Thread::parse(0, json!({"id":id})).unwrap())
+        .collect::<Vec<_>>();
+    for (url, thread) in [
+        ("t3-thread://v2/native-0/a/b", "a/b"),
+        ("t3-thread://v1/a%2Fb", "a/b"),
+        ("t3-thread://v1/literal%2Fid", "literal%2Fid"),
+        ("t3-thread://v1/unloaded:child", "unloaded:child"),
+    ] {
+        let source = super::thread_link::resolve(url, Some(&current), envs, &rows).unwrap();
+        assert_eq!((source.profile, source.thread.as_str()), (0, thread));
+    }
+    for url in [
+        "t3-thread://v1/relative",
+        "t3-thread://v2/unknown/target",
+        "t3-thread://v2/native-0/",
+    ] {
+        assert!(super::thread_link::resolve(url, None, envs, &rows).is_err());
+    }
+}
+
+#[test]
 fn navigator_action_keeps_its_painted_source_after_rows_reorder() {
     let mut fixture = Fixture::new(0);
     fixture.load_pages();

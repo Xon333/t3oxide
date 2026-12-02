@@ -130,11 +130,11 @@ fn rex_native() -> Theme {
         .success(Color::LightGreen)
         .warning(Color::LightYellow)
         .error(Color::LightRed)
-        .selected_bg(raised)
-        .selected_fg(Color::LightWhite)
-        .selection_bg(Color::Cyan)
+        .selected_bg(Color::Reset)
+        .selected_fg(Color::Reset)
+        .selection_bg(Color::DarkGray)
         .surface(raised)
-        .surface_hover(Color::Rgb(42, 46, 53))
+        .surface_hover(Color::Reset)
         .surface_text(Color::LightWhite)
         .syntax(SyntaxPalette {
             keyword: Color::Magenta,
@@ -151,13 +151,23 @@ fn rex_native() -> Theme {
 }
 
 pub(crate) fn surface_button(ctx: &mut Context, label: &str, color: Color) -> bool {
+    let theme = *ctx.theme();
+    let button = ctx.button(label);
     let colors = WidgetColors {
-        bg: Some(ctx.theme().surface),
-        fg: Some(color),
-        accent: Some(ctx.theme().surface_hover),
+        bg: Some(if theme.selected_bg == Color::Reset {
+            theme.bg
+        } else {
+            theme.surface
+        }),
+        fg: Some(if button.hovered {
+            theme.selected_fg
+        } else {
+            color
+        }),
+        accent: Some(theme.surface_hover),
         ..WidgetColors::default()
     };
-    ctx.button(label)
+    button
         .variant(ButtonVariant::Primary)
         .colors(&colors)
         .clicked

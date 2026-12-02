@@ -257,13 +257,18 @@ impl Thread {
             || flag(self.inbox(), "pendingReview")
             || self.status == "failed"
     }
-    /// The attention shelf carries recorded requests, review, and failure.
+    pub fn human_request(&self) -> Option<(&str, &str)> {
+        let id = self.inbox()["pendingRequestId"]
+            .as_str()
+            .filter(|id| valid_id(id))?;
+        let kind = self.inbox()["pendingRequestType"].as_str()?;
+        matches!(kind, "approval" | "user_input").then_some((id, kind))
+    }
+    /// The owner can act on a pending native request, child request or plan review.
     pub fn needs_you(&self) -> bool {
-        self.inbox()["pendingRequestCount"].as_u64().unwrap_or(0) > 0
-            && self.inbox()["pendingRequestType"] != "auth_refresh"
+        self.human_request().is_some()
             || flag(self.inbox(), "pendingChildRequest")
             || flag(self.inbox(), "pendingReview")
-            || self.status == "failed"
     }
     /// Running view membership is independent of read and settlement state.
     pub fn running(&self) -> bool {
@@ -686,7 +691,7 @@ pub const ACTIONS: &[Action] = &[
     Action {
         name: "needs-you",
         label: "Needs you",
-        description: "Find native questions, approvals, and failures across projects",
+        description: "Find native questions, approvals, and pending reviews across projects",
         key: "F2",
     },
     Action {
@@ -1085,7 +1090,7 @@ mod tests {
         for (index, key) in [(2, "t"), (3, "g")] {
             rows[index].raw["inbox"] = json!({"pinnedAt":"2026-11-29T14:00:00Z","pinOrderKey":key});
         }
-        rows[4].raw["inbox"] = json!({"pendingRequestCount":1,"pendingRequestType":"user_input"});
+        rows[4].raw["inbox"] = json!({"pendingRequestCount":1,"pendingRequestId":"q","pendingRequestType":"user_input"});
         rows[5].raw["inbox"] = json!({"settled":true});
         assert_eq!(
             visible_threads(&rows, "", "Browse", "all", None, &HashSet::new()),

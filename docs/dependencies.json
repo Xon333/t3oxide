@@ -2615,7 +2615,7 @@
     {
       "name": "percent-encoding",
       "version": "2.3.2",
-      "direct": false,
+      "direct": true,
       "license": "MIT OR Apache-2.0",
       "source": "https://crates.io/api/v1/crates/percent-encoding/2.3.2/download",
       "checksum": "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220",
@@ -3823,18 +3823,30 @@
         }
       ],
       "vendoredPath": "vendor/superlighttui",
-      "patch": "ordered-activation-v2+textarea-word-wrap-v1+textarea-viewport-v1+textarea-text-limits-v1+program-status-kind-v1",
+      "patch": "ordered-activation-v2+textarea-word-wrap-v1+textarea-viewport-v1+textarea-text-limits-v1+program-status-kind-v1+markdown-list-indent-v1+content-background-v1+app-links-v1+textarea-repeat-v1",
       "modifiedFiles": {
         "src/runtime/config.rs": "79db097cdec906477169cd84bae7ee76f7cce0395bae8f1de8385484416f3128",
         "src/runtime/kernel.rs": "9e53df759e12b56b45d923098042a0a854c0147c45c902330c9b49834188e6b3",
         "src/runtime/frame_state.rs": "442d5cdd058f852cc4783fa4509b17c1e53dc1c13dac29ad3c78714c3c98c0d1",
         "src/context/helpers.rs": "3417bd0045d6d0339303624649f353fc9661f60d4730f5a90bef870c106a91f2",
         "src/widgets/text_input.rs": "47242b3902354747d2d96940a23af8e050e879d73f743d39c3f7481858635a1b",
-        "src/context/widgets/text_input/textarea.rs": "862079ccefd6279389b1322a46ee1907e5b37a5f3deaa3cb8db6284bcb0b76df",
+        "src/context/widgets/text_input/textarea.rs": "743bf99cb7ad134f9e114e1cec112e0e03a468df45e5b574bf69f6859a8e8441",
+        "src/context/core.rs": "bc864c62ef7d279cebad6eec89bedcfedf068daf06e2d59b5658c70e2e4a8d43",
+        "src/context/runtime.rs": "8067b347ab59cc0b12b998e7bdc3e80c1245490fc37ddb19b113fb35608deee1",
+        "src/context/widgets/display/text.rs": "39c1a038968d797475f02892f3770b382e7bd13e193daf27684e20d85e5ca722",
         "src/context.rs": "b9b289e158cccb1e202004f239536f99fb0c3fcca1b82d89c52ccffce49b6b7d",
         "src/context/terminal_meta.rs": "eea8baa1729a45d98a3273b00ee1f7a0f5f0f6fef8672cb88140ad5c2c443a4e",
         "src/lib.rs": "47230623c8bdddc98be9b271fde9eeba86519d7898dd8287314ff077c6bb289b",
-        "src/terminal/effects.rs": "2abd5a7149da0dccd76c2fce747236190fa2e2efa1a36228e9b385438f58a10d"
+        "src/terminal/effects.rs": "2abd5a7149da0dccd76c2fce747236190fa2e2efa1a36228e9b385438f58a10d",
+        "src/context/widgets/rich/markdown.rs": "5e02eab4d24c3b7e6a8c4e3b366f1c0f1f089b6959036d358553911b6e8281ac",
+        "src/context/container.rs": "3fa5d0c953588d4e3853556c9b0d63b10ca1f9c93d0c0606f1595d8125d2898f",
+        "src/context/widgets/layout.rs": "4a9ada0d0ee6aa2276d59a878a7197de5c0abdfe38cc87944adcb57b020164e3",
+        "src/layout/command.rs": "21698897990bab8ca2e12d8f07055c07d5bc44cde6c785a0d70cd28cfa1d37c6",
+        "src/layout/flexbox.rs": "3d5cc1b630ba93a2acae42434f799903bdcaa6bbc6fca353829320b545081310",
+        "src/layout/render.rs": "e70f498a7b07c63757d3d1ffb6700a0e58f952dd66e60f8c1e6843abf026dde5",
+        "src/layout/tests.rs": "bac930f7f7d4417b7e9733ab8db6b6ea74e777ef63fd31b2a70d073fc8d7e223",
+        "src/layout/tree.rs": "c525193f5187d72050e6df185af941739dd02c0f73e097f0880ff7ebfc9e06c5",
+        "src/style.rs": "d00096b29abbf6c5d4b94fd9151b4621700b719279470eb414cdfe9c9978bf30"
       }
     },
     {

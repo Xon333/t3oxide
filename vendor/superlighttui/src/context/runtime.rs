@@ -292,6 +292,8 @@ impl Context {
             scroll_pos,
             scroll_delta_frame,
             prev_modal_active: focus.prev_modal_active,
+            app_link_scheme: None,
+            activated_links: Vec::new(),
             clipboard_text: None,
             debug: diagnostics.debug_mode,
             debug_layer: diagnostics.debug_layer,

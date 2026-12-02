@@ -273,6 +273,13 @@ pub(super) fn next_word_col(line: &str, col: usize) -> usize {
     pos
 }
 
+fn textarea_key(key: &KeyEvent) -> bool {
+    key.kind == KeyEventKind::Press
+        || key.kind == KeyEventKind::Repeat
+            && matches!(key.code, KeyCode::Char(c) if !c.is_control())
+            && matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+}
+
 impl Context {
     /// Shared input loop of `textarea` and `code_editor` (issue #466):
     /// keyboard editing, paste, mouse selection and clipboard for a
@@ -307,7 +314,7 @@ impl Context {
                 !self.consumed[i]
                     && match event {
                         Event::Paste(text) => !text.is_empty(),
-                        Event::Key(key) if key.kind == KeyEventKind::Press => {
+                        Event::Key(key) if textarea_key(key) => {
                             matches!(
                                 key.code,
                                 KeyCode::Char(_)
@@ -359,7 +366,7 @@ impl Context {
                 let Event::Key(key) = event else {
                     continue;
                 };
-                if key.kind != KeyEventKind::Press {
+                if !textarea_key(key) {
                     continue;
                 }
                 if matches!(

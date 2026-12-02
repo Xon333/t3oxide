@@ -28,6 +28,10 @@ fn only_native_human_requests_enter_project_queue() {
         .unwrap()
     })
     .collect();
+    assert_eq!(
+        rows.iter().map(Thread::needs_you).collect::<Vec<_>>(),
+        [true, true, false, false]
+    );
     let queue = project_queue(&rows);
     assert_eq!(queue.len(), 1);
     assert_eq!(queue[0].project_id, "project-a");

@@ -24,9 +24,11 @@ Use a current stable Rust toolchain (declared minimum 1.92), existing environmen
 
 `t3oxide rex` opens or reuses the dedicated local Rex session. Use `--session` to name another workspace, `--client` to select a Rex display explicitly, and `--placement split|float` to choose where a conversation opens. Browse and Switch open native tabs. Selecting an already writable source focuses its existing pane by environment and thread ID. Rex owns tab placement, splits, floats, focus and close.
 
-Browse starts with pinned hubs and up to three other pinned threads. Expand **More pins** or **Needs you** to see the remaining loaded pins or attention rows. Project groups follow. Native pins keep T3 shelf order, and legacy navigation pins follow them. Point `T3OXIDE_HUB_ROUTING` at Fleet's existing manifest or place `hub-routing.json` alongside the profiles to give known hubs their own shelf. Host labels disambiguate equal titles.
+Browse starts with pinned hubs and up to three other pinned threads. Expand **More pins** or **Needs you** to see the remaining loaded pins or attention rows. Expand **Projects** to see individual project groups. Needs you shows native questions, approvals, child requests and plans awaiting review. A failed run stays in its project unless it also has an open action. Native pins keep T3 shelf order, and legacy navigation pins follow them. Point `T3OXIDE_HUB_ROUTING` at Fleet's existing manifest or place `hub-routing.json` alongside the profiles to give known hubs their own shelf. Host labels disambiguate equal titles.
 
 The transcript and composer stay primary at 60 columns and below. F3 opens Browse. F4 opens Details with one copy action for exact source identifiers. F5 opens Activity. In Rex these views use read-only native floats. The standalone terminal uses in-pane sheets and menus. Rex uses OSC 7501 records for working, needed input, completion and failure. Rex display preferences govern badges, its activity overlay and banners.
+
+Activate a Markdown thread link to open its conversation in a Rex tab. An existing writable pane takes focus. In a standalone terminal, the conversation opens in the current view. Transcript times use UTC when the native item includes a timestamp. Wide tables preserve column alignment. Narrow tables can show fields under their column labels.
 
 Rex Native uses the host terminal's foreground, background and ANSI colors. Use **Actions → Theme** to switch to Violet, Cyan, Lime or [Custom](NATIVE.md#themes). The choice applies at once and new panes reuse it.
 

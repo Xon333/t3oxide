@@ -44,6 +44,7 @@ pub struct AttentionItem {
 pub enum Action {
     Highlight(Source),
     OpenSource(Source),
+    OpenThreadLink(String),
     Command(String),
     Answer(AttentionItem),
     InspectQuestion(AttentionItem),
@@ -145,6 +146,7 @@ pub fn draw(
     state: &mut SurfaceState,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
+    ctx.capture_link_scheme("t3-thread");
     ctx.set_status(state.program_status.clone());
     state.transcript_layout = None;
     let source_changed = state.composer_key != state.active_key;
@@ -193,7 +195,8 @@ pub fn draw(
             .saturating_sub(3 + COMPOSER_GUTTER)
             .max(1),
     );
-    let conversation_height = height.saturating_sub(3 + u32::from(!view.notice.is_empty()));
+    let conversation_height =
+        height.saturating_sub(3 + u32::from(height >= 12) + u32::from(!view.notice.is_empty()));
     let rows = editor_rows(&mut state.composer, conversation_height);
     let completion_rows = if state.command_open {
         completion_indices(
@@ -265,6 +268,9 @@ pub fn draw(
                                 });
                                 draw_transcript(ctx, view, state);
                                 if state.writable {
+                                    if height >= 12 {
+                                        ctx.container().h(1).col(|_| {});
+                                    }
                                     draw_composer(ctx, composer, state, rows, &mut actions);
                                 }
                             });
@@ -350,6 +356,11 @@ pub fn draw(
             });
         }
     }
+    actions.extend(
+        ctx.take_activated_links()
+            .into_iter()
+            .map(Action::OpenThreadLink),
+    );
     actions
 }
 
@@ -418,7 +429,8 @@ fn choice_row_content(
         .group(key)
         .h(1)
         .w(width.max(1))
-        .hover_bg(theme.surface_hover);
+        .hover_bg(theme.surface_hover)
+        .hover_fg(theme.primary);
     if selected {
         row = row.bg(theme.selected_bg);
     }
@@ -667,8 +679,15 @@ fn draw_message(
             .theme(theme);
     }
     frame.col(|ctx| {
-        if starts_turn {
-            ctx.text(&message.role).fg(role_color).bold();
+        if starts_turn || message.time.is_some() {
+            ctx.row(|ctx| {
+                if starts_turn {
+                    ctx.text(&message.role).fg(role_color).bold();
+                }
+                if let Some(time) = &message.time {
+                    ctx.text(format!(" {time}")).fg(theme.text_dim).dim();
+                }
+            });
         }
         let revision = message_revision(message);
         state

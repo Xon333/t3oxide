@@ -131,7 +131,7 @@ def commands_pointer_and_copy(binary, directory):
     terminal = Terminal(binary, paths["config"], paths["state"], columns=86, rows=31)
     try:
         terminal.wait("Ready for review")
-        for label in ["Browse", "Fixture project", "Actions", "Stop"]:
+        for label in ["Browse", "PROJECTS", "Actions", "Stop"]:
             terminal.wait(label)
         for label, color in [("Actions", "brightcyan"), ("fixture-model", "brightmagenta"),
                              ("medium", "brightblue"), ("Delivery · Auto", "brightblue"),
@@ -143,20 +143,14 @@ def commands_pointer_and_copy(binary, directory):
             cells = terminal.screen.buffer[row]
             assert cells[column].fg == color
             for edge in (column - 1, column + len(label)):
-                assert cells[edge].data == " " and cells[edge].bg == "1f2227"
+                assert cells[edge].data == " " and cells[edge].bg == "default"
             assert cells[column - 2].bg == "default"
         row = composer_row(terminal)
         for y in range(row - 1, row + 2):
             assert all(terminal.screen.buffer[y][x].bg == "default"
                        for x in range(terminal.columns)), terminal.text
         footer = terminal.screen.buffer[row + 2]
-        pills = ["fixture-model", "medium", "Delivery · Auto", "Stop"]
-        footer_text = terminal.lines[row + 2]
-        tinted = {x for pill in pills
-                  for x in range(footer_text.index(pill) - 1,
-                                 footer_text.index(pill) + len(pill) + 1)}
-        assert all(footer[x].bg == ("1f2227" if x in tinted else "default")
-                   for x in range(terminal.columns)), terminal.text
+        assert all(footer[x].bg == "default" for x in range(terminal.columns)), terminal.text
         row = next(row for row, line in enumerate(terminal.lines) if "Inspect Active implementation." in line)
         column = terminal.lines[row].index("Inspect Active implementation.")
         assert terminal.screen.buffer[row][column].bg == "1f2227"
@@ -294,6 +288,7 @@ def run(binary, directory):
         assert not saved.get("pending")
         assert not native_payloads(paths)
         status_start = len(terminal.raw)
+        click(terminal, "▸ PROJECTS")
         click(terminal, "Finished refactor")
         terminal.wait("Inspect Finished refactor")
         terminal.wait_bytes(b"\x1b]7501;state=done:", since=status_start)
@@ -377,6 +372,10 @@ def composer_and_transcript_reflow(binary, directory):
     try:
         terminal.wait("TRANSCRIPT TAIL")
         initial_top = composer_row(terminal)
+        tail = next(row for row, line in enumerate(terminal.lines) if "TRANSCRIPT TAIL" in line)
+        assert tail < initial_top - 2
+        assert not terminal.lines[initial_top - 2].split("│", 1)[-1].strip()
+
         terminal.paste(draft)
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == draft)
         terminal.wait("LASTROW END")
@@ -394,6 +393,7 @@ def composer_and_transcript_reflow(binary, directory):
         terminal.send("X")
         edited = draft[:-1] + "X" + draft[-1]
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == edited)
+        click(terminal, "▸ PROJECTS")
         click(terminal, "Finished refactor")
         terminal.wait("Inspect Finished refactor")
         terminal.paste("other source draft")
@@ -611,7 +611,7 @@ def browse_and_themes(binary, directory):
     terminal = Terminal(binary, config, state, thread=None, columns=60, rows=22,
                         view="browse", environment=environment)
     try:
-        terminal.wait("NEEDS YOU (26)")
+        terminal.wait("NEEDS YOU (2)")
         assert "PINNED HUBS" in terminal.lines[1], terminal.text
         for index in range(1, 6):
             assert f"Hub {index}" in terminal.lines[1 + index], terminal.text
@@ -619,14 +619,14 @@ def browse_and_themes(binary, directory):
         assert "Ordinary pin 4" not in terminal.text and "Failed fixture" not in terminal.text
         active = terminal.screen.buffer[2]
         assert active[0].data == "▎" and active[0].fg == "brightcyan"
-        assert active[2].data == "◆" and active[6].bg == "1f2227"
-        assert active[terminal.columns - 3].bg == "1f2227"
+        assert active[2].data == "◆" and active[6].bg == "default"
+        assert active[terminal.columns - 3].bg == "default"
         assert active[terminal.columns - 2].bg == "default"
         assert active[terminal.columns - 1].data == "│"
         threads = next(row for row, line in enumerate(terminal.lines) if "PINNED THREADS" in line)
         assert not terminal.lines[threads - 1][:-1].strip()
         assert terminal.screen.buffer[threads + 1][2].data == "▪"
-        attention = next(row for row, line in enumerate(terminal.lines) if "NEEDS YOU (26)" in line)
+        attention = next(row for row, line in enumerate(terminal.lines) if "NEEDS YOU (2)" in line)
         assert not terminal.lines[attention - 1][:-1].strip()
         assert terminal.screen.buffer[attention][4].fg == "brightbrown"
         assert terminal.screen.buffer[0][terminal.columns - 1].bg == "default"
@@ -635,14 +635,15 @@ def browse_and_themes(binary, directory):
         terminal.wait("Ordinary pin 4")
         click(terminal, "More pins (1)")
         terminal.wait("▸ More pins (1)")
-        click(terminal, "NEEDS YOU (26)")
-        terminal.wait("Failed fixture")
-        failure = next(row for row, line in enumerate(terminal.lines) if "Failed fixture" in line)
-        assert terminal.screen.buffer[failure][2].data == "!"
-        assert terminal.screen.buffer[failure][2].fg == "brightred"
-        terminal.send(ENTER)
-        terminal.wait("▸ NEEDS YOU (26)")
+        click(terminal, "NEEDS YOU (2)")
+        terminal.wait("Permission needed")
+        terminal.wait("Question to answer")
         assert "Failed fixture" not in terminal.text
+        terminal.send(ENTER)
+        terminal.wait("▸ NEEDS YOU (2)")
+        terminal.wait("▸ PROJECTS (1)")
+        click(terminal, "▸ PROJECTS")
+        terminal.wait("Fixture project")
 
         terminal.command("theme")
         terminal.choose("Violet")
@@ -688,9 +689,34 @@ def browse_and_themes(binary, directory):
     assert json.loads(state.read_text())["sltTheme"] == "custom"
     assert not native_payloads(paths)
     return [
-        "narrow Browse shows five routed hubs, a short pin shelf and semantic selection, attention and failure colors",
+        "narrow Browse shows five hubs, two requests and one collapsed project group with 24 historical failures",
         "theme picker applies presets and custom colors live, restores the preference and honors the terminal CLI override",
     ]
+
+
+def thread_links_and_input(binary, directory):
+    paths = fixture(directory / "thread-link", stream=False, browseFixture=True)
+    terminal = Terminal(binary, paths["config"], paths["state"], columns=100, rows=40)
+    try:
+        terminal.wait("12:00Z")
+        text = "café 行🙂 " * 120
+        paste = "transcribed words\n" * 24
+        burst = text.encode() + b"\x1b[200~" + paste.encode() + b"\x1b[201~tail"
+        # Drain terminal output between bursts so a full PTY cannot block its own reader.
+        for start in range(0, len(burst), 256):
+            terminal.send(burst[start:start + 256], settle=0.01)
+        # Kitty press, two printable repeats and release.
+        terminal.send(b"\x1b[113;1:1u\x1b[113;1:2u\x1b[113;1:2u\x1b[113;1:3u")
+        expected = text + paste + "tailqqq"
+        wait_file(terminal, paths["state"], lambda value:
+                  value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == expected)
+        click(terminal, "Open fixture review")
+        terminal.wait("Inspect Finished refactor.")
+        assert not native_payloads(paths)
+        assert terminal.close() == 0
+    finally:
+        terminal.close()
+    return ["rapid text, held printable keys and bracketed paste retain exact Unicode bytes across thread-link navigation"]
 
 
 def external_editor_handoff(binary, directory):
@@ -743,6 +769,7 @@ def main():
         checks.extend(prompt_recall(args.binary.resolve(), Path(directory)))
         checks.extend(concurrent_writable_processes(args.binary.resolve(), Path(directory)))
         checks.extend(browse_and_themes(args.binary.resolve(), Path(directory)))
+        checks.extend(thread_links_and_input(args.binary.resolve(), Path(directory)))
         checks.extend(external_editor_handoff(args.binary.resolve(), Path(directory)))
     print(json.dumps({"scope": "synthetic PTY; native Rex/M4 acceptance remains separate", "checks": checks}, indent=2))
 

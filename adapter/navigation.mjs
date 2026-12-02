@@ -11,11 +11,16 @@ export function threadType(thread) {
   return l.parentThreadId === null ? 'main' : 'unknown';
 }
 
+function humanRequest(request) {
+  return typeof request?.id === 'string' && request.id.length > 0 &&
+    (request.kind === 'approval' || request.kind === 'user_input');
+}
+
 function childRequestParents(threads) {
   const byID=new Map(threads.map(t=>[t.id,t])), pending=new Set();
   for (const t of threads) {
-    if (threadType(t)!=='subagent' || !t.pendingRuntimeRequest ||
-        t.creationSource==='provider' || !childRunLive(t) || t.pendingRuntimeRequest.kind==='auth_refresh') continue;
+    if (threadType(t)!=='subagent' || !humanRequest(t.pendingRuntimeRequest) ||
+        t.creationSource==='provider' || !childRunLive(t)) continue;
     const seen=new Set([t.id]); let parent=lineage(t.lineage)?.parentThreadId;
     while(parent && !seen.has(parent) && !pending.has(parent)) {
       seen.add(parent); pending.add(parent);
@@ -113,7 +118,7 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
       const runtime = shellRuntime(t, pendingChildRequests.has(t.id));
       const request = t.pendingRuntimeRequest;
       priority.set(t, pinned(t) ? (hubTitles.get(t.projectId)?.has(t.title) ? 0 : 1)
-        : runtime.attention || (request && request.kind !== 'auth_refresh') ? 2
+        : runtime.pendingReview || pendingChildRequests.has(t.id) || humanRequest(request) ? 2
         : t.settledOverride !== 'settled' ? 3 : 4);
     }
     return priority.get(t);

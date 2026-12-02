@@ -443,6 +443,17 @@ impl Context {
         Text::new(self, None)
     }
 
+    /// Route links with this scheme to the application for this frame.
+    /// The caller can drain activations after drawing its widgets.
+    pub fn capture_link_scheme(&mut self, scheme: &'static str) {
+        self.app_link_scheme = Some(scheme);
+    }
+
+    /// Take the captured link activations from this frame.
+    pub fn take_activated_links(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.activated_links)
+    }
+
     /// Render a clickable hyperlink and return its [`Text`] builder.
     ///
     /// The link is interactive: clicking it (or pressing Enter/Space when
@@ -474,8 +485,15 @@ impl Context {
 
         // Never print here: writing to stderr would corrupt the alternate
         // screen. Surface the failure as a toast instead.
-        if activated && let Err(e) = open_url(&url_str) {
-            self.notify(&format!("Could not open link: {e}"), ToastLevel::Warning);
+        if activated {
+            if url_str
+                .split_once(':')
+                .is_some_and(|(scheme, _)| Some(scheme) == self.app_link_scheme)
+            {
+                self.activated_links.push(url_str.clone());
+            } else if let Err(e) = open_url(&url_str) {
+                self.notify(&format!("Could not open link: {e}"), ToastLevel::Warning);
+            }
         }
 
         let style = if focused {
