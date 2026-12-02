@@ -959,6 +959,19 @@ impl App {
                 self.focus = Focus::Navigator;
             }
             Action::OpenSource(source) => self.open_selected_source(source, surface)?,
+            Action::OpenThreadLink(link) => {
+                let current = if surface.attention_mode {
+                    surface
+                        .retained_question
+                        .as_ref()
+                        .map(|question| &question.source)
+                } else {
+                    surface.source.as_ref()
+                };
+                let source =
+                    super::thread_link::resolve(&link, current, &self.environments, &self.threads)?;
+                self.open_selected_source(source, surface)?;
+            }
             Action::Command(command) => self.surface_command(&command, surface)?,
             Action::Answer(item) => {
                 let source = item.source;

@@ -6,7 +6,7 @@
 | Switch conversation | Ctrl+F or `/search` |
 | Search native content | Choose **Search T3** in Switch |
 | Browse hubs and projects | F3 or `/browse` |
-| Expand more pins or attention | Click the Browse row, or select it and press Enter |
+| Expand More pins, Needs you or Projects | Click the Browse row, or select it and press Enter |
 | Change the theme | Search **Theme** in Actions or use `/theme` |
 | Review requests across projects | F2 or `/needs-you` |
 | Review requests for this conversation | Ctrl+Y or `/requests` |

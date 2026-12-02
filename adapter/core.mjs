@@ -112,8 +112,10 @@ export function messageRow(row) {
   const body = item.text ?? item.markdown ?? item.message ?? item.summary ?? item.failure?.message ?? '';
   let runId;
   if (item.runId != null) { try { runId = identifier(item.runId, 'run id'); } catch {} }
+  const recordedAt = item.createdAt ?? item.startedAt ?? item.updatedAt;
   return { key: `${source}/${id}`, sourceThreadId: source, itemId: id,
     ...(runId ? { runId } : {}),
+    ...(typeof recordedAt === 'string' && recordedAt.length <= 64 ? { recordedAt } : {}),
     messageId: item.messageId ?? null, kind: item.type,
     position: Number.isSafeInteger(row.position) && row.position >= 0 ? row.position : 0,
     ...clip(body), streaming: item.streaming === true,

@@ -1876,6 +1876,7 @@ dependencies = [
  "crossbeam-channel",
  "libc",
  "nucleo-matcher",
+ "percent-encoding",
  "pulldown-cmark",
  "ratatui",
  "serde",

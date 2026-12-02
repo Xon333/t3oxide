@@ -14,6 +14,7 @@ pub(super) struct State {
     navigated: bool,
     pins_expanded: bool,
     attention_expanded: bool,
+    projects_expanded: bool,
     collapsed: BTreeSet<String>,
     list: ListState,
     keys: Vec<String>,
@@ -28,6 +29,7 @@ enum Entry {
     Heading(&'static str),
     MorePins(usize),
     Attention(usize),
+    Projects(usize),
     Project { key: String, title: String },
     Thread(usize),
 }
@@ -36,7 +38,7 @@ impl Entry {
     fn starts_section(&self) -> bool {
         matches!(
             self,
-            Self::Heading(_) | Self::Attention(_) | Self::Project { .. }
+            Self::Heading(_) | Self::Attention(_) | Self::Projects(_) | Self::Project { .. }
         )
     }
 }
@@ -107,6 +109,12 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
             entries.extend(needs_you);
         }
     }
+    if browse && !groups.is_empty() {
+        entries.push(Entry::Projects(groups.len()));
+        if !state.navigation.projects_expanded {
+            return entries;
+        }
+    }
     for (key, title, indices) in groups {
         let collapsed = state.navigation.collapsed.contains(&key);
         entries.push(Entry::Project { key, title });
@@ -122,6 +130,7 @@ fn entry_key(entry: &Entry, view: &ui::View) -> String {
         Entry::Heading(title) => format!("section:{title}"),
         Entry::MorePins(_) => "section:more-pins".into(),
         Entry::Attention(_) => "section:attention".into(),
+        Entry::Projects(_) => "section:projects".into(),
         Entry::Project { key, .. } => format!("project:{key}"),
         Entry::Thread(index) => format!("thread:{}", view.rows[*index].key),
     }
@@ -205,6 +214,7 @@ pub(super) fn draw_navigator(
             let selected = state.navigation.list.selected_index();
             let collapsed = &state.navigation.collapsed;
             let pins_expanded = state.navigation.pins_expanded;
+            let projects_expanded = state.navigation.projects_expanded;
             let attention_expanded = state.navigation.attention_expanded;
             let focused = ctx.register_focusable_named("navigator");
             let response = ctx.virtual_list_variable(
@@ -266,6 +276,11 @@ pub(super) fn draw_navigator(
                                     format!("More pins ({count})"),
                                     theme.text_dim,
                                 ),
+                                Entry::Projects(count) => (
+                                    projects_expanded,
+                                    format!("PROJECTS ({count})"),
+                                    theme.text_dim,
+                                ),
                                 Entry::Attention(count) => (
                                     attention_expanded,
                                     format!("NEEDS YOU ({count})"),
@@ -314,6 +329,10 @@ pub(super) fn draw_navigator(
                     Entry::Heading(_) => {}
                     Entry::MorePins(_) => {
                         state.navigation.pins_expanded = !state.navigation.pins_expanded;
+                        ctx.request_frame();
+                    }
+                    Entry::Projects(_) => {
+                        state.navigation.projects_expanded = !state.navigation.projects_expanded;
                         ctx.request_frame();
                     }
                     Entry::Attention(_) => {
@@ -573,6 +592,7 @@ mod tests {
     fn collapse_preserves_source_indices_and_distinct_environment_projects() {
         let mut state = SurfaceState::new();
         let view = ui::View {
+            lane: "Browse".into(),
             rows: [
                 ("0\0first", "a", "First"),
                 ("1\0same", "b", "Remote"),
@@ -593,6 +613,8 @@ mod tests {
             .collect(),
             ..Default::default()
         };
+        assert_eq!(entries(&view, &state), vec![Entry::Projects(2)]);
+        state.navigation.projects_expanded = true;
         let before = entries(&view, &state);
         assert_eq!(
             before

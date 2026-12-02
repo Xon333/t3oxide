@@ -69,6 +69,7 @@ pub struct ThreadView {
 pub struct MessageView {
     pub key: String,
     pub role: String,
+    pub time: Option<String>,
     pub text: Arc<str>,
     pub revision: Arc<str>,
     pub streaming: bool,

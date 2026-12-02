@@ -29,7 +29,7 @@ const serverConfig = {
       name: index ? 'Fixture fast' : 'Fixture model', isDefault: !index, capabilities: { optionDescriptors } })) }],
 };
 const wrap = (threadId, item) => ({ sourceThreadId: threadId, sourceItemId: item.id,
-  visibility: 'local', position: 0, item: { threadId, ...item } });
+  visibility: 'local', position: 0, item: { threadId, createdAt: new Date(initialTime).toISOString(), ...item } });
 
 function initialState({ extraThreadId, browseFixture }) {
   const rows = new Map();
@@ -56,6 +56,8 @@ function initialState({ extraThreadId, browseFixture }) {
     return projection;
   };
   make('thread-a', 'Active implementation', 'running');
+  if (browseFixture) rows.get('thread-a').visibleTurnItems[1].item.text +=
+    '\n\n[Open fixture review](t3-thread://v2/fixture-env/thread-review)';
   const approval = make('thread-approval', 'Permission needed', 'waiting');
   const approvalItem = { id: 'approval-item', threadId: 'thread-approval', type: 'approval_request',
     requestId: 'request-approval', requestKind: 'command', prompt: 'Run the fixture verification?',

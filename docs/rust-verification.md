@@ -1,3 +1,20 @@
+# Browse, transcript and input
+
+On M1 Pro, formatting, strict Clippy, rustdoc and all 177 Rust tests passed.
+The adapter and script checks passed 267 Node tests and five Python tests.
+The ARM64 release passed 27 synthetic PTY checks.
+
+Browse kept two native requests above a collapsed Projects row with 24 failed
+runs. Terminal checks covered the default canvas behind controls and selected
+rows, the transcript gap, UTC time labels and a draft containing Unicode text,
+bracketed paste and printable key repeats. Render tests checked table alignment
+and linked cells at wide and narrow widths.
+
+In an isolated Rex session, activating a Markdown thread link opened a second
+tab with the target fixture conversation. The selected Rex dark palette used
+a charcoal canvas and a gray terminal selection. These checks used private
+fixture state. Human speech transcription was outside the fixture.
+
 # Architecture follow-ups
 
 On M1 Pro, formatting, strict Clippy and rustdoc passed. All 174 Rust tests

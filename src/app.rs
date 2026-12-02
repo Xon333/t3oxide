@@ -8,6 +8,7 @@ mod operations;
 #[cfg(test)]
 mod recovery_tests;
 mod slt;
+mod thread_link;
 mod workspace;
 
 use crate::{
@@ -1735,6 +1736,21 @@ impl App {
                 ui::MessageView {
                     key,
                     role: role.to_owned(),
+                    time: row
+                        .extra
+                        .get("recordedAt")
+                        .and_then(Value::as_str)
+                        .and_then(|at| {
+                            time::OffsetDateTime::parse(
+                                at,
+                                &time::format_description::well_known::Rfc3339,
+                            )
+                            .ok()
+                        })
+                        .map(|at| {
+                            let at = at.to_offset(time::UtcOffset::UTC);
+                            format!("{:02}:{:02}Z", at.hour(), at.minute())
+                        }),
                     text,
                     revision,
                     streaming: row.streaming,

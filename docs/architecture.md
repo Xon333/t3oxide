@@ -44,7 +44,7 @@ The active runtime is pinned `subinium/SuperLightTUI@d4537d74f4b42188e06cb224fbf
 
 | Surface / flow | State owner | Update / invalidation | Rendering and input |
 | --- | --- | --- | --- |
-| Navigator A1–A3, S1–S3 | Native shell + durable source/event read markers | Host generations; meaningful reply/request/failure/run activity | SLT virtual list with compact rows and stable source keys. Browse shows configured hubs first, a short pin shelf, and a collapsed attention count above project groups. |
+| Navigator A1–A3, S1–S3 | Native shell + durable source/event read markers | Host generations; meaningful reply/request/failure/run activity | SLT virtual list with compact rows and stable source keys. Browse shows configured hubs first, a short pin shelf, and collapsed owner actions and a single collapsed Projects group. |
 | Conversation A4, S4 | Native source-qualified projection; one writable pane per exact source | Exact snapshot/delta revision; reconnect resets projection base | SLT Markdown and scroll region; cached item revision and geometry; bounded excerpt; exact IDs retained |
 | Prompt A4–A5 | Conversation draft + SLT TextareaState | Human edits, 200ms durable save, source switch/exit flush | SLT focus; public indexed key consumption before textarea for command/send; plain Enter newline |
 | Models A4 | Native catalog and exact thread/provider selection | Native catalog revision and acknowledgement | Existing native review controls; defaults require a separate explicit action |

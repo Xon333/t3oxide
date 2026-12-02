@@ -1,5 +1,8 @@
 //! Source-qualified Markdown reports and bounded TermiFlow flowcharts (A4, B3).
 
+mod table;
+mod thread_links;
+
 use crate::theme::surface_button;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
@@ -267,10 +270,12 @@ enum MarkdownBlock {
     Heading(String),
     Quote(Vec<MarkdownBlock>),
     Code(Vec<String>),
-    Table(String),
+    Table(table::Table),
 }
 
 fn prepare_markdown(markdown: &str, width: u32) -> Vec<MarkdownBlock> {
+    let source = thread_links::markdown(markdown);
+    let markdown = source.as_ref();
     let mut blocks = Vec::new();
     let mut preceding = 0;
     let mut depth = 0usize;
@@ -336,7 +341,7 @@ fn prepare_markdown(markdown: &str, width: u32) -> Vec<MarkdownBlock> {
                                 .join("\n");
                             MarkdownBlock::Quote(prepare_markdown(&text, width))
                         }
-                        TagEnd::Table => MarkdownBlock::Table(source.into()),
+                        TagEnd::Table => MarkdownBlock::Table(table::Table::prepare(source, width)),
                         _ => unreachable!("only bounded Markdown blocks are captured"),
                     };
                     blocks.push(block);
@@ -374,7 +379,7 @@ fn draw_markdown_blocks(ctx: &mut Context, blocks: &[MarkdownBlock], width: u32)
                     });
                 }
                 MarkdownBlock::Code(lines) => draw_source_lines(ctx, lines, width),
-                MarkdownBlock::Table(text) => draw_table(ctx, text, width),
+                MarkdownBlock::Table(table) => table.draw(ctx, width),
             }
         }
     });
@@ -410,103 +415,6 @@ fn source_lines(source: &str, width: u32) -> Vec<String> {
         out.push(line);
     }
     out
-}
-
-fn table_rows(markdown: &str) -> Vec<Vec<&str>> {
-    let mut rows = Vec::new();
-    let mut row = Vec::new();
-    for (event, range) in Parser::new_ext(markdown, Options::ENABLE_TABLES).into_offset_iter() {
-        match event {
-            Event::Start(Tag::TableCell) => row.push(markdown[range].trim()),
-            Event::End(TagEnd::TableHead | TagEnd::TableRow) => rows.push(std::mem::take(&mut row)),
-            _ => {}
-        }
-    }
-    rows
-}
-
-fn draw_table(ctx: &mut Context, markdown: &str, width: u32) {
-    let links = Parser::new_ext(markdown, Options::ENABLE_TABLES)
-        .any(|event| matches!(event, Event::Start(Tag::Link { .. })));
-    let rows = table_rows(markdown);
-    let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let mut widths = vec![0; columns];
-    for row in &rows {
-        for (index, cell) in row.iter().enumerate() {
-            let label = Parser::new(cell)
-                .filter_map(|event| match event {
-                    Event::Text(text) | Event::Code(text) => Some(text),
-                    _ => None,
-                })
-                .fold(String::new(), |mut value, text| {
-                    value.push_str(&text);
-                    value
-                });
-            widths[index] = widths[index].max(UnicodeWidthStr::width(label.as_str()));
-        }
-    }
-    let natural = widths.iter().sum::<usize>() + columns * 3 + 1;
-    if links && natural <= width as usize {
-        ctx.markdown(markdown);
-        return;
-    }
-    let options = tui_markdown::Options::new(TableStyles)
-        .table_width(u16::try_from(width).unwrap_or(u16::MAX));
-    let text = tui_markdown::from_str_with_options(markdown, &options);
-    if links || text.width() > width as usize {
-        // An overwide linked table becomes header/value rows. This keeps native
-        // SLT links and avoids adding visible destinations before cell wrapping.
-        if let Some(header) = rows.first() {
-            if rows.len() == 1 {
-                for cell in header {
-                    draw_markdown(ctx, cell, width);
-                }
-            }
-            for row in rows.iter().skip(1) {
-                for (index, cell) in row.iter().enumerate() {
-                    if let Some(label) = header.get(index) {
-                        ctx.markdown(&format!("**{label}**"));
-                    }
-                    draw_markdown(ctx, cell, width);
-                }
-                ctx.text(" ");
-            }
-        }
-        return;
-    }
-    use ratatui::style::Modifier;
-    for line in text.lines {
-        if line.spans.is_empty() {
-            ctx.text(" ");
-        } else {
-            ctx.line(|ctx| {
-                for span in line.spans {
-                    let mut style = Style::new().fg(ctx.theme().text);
-                    for (source, target) in [
-                        (Modifier::BOLD, slt::Modifiers::BOLD),
-                        (Modifier::ITALIC, slt::Modifiers::ITALIC),
-                        (Modifier::DIM, slt::Modifiers::DIM),
-                        (Modifier::UNDERLINED, slt::Modifiers::UNDERLINE),
-                        (Modifier::CROSSED_OUT, slt::Modifiers::STRIKETHROUGH),
-                    ] {
-                        if span.style.add_modifier.contains(source) {
-                            style.modifiers |= target;
-                        }
-                    }
-                    ctx.styled(span.content, style);
-                }
-            });
-        }
-    }
-}
-
-#[derive(Clone)]
-struct TableStyles;
-
-impl tui_markdown::StyleSheet for TableStyles {
-    fn code(&self) -> ratatui::style::Style {
-        ratatui::style::Style::new()
-    }
 }
 
 fn prepare_document(markdown: &str, geometry: Geometry, runtime: &RuntimeInputs) -> Document {
@@ -848,6 +756,21 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn linked_table_keeps_header_targets_and_right_aligns_values() {
+        let mut backend = TestBackend::new(44, 12);
+        let source = "| [Guide](t3-thread://v1/docs) | Count |\n| --- | ---: |\n| Delta | 9 |\n| Echo | 1200 |";
+        backend.render(|ctx| draw_markdown(ctx, source, 36));
+        let (x, y) = backend.find_text("Guide").unwrap();
+        assert_eq!(
+            backend.buffer().get(x, y).hyperlink.as_deref(),
+            Some("t3-thread://v1/docs")
+        );
+        let (short, _) = backend.find_text("9").unwrap();
+        let (long, _) = backend.find_text("1200").unwrap();
+        assert_eq!(short, long + 3);
     }
 
     #[test]

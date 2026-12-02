@@ -67,11 +67,9 @@ pub struct ProjectQueue {
 pub fn project_queue(threads: &[Thread]) -> Vec<ProjectQueue> {
     let mut groups = BTreeMap::<(usize, String), ProjectQueue>::new();
     for thread in threads {
-        let request_id = string(thread.inbox(), "pendingRequestId");
-        let kind = string(thread.inbox(), "pendingRequestType");
-        if !valid_id(&request_id) || !matches!(kind.as_str(), "user_input" | "approval") {
+        let Some((request_id, kind)) = thread.human_request() else {
             continue;
-        }
+        };
         let group = groups
             .entry((thread.profile, thread.project_id.clone()))
             .or_insert_with(|| ProjectQueue {
@@ -83,9 +81,9 @@ pub fn project_queue(threads: &[Thread]) -> Vec<ProjectQueue> {
         group.items.push(QueueItem {
             profile: thread.profile,
             thread_id: thread.id.clone(),
-            request_id,
+            request_id: request_id.into(),
             title: thread.title.clone(),
-            kind,
+            kind: kind.into(),
         });
     }
     let mut groups: Vec<_> = groups.into_values().collect();

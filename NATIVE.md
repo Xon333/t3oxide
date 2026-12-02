@@ -109,7 +109,7 @@ This is a host-local installation step, not a prerequisite for compiling or exer
 
 ## Themes
 
-**Rex Native** inherits the terminal palette. Search for **Theme** in Actions
+**Rex Native** uses the terminal canvas for buttons and selected rows. A leading bar marks the selected row. Rex supplies ANSI foreground colors and controls native terminal selection. The TUI supplies the editor selection style and message card background. Search for **Theme** in Actions
 or use `/theme` to switch to Rex Native, Violet, Cyan, Lime or Custom. The
 picker saves your choice in the client state for new panes. Use
 `--theme rex-native|violet|cyan|lime|custom` to override it for a launch.
