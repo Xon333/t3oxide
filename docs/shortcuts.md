@@ -2,6 +2,11 @@
 
 | Action | Input |
 | --- | --- |
+| Open keyboard help | `?` while browsing or reading, F8 in any view |
+| Find a conversation from the launcher | `/` |
+| Move between transcript cards | Left or Right when the transcript has focus |
+| Expand or fold a selected card | `e`, or Enter on a tool group |
+| Review the selected pending request | Enter or `r` |
 | Find actions | Ctrl+P or F1 |
 | Switch conversation | Ctrl+F or `/search` |
 | Search native content | Choose **Search T3** in Switch |
@@ -24,7 +29,7 @@
 | Save and close the view | Ctrl+Q or `/quit` |
 
 Actions starts with Switch, New and controls for the current view. Type a name
-or keyword for more actions. Open **Model** to stage model, effort and speed.
+or keyword for more actions. Longer choice lists also filter as you type. Open **Model** to stage model, effort and speed.
 Choose **Apply selection** to save the change. Search for Recovery to inspect
 retained operations.
 

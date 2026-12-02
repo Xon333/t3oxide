@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { readFile, lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Journal, journalScope } from './journal.mjs';
-import { Fault, HISTORY_BUDGET, LIMIT, SOURCE, pageRows, clip, command, hash, historyAnchor, identifier, requireThat, requests, restoreBoundedSnapshot, targetThread, text, trimView, validateDescriptor, view } from './core.mjs';
+import { Fault, HISTORY_BUDGET, LIMIT, SOURCE, messageRow, pageRows, clip, command, hash, historyAnchor, identifier, requireThat, requests, restoreBoundedSnapshot, targetThread, text, trimView, validateDescriptor, view } from './core.mjs';
 import { connectSocket } from './wire.mjs';
 import { FEATURES, catalog, launchCommand, modelCommand, modelView, sameSelection } from './models.mjs';
 import { threadList, threadSummary } from './navigation.mjs';
@@ -97,6 +97,7 @@ export class T3 {
     this.journal = dependencies.journal ?? null;
     this.rpc = null; this.descriptor = null; this.probeReceipt = null; this.watchId = null;
     this.providerIdentities = new Map();
+    this.transcriptCards = true;
     this.previewGeneration = 0; this.previewController = null;
     this.current = null; this.snapshotSequence = 0; this.lastStreamSequence = 0; this.generation = 0;
     this.subscription = null; this.wantConnection = false; this.closed = false;
@@ -352,7 +353,7 @@ export class T3 {
       requireThat(generation===this.previewGeneration && !this.closed, 'Preview was superseded.', 'cancelled');
       const snapshot=await this.bounded(a.threadId,controller.signal);
       requireThat(generation===this.previewGeneration && !this.closed, 'Preview was superseded.', 'cancelled');
-      const preview=modelView(snapshot,a.threadId,this.providerIdentities);
+      const preview=modelView(snapshot,a.threadId,this.providerIdentities, false);
       // No watch, seen mark, socket, request offer, journal or mutation authority.
       preview.state='synchronizing'; preview.live=false; preview.historical=false; preview.revision=1;
       preview.requests=[]; preview.activeRunId=null;
@@ -530,8 +531,9 @@ export class T3 {
     this.refreshing = false; this.refreshAgain = false; this.refreshUrgent = false; this.duringRefresh = new Map();
     if (this.current?.live) { this.setState('unavailable'); this.emitView(false, true); }
   }
-  async watch(threadId) {
+  async watch(threadId, transcriptCards = this.transcriptCards) {
     identifier(threadId); this.cancelNavigation();
+    this.transcriptCards = transcriptCards;
     clearTimeout(this.retryTimer); this.retryTimer = null;
     const epoch = this.epoch, signal = this.navigation.signal;
     const historical = this.current?.historical === true;
@@ -542,7 +544,7 @@ export class T3 {
       if (epoch !== this.epoch || this.closed) return null;
       const snapshot = await this.bounded(threadId, signal);
       if (epoch !== this.epoch || this.closed) return null;
-      this.current = modelView(snapshot, threadId,this.providerIdentities); this.following = true;
+      this.current = modelView(snapshot, threadId,this.providerIdentities, this.transcriptCards); this.following = true;
       this.snapshotSequence = snapshot.snapshotSequence; this.lastStreamSequence = snapshot.snapshotSequence;
       this.setState('synchronizing'); this.emitView(true, true);
       const sub = this.rpc.call('orchestration.subscribeThread', { threadId,
@@ -591,6 +593,9 @@ export class T3 {
     // Optional tool metadata must not displace exact messages or request
     // controls that already fit the companion-v1 frame. Explicit activity
     // reads still expose this window when the compact view cannot carry it.
+    if (next.precedingTurn && frameSize('view', {...next, revision}) > LIMIT.frame) {
+      delete next.precedingTurn;
+    }
     if (next.activity) {
       let total = frameSize('view', {...next, revision});
       const withoutActivityValue = total - Buffer.byteLength(JSON.stringify(next.activity));
@@ -625,7 +630,7 @@ export class T3 {
     if (item.kind === 'synchronized') { this.mark('subscription-synchronized'); this.synchronized = true; this.retryDelay = 1000; this.setState('live'); this.emitView(false, true); return; }
     if (item.kind === 'snapshot') {
       this.synchronized = false;
-      this.current = modelView(item,this.watchId,this.providerIdentities); this.snapshotSequence = item.snapshotSequence; this.lastStreamSequence = item.snapshotSequence;
+      this.current = modelView(item,this.watchId,this.providerIdentities, this.transcriptCards); this.snapshotSequence = item.snapshotSequence; this.lastStreamSequence = item.snapshotSequence;
       this.setState('synchronizing'); this.emitView(true, true); return;
     }
     if (item.kind !== 'event') return;
@@ -637,21 +642,40 @@ export class T3 {
     if (event.threadId !== this.watchId) return;
     if (this.current) this.current.sequence = item.sequence;
     const payload = event.payload;
-    if (event.type === 'turn-item.updated' && ACTIVITY_KINDS.has(payload?.type)) {
-      const old = this.current?.activity?.items.find(r => r.sourceThreadId === this.watchId && r.itemId === payload.id);
-      if (old) {
-        const next = activityItem({sourceThreadId:old.sourceThreadId, sourceItemId:old.itemId, position:old.position, item:payload});
-        Object.assign(old, next);
-        if (this.refreshing) this.duringRefresh.set('activity:' + old.key, {sequence:item.sequence, activity:{...old}});
-        this.emitView(); return;
+    const requestUpdate = event.type === 'turn-item.updated' &&
+      ['approval_request','user_input_request','secret_request','link_request'].includes(payload?.type);
+    if (event.type === 'turn-item.updated' && payload?.type) {
+      // Stream items omit projected position. Preserve the position already
+      // reviewed, or refresh to place a new item in canonical source order.
+      if (payload.threadId != null && payload.threadId !== event.threadId) return;
+      const source = r => r.sourceThreadId === this.watchId && r.itemId === payload.id;
+      const index = this.current?.items.findIndex(source) ?? -1;
+      const row = this.current?.items[index];
+      const old = ACTIVITY_KINDS.has(payload.type) ? this.current?.activity?.items.find(source) : undefined;
+      // The subagent record supplies model information during projection.
+      const inline = row?.card && row.kind === payload.type && payload.type !== 'subagent';
+      const projected = prior => ({sourceThreadId:prior.sourceThreadId,
+        sourceItemId:prior.itemId, position:prior.position, item:payload});
+      if (inline) {
+        const next = messageRow(projected(row));
+        this.current.items[index] = next;
+        if (this.refreshing) this.duringRefresh.set(row.key, {sequence:item.sequence, row:next});
       }
-      this.scheduleRefresh(); return;
+      if (old) {
+        Object.assign(old, activityItem(projected(old)));
+        if (this.refreshing) this.duringRefresh.set('activity:' + old.key, {sequence:item.sequence, activity:{...old}});
+      }
+      if (inline || old) this.emitView();
+      if (inline) {
+        if (requestUpdate) this.scheduleRefresh(true);
+        return;
+      }
     }
     // Existing visible message updates need neither a whole projection nor a snapshot read.
     if (event.type === 'message.updated' || event.type === 'turn-item.updated') {
       const row = this.current?.items.find(r => r.sourceThreadId === this.watchId &&
         (event.type === 'message.updated' ? r.messageId === payload?.id : r.itemId === payload?.id));
-      if (row && typeof (payload.text ?? payload.markdown) === 'string') {
+      if (row && !row.card && typeof (payload.text ?? payload.markdown) === 'string') {
         Object.assign(row, clip(payload.text ?? payload.markdown), { streaming: payload.streaming === true });
         // Native queued user items can acquire a run without changing item ID.
         // A provided causal field is authoritative; omission keeps prior data.
@@ -662,12 +686,13 @@ export class T3 {
         if (this.refreshing) this.duringRefresh.set(row.key, { sequence: item.sequence, row: {...row} });
         this.emitView(); return;
       }
-      if (event.type === 'turn-item.updated' && !['user_message','assistant_message','proposed_plan','approval_request','user_input_request','error','system_notice','notification','secret_request'].includes(payload?.type)) return;
+      if (event.type === 'turn-item.updated' && !['user_message','assistant_message','proposed_plan','error',
+        'system_notice','notification','run_interrupt_result'].includes(payload?.type) &&
+        !requestUpdate && !ACTIVITY_KINDS.has(payload?.type) &&
+        !['handoff','compaction','checkpoint'].includes(payload?.type)) return;
       if (event.type === 'message.updated') return; // corresponding turn item supplies canonical visibility
     } else if (!/^(thread\.|run\.|run-attempt\.|provider-thread\.|provider-session\.|provider-turn\.|subagent\.|runtime-request\.|context-transfer\.|checkpoint.rollback)/.test(event.type)) return;
-    const urgent = /^runtime-request\./u.test(event.type) || event.type === 'turn-item.updated' &&
-      ['approval_request','user_input_request','secret_request'].includes(payload?.type);
-    this.scheduleRefresh(urgent);
+    this.scheduleRefresh(requestUpdate || /^runtime-request\./u.test(event.type));
   }
   scheduleRefresh(urgent = false) {
     if (this.closed || !this.following) return;
@@ -691,7 +716,7 @@ export class T3 {
     try {
       const s = await this.bounded(id, this.navigation.signal);
       if (epoch !== this.epoch || this.closed || s.snapshotSequence < this.snapshotSequence) return;
-      const next = modelView(s,id,this.providerIdentities);
+      const next = modelView(s,id,this.providerIdentities, this.transcriptCards);
       next.state = this.synchronized ? 'live' : 'synchronizing'; next.live = next.state === 'live'; next.historical = false;
       for (const pending of pendingUpdates.values()) {
         if (pending.sequence <= s.snapshotSequence) continue;
@@ -701,7 +726,10 @@ export class T3 {
           continue;
         }
         const i = next.items.findIndex(r => r.key === pending.row.key);
-        if (i >= 0) { next.items[i] = pending.row; next.sequence = Math.max(next.sequence, pending.sequence); }
+        if (i >= 0) {
+          next.items[i] = {...pending.row, position:next.items[i].position};
+          next.sequence = Math.max(next.sequence, pending.sequence);
+        }
       }
       this.current = next; this.snapshotSequence = s.snapshotSequence; this.emitView(false, urgent);
     } catch (error) {
@@ -725,12 +753,16 @@ export class T3 {
     this.current.requests = []; this.current.activeRunId = null;
     this.setState('synchronizing'); this.emitView();
     try {
-      const params = new URLSearchParams({cursor,view:'conversation'});
+      // The native conversation filter drops commands, dynamic tools and
+      // file changes. Use the same source cursor over the full history page.
+      const params = new URLSearchParams({cursor});
+      if (!this.transcriptCards) params.set('view', 'conversation');
       const page = await this.http(`/api/orchestration/threads/${encodeURIComponent(id)}/history?${params}`, 'GET', true, signal);
       requireThat(Array.isArray(page.items), 'Unsupported T3 history page.', 'incompatible');
       if (epoch !== this.epoch || this.closed) return null;
       const sequence = page.snapshotSequence ?? this.current.sequence;
-      this.current = { ...this.current, ...pageRows(page.items, sequence, page.nextCursor, page.hasMoreHistory, HISTORY_BUDGET),
+      delete this.current.precedingTurn;
+      this.current = { ...this.current, ...pageRows(page.items, sequence, page.nextCursor, page.hasMoreHistory, HISTORY_BUDGET, undefined, this.transcriptCards),
         activity:activityPage(page.items, {scope:'history', sequence, cursor:page.nextCursor, hasMore:page.hasMoreHistory}),
         sequence, observedAt: new Date().toISOString() };
       this.setState('historical'); this.emitView(); return { threadId: id };

@@ -1,5 +1,6 @@
 // Narrow T3 control/view adaptation. Upstream provenance and MIT notice: ../NOTICE.
 import { createHash } from 'node:crypto';
+import { transcriptCard } from './transcript-cards.mjs';
 
 // Native status is execution evidence; a retained run/provider identity alone is not.
 const EXECUTING = new Set(['preparing','starting','running']);
@@ -104,22 +105,37 @@ export function targetThread(snapshot, expected) {
   return p;
 }
 const READABLE = new Set(['user_message', 'assistant_message', 'proposed_plan', 'system_notice', 'notification', 'error']);
-export function messageRow(row) {
+export function messageRow(row, subagents) {
   const item = row?.item;
-  if (!item || !READABLE.has(item.type)) return null;
-  const source = identifier(row.sourceThreadId ?? item.threadId, 'source thread');
+  if (!item) return null;
+  const sourceThreadId = row.sourceThreadId ?? item.threadId;
+  const subagent = item.type === 'subagent' ? subagents?.get(item.subagentId) : undefined;
+  const card = transcriptCard(item, subagent?.threadId === sourceThreadId ? subagent : undefined);
+  if (!card && !READABLE.has(item.type) && item.type !== 'run_interrupt_result') return null;
+  const source = identifier(sourceThreadId, 'source thread');
   const id = identifier(row.sourceItemId ?? item.id, 'source item');
-  const body = item.text ?? item.markdown ?? item.message ?? item.summary ?? item.failure?.message ?? '';
-  let runId;
-  if (item.runId != null) { try { runId = identifier(item.runId, 'run id'); } catch {} }
+  const body = card ? card.body ?? '' :
+    item.text ?? item.markdown ?? item.message ?? item.summary ?? item.failure?.message ?? '';
+  const runId = optionalIdentifier(item.runId, 'run id');
+  const requestId = card && optionalIdentifier(card.requestId, 'request id');
+  const displayed = clip(body);
+  const title = card && clip(card.title, 256);
+  const summary = card && clip((card.excerpt ?? body).split(/\r?\n/, 1)[0], 768);
   const recordedAt = item.createdAt ?? item.startedAt ?? item.updatedAt;
   return { key: `${source}/${id}`, sourceThreadId: source, itemId: id,
     ...(runId ? { runId } : {}),
     ...(typeof recordedAt === 'string' && recordedAt.length <= 64 ? { recordedAt } : {}),
     messageId: item.messageId ?? null, kind: item.type,
     position: Number.isSafeInteger(row.position) && row.position >= 0 ? row.position : 0,
-    ...clip(body), streaming: item.streaming === true,
+    ...displayed, truncated: displayed.truncated || Boolean(card?.limited),
+    ...(card ? {card: {kind:card.kind, title:title.text, badge:card.badge, summary:summary.text,
+      ...(requestId ? {requestId} : {})}} : {}),
+    streaming: item.streaming === true,
     attachmentCount: Array.isArray(item.attachments) ? item.attachments.length : 0 };
+}
+function optionalIdentifier(value, name) {
+  if (value != null) { try { return identifier(value, name); } catch {} }
+  return undefined;
 }
 function encodedRow(row, encodings) {
   if (!encodings) return JSON.stringify(row);
@@ -135,19 +151,25 @@ function fitRow(row, encodings) {
 }
 const latestBudget = Object.freeze({ items: LIMIT.latestItems, view: LIMIT.latestView });
 export const HISTORY_BUDGET = Object.freeze({ items: LIMIT.items, view: LIMIT.view });
-export function boundedRows(rows, budget = latestBudget) {
+function projectedPage(rows, budget, subagents, includeCards = true) {
+  let omitted = false;
   const result = []; let bytes = 2;
-  for (let i = rows.length - 1; i >= 0 && result.length < budget.items; i--) {
-    const candidate = messageRow(rows[i]);
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (!includeCards && !READABLE.has(rows[i]?.item?.type)) continue;
+    const candidate = messageRow(rows[i], subagents);
     if (!candidate) continue;
+    if (result.length >= budget.items) { omitted = true; break; }
     const row = fitRow(candidate);
     const cost = Buffer.byteLength(JSON.stringify(row)) + 1;
     // The page target must not shorten a single row beyond its existing cap:
     // there is no continuation cursor for the remainder of a message.
-    if (result.length && bytes + cost > budget.view) break;
+    if (result.length && bytes + cost > budget.view) { omitted = true; break; }
     result.unshift(row); bytes += cost;
   }
-  return result;
+  return {items:result, omitted, bytes:bytes - Number(result.length > 0)};
+}
+export function boundedRows(rows, budget = latestBudget) {
+  return projectedPage(rows, budget).items;
 }
 // Adapted from pinned upstream threadHistoryPaging.ts encodeThreadHistoryCursor.
 // Only this host compatibility boundary constructs anchors; clients treat them
@@ -173,12 +195,34 @@ export function trimView(v, encodings) {
   if (bytes > budget.view) v.limited = true;
   v.items = kept; return v;
 }
-export function pageRows(rows, sequence, cursor, hasMore, budget = latestBudget) {
-  const items = boundedRows(rows, budget);
-  const trimmed = rows.filter(r => READABLE.has(r.item?.type)).length > items.length;
-  return { items, historyCursor: trimmed ? historyAnchor(items[0], sequence) : cursor ?? null,
+export function pageRows(rows, sequence, cursor, hasMore, budget = latestBudget, subagents, includeCards = true) {
+  const {items, omitted:trimmed, bytes} = projectedPage(rows, budget, subagents, includeCards);
+  // The native page can end in more tool calls than the whole client budget.
+  // Carry one preceding receipt as context, outside the paged row identities.
+  let precedingTurn;
+  if (trimmed && includeCards && items.every(row => row.card?.kind === 'tool')) {
+    const source = items[0].sourceThreadId;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i], item = row.item;
+      if ((row.sourceThreadId ?? item?.threadId) !== source) break;
+      if (!item || ['command_execution','file_search','web_search','todo_list'].includes(item.type)) continue;
+      const label = {assistant_message:'Earlier agent message', compaction:'Earlier compaction',
+        handoff:'Earlier handoff', run_interrupt_result:'Earlier receipt'}[item.type];
+      const projected = messageRow(row, subagents);
+      if (projected?.card?.kind === 'tool') continue;
+      if (!projected) continue;
+      const heading = label ?? (projected.card?.kind === 'pr' ? 'Earlier pull request' : '');
+      if (heading && projected.text && !projected.streaming) {
+        const excerpt = clip(projected.text, 768);
+        precedingTurn = {label:heading, key:projected.key, text:excerpt.text,
+          truncated:excerpt.truncated || projected.truncated};
+      }
+      break;
+    }
+  }
+  return { items, ...(precedingTurn ? {precedingTurn} : {}), historyCursor: trimmed ? historyAnchor(items[0], sequence) : cursor ?? null,
     hasMore: trimmed || hasMore === true,
-    limited: trimmed || Buffer.byteLength(JSON.stringify(items)) > budget.view };
+    limited: trimmed || bytes > budget.view };
 }
 const DECISIONS = new Set(['accept', 'acceptForSession', 'acceptAlways', 'decline', 'cancel']);
 export function requests(p) {
@@ -229,7 +273,7 @@ export function activity(p) {
   }
   return { status: last?.status ?? 'idle', activeRunId: null, source: last ? 'app-run' : 'none' };
 }
-export function view(snapshot, expected) {
+export function view(snapshot, expected, includeCards = true) {
   const p = targetThread(snapshot, expected);
   const path = p.thread.worktreePath;
   // Display the same authoritative binding launch() uses. Never clip a path
@@ -237,7 +281,10 @@ export function view(snapshot, expected) {
   const workspace = path == null ? 'root' : typeof path === 'string' && path.length > 0 &&
     Buffer.byteLength(path) <= 4096 && !/[\x00-\x1f\x7f]/u.test(path) ? path : null;
   const currentActivity = activity(p);
-  const pending = requests(p), page = pageRows(p.visibleTurnItems, snapshot.snapshotSequence, snapshot.historyCursor, snapshot.hasMoreHistory);
+  const pending = requests(p);
+  const subagents = new Map((p.subagents ?? []).map(agent => [agent.id, agent]));
+  const page = pageRows(p.visibleTurnItems, snapshot.snapshotSequence, snapshot.historyCursor,
+    snapshot.hasMoreHistory, latestBudget, subagents, includeCards);
   return { threadId: expected, title: clip(p.thread.title, 512).text,
     projectId: p.thread.projectId, ...(workspace === null ? {} : { workspace }),
     model: clip(p.thread.modelSelection?.model ?? '',256).text,

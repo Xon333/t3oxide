@@ -113,13 +113,27 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     if (!activity.has(t)) activity.set(t, meaningfulActivity(t));
     return activity.get(t);
   };
+  const dashboard = browse && options.dashboardPriority === true && !options.navigationPinsOnly;
+  const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
   const browseRank = t => {
     if (!priority.has(t)) {
       const runtime = shellRuntime(t, pendingChildRequests.has(t.id));
-      const request = t.pendingRuntimeRequest;
-      priority.set(t, pinned(t) ? (hubTitles.get(t.projectId)?.has(t.title) ? 0 : 1)
-        : runtime.pendingReview || pendingChildRequests.has(t.id) || humanRequest(request) ? 2
-        : t.settledOverride !== 'settled' ? 3 : 4);
+      const action = runtime.pendingReview || pendingChildRequests.has(t.id) || humanRequest(t.pendingRuntimeRequest);
+      const isPin = pinned(t);
+      let rank;
+      if (isPin && hubTitles.get(t.projectId)?.has(t.title)) {
+        rank = 0;
+      } else if (dashboard) {
+        const at = Date.parse(activityFor(t).at || t.updatedAt);
+        const running = Boolean(t.activeRunId) && ['preparing', 'starting', 'running'].includes(runtime.status);
+        if (action && (running || !Number.isFinite(at) || at >= cutoff)) rank = 1;
+        else if (runtime.working) rank = 2;
+        else if (isPin) rank = 3;
+        else rank = 4;
+      } else {
+        rank = isPin ? 1 : action ? 2 : t.settledOverride !== 'settled' ? 3 : 4;
+      }
+      priority.set(t, rank);
     }
     return priority.get(t);
   };
@@ -127,7 +141,8 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     || left.id.localeCompare(right.id);
   const order = browse
     ? (left, right) => browseRank(left) - browseRank(right)
-      || (browseRank(left) <= 1 ? comparePins(left, right) : byActivity(left, right))
+      || (browseRank(left) === 0 || browseRank(left) === (dashboard ? 3 : 1)
+        ? comparePins(left, right) : byActivity(left, right))
     : byActivity;
   const matchesType = t => filter === 'all' || threadType(t) === ({main:'main',subagents:'subagent',forks:'fork'}[filter]);
   // Filter rows before pagination without losing the lineage used for counts.

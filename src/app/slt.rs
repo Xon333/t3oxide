@@ -102,6 +102,8 @@ impl App {
                 .activation_boundaries(true)
                 .idle_redraw(false)
                 .max_fps(60);
+            let dashboard_interval = Duration::from_secs(60);
+            let mut next_dashboard_refresh = Instant::now() + dashboard_interval;
             let session = runtime.block_on(async {
                 let run =
                     ::slt::run_async_with(config, move |ui, events: &mut Vec<Background>| {
@@ -144,6 +146,40 @@ impl App {
                             state
                         });
                         let mut surface = std::mem::take(state.get_mut(ui));
+                        if app.args.rex_view == PaneView::Conversation
+                            && app.active.is_none()
+                            && app.lane == "Browse"
+                            && app.filter.is_empty()
+                            && !app.server_search
+                            && app.dialog.is_none()
+                            && !surface.browse_open
+                            && !surface.attention_mode
+                        {
+                            let now = Instant::now();
+                            if now >= next_dashboard_refresh {
+                                for profile in 0..app.hosts.len() {
+                                    let host = &app.hosts[profile];
+                                    if !host.loading
+                                        && !host.windowed
+                                        && !host.appended
+                                        && app.scope.is_none_or(|selected| selected == profile)
+                                        && let Err(error) = app.refresh_profile(
+                                            profile,
+                                            false,
+                                            false,
+                                            String::new(),
+                                            false,
+                                        )
+                                    {
+                                        app.error(error);
+                                    }
+                                }
+                                next_dashboard_refresh = now + dashboard_interval;
+                            }
+                            ui.request_frame_after(
+                                next_dashboard_refresh.saturating_duration_since(now),
+                            );
+                        }
                         app.populate_surface(&mut surface);
                         ui.set_theme(app.theme.colors);
                         ui.set_dark_mode(app.theme.colors.is_dark);
@@ -795,7 +831,23 @@ impl App {
         if self.is_read_only_pane() && !super::actions::companion_command(name) {
             return Ok(());
         }
+        if self.active.is_none()
+            && self.args.rex_view == PaneView::Conversation
+            && self.lane == "Browse"
+            && !surface.browse_open
+            && matches!(name, "preview" | "rex-float" | "rex-split" | "rex-tab")
+        {
+            let key = surface
+                .launcher_target()
+                .context("Select a launcher conversation first")?;
+            self.selected = self
+                .visible
+                .iter()
+                .position(|(index, _)| self.threads[*index].key() == key)
+                .context("The launcher selection changed")?;
+        }
         match command {
+            "help" | "shortcuts" => surface.show_help(),
             "sidebar" | "browse" => {
                 if self.args.rex_view != PaneView::Browse {
                     if rex::is_available() {
@@ -973,6 +1025,29 @@ impl App {
                 self.open_selected_source(source, surface)?;
             }
             Action::Command(command) => self.surface_command(&command, surface)?,
+            Action::ReviewRequest(id) => {
+                let active = self.active.as_ref().context("Conversation closed")?;
+                ensure!(
+                    surface
+                        .source
+                        .as_ref()
+                        .is_some_and(|source| source.profile == active.profile
+                            && source.thread == active.thread)
+                        && active.navigation.is_none()
+                        && active
+                            .projection
+                            .snapshot()
+                            .is_some_and(|snapshot| snapshot.is_live()),
+                    "Reopen the live conversation to review the request"
+                );
+                let offer = active
+                    .requests
+                    .iter()
+                    .find(|offer| offer["id"] == id)
+                    .cloned()
+                    .context("Request changed or was cancelled")?;
+                self.review_request(offer)?;
+            }
             Action::Answer(item) => {
                 let source = item.source;
                 self.verify_source(&source)?;

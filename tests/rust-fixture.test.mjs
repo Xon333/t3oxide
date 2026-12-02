@@ -23,13 +23,15 @@ test('Rust terminal fixture uses real companion projections, streams, requests, 
   const hello = await backend.probe();
   assert.equal(hello.protocol, 1);
   assert.equal(hello.features.inclusiveThreadList, true);
+  assert.equal(hello.features.transcriptCards, true);
   const list = await backend.list('', { includeChildren: true, grouped: false, lifecycle: 'all' });
   assert.equal(list.threads.length, 7);
   await backend.watch('thread-a');
   await new Promise(resolve => setTimeout(resolve, 450));
   assert.equal(backend.current.live, true);
   assert.ok(events.some(e => e.event === 'delta'));
-  assert.match(backend.current.items.at(-1).text, /Streaming update 3/);
+  const reply = backend.current.items.find(row => row.itemId === 'thread-a-answer');
+  assert.match(reply?.text ?? '', /Streaming update 3/);
   assert.equal((await backend.models('thread-a')).models.length, 2);
   assert.equal((await backend.projects({})).projects.length, 2);
   assert.equal((await backend.activity('thread-a')).activity.items.length, 1);

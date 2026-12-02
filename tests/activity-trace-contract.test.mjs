@@ -68,10 +68,11 @@ test('Activity and native offers keep their source across a continuation and rec
     assert.doesNotMatch(JSON.stringify(page), /OUTPUT_FIXTURE|AUTH_FIXTURE|SECRET_FIXTURE|PROMPT_FIXTURE|RESULT_FIXTURE/);
   }
 
-  await a.server.watch('root');
+  await a.server.watch('root', false);
   assert.equal(a.server.current.activeRunId, 'resume');
   assert.deepEqual(a.server.current.requests, []); // An assistant question alone creates no offer.
   assert.equal(a.server.current.items[0].text, 'Can you review the result?');
+  assert.doesNotMatch(JSON.stringify(a.server.current), /OUTPUT_FIXTURE|AUTH_FIXTURE|SECRET_FIXTURE/);
 
   await a.server.watch('child');
   const first = a.subscriptions.at(-1);

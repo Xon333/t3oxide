@@ -24,6 +24,8 @@ The reduced client is based on adopted Rust/SLT main `4543e73`, preserving the s
 | `src/ui.rs` | Frame data and measured transcript geometry shared by the controller and SLT. |
 | `adapter/` | Existing verified native integration, bounded source projection and durable host receipts. |
 
+An unattached conversation pane opens the launcher. It projects hubs, pins, active agents and actionable work from loaded shell metadata. It refreshes the first metadata page once per minute while visible. Browse and Switch can also open ordinary threads.
+
 A writable pane owns one active conversation, its editor and its T3 subscription. Browse combines pinned hubs, Needs you and project groups. The native question queue and revision-bound form open on demand. The tab, split and float layout lives in Rex.
 
 ## Component decisions
@@ -69,6 +71,8 @@ The focused editor's command layer uses public SLT `key_presses_when` and `consu
 Rex Native uses the terminal's foreground, background and ANSI palette roles.
 SLT applies the current theme to every frame. The client state stores the
 selected preset, and the optional custom theme file overrides named roles. At or below 60 columns, the conversation uses the full width. The sidebar adjusts at 65, 110 and 140 columns. Focus uses SLT's named controls. The Actions and Switch pickers render only their current result window.
+
+The terminal opts into the companion’s `transcriptCards` feature on watch. Other clients retain their existing message window and history cursor. The companion can include an optional `card` field on a transcript row. Source, item, run and page coordinates still use the existing row fields. SLT folds adjacent tools and retains the loaded member text for expansion. A tool-only page can show a bounded excerpt from the preceding turn. The excerpt keeps its source identity outside the paging cursor. Reviews require a live offer on the attached source. Older companions continue to provide their existing readable transcript and on-demand Activity view.
 
 The controller reuses its row projection between source revisions. It computes a new content digest only for changed or newly loaded items. The renderer retains the parsed report and measured rows for reused revisions. Resize invalidates width-dependent geometry. The terminal paints the visible range and nearby items.
 

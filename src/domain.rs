@@ -266,9 +266,25 @@ impl Thread {
     }
     /// The owner can act on a pending native request, child request or plan review.
     pub fn needs_you(&self) -> bool {
-        self.human_request().is_some()
-            || flag(self.inbox(), "pendingChildRequest")
-            || flag(self.inbox(), "pendingReview")
+        self.action_label_at(OffsetDateTime::now_utc()).is_some()
+    }
+    pub(crate) fn action_label_at(&self, now: OffsetDateTime) -> Option<&'static str> {
+        let label = match self.human_request() {
+            Some((_, "approval")) => "Approval",
+            Some(_) => "Question",
+            None if flag(self.inbox(), "pendingChildRequest") => "Child request",
+            None if flag(self.inbox(), "pendingReview") => "Plan review",
+            None => return None,
+        };
+        // A shell refresh is not native activity. Older offers stay in Requests.
+        let active = matches!(self.status.as_str(), "preparing" | "starting" | "running")
+            && self.inbox()["activeRunId"].as_str().is_some_and(valid_id);
+        // Even a shell revision older than the cutoff can rule out recent work
+        // when an older companion lacks native event timestamps.
+        let last = OffsetDateTime::parse(self.activity_at(), &Rfc3339)
+            .or_else(|_| OffsetDateTime::parse(&self.updated_at, &Rfc3339))
+            .ok();
+        (active || last.is_none_or(|at| now - at <= time::Duration::days(14))).then_some(label)
     }
     /// Running view membership is independent of read and settlement state.
     pub fn running(&self) -> bool {
@@ -276,7 +292,10 @@ impl Thread {
     }
     /// Native meaningful-event time; adapter observations never promote a row.
     pub fn activity_at(&self) -> &str {
-        if let Some(at) = self.inbox()["activityAt"].as_str() {
+        if let Some(at) = self.inbox()["activityAt"]
+            .as_str()
+            .filter(|at| !at.is_empty())
+        {
             return at;
         }
         // Older adapters may expose fewer lifecycle timestamps. Missing native
@@ -375,7 +394,7 @@ impl Thread {
     }
     pub fn matches_lane(&self, lane: &str) -> bool {
         match lane {
-            "Browse" => !self.reviewed() || self.pinned() || self.needs_you(),
+            "Browse" => !self.reviewed() || self.pinned() || self.working() || self.needs_you(),
             "Needs you" => self.needs_you(),
             "Open" | "Unread / Completed" => !self.reviewed() && !self.running(),
             "Running" => self.running(),
@@ -482,18 +501,23 @@ pub fn visible_threads_with_unread(
         .iter()
         .map(|thread| priority && unread.contains(&thread.key()))
         .collect();
-    let shelf = |t: &Thread| {
-        if (browse || lane == "Pins") && t.pinned() {
-            0
-        } else if browse && t.needs_you() {
-            1
-        } else {
-            2
-        }
-    };
-    let shared_project_tree = |a: usize, b: usize| {
-        shelf(&threads[a]) == 2 && shelf(&threads[b]) == 2 && is_unread[a] == is_unread[b]
-    };
+    let now = OffsetDateTime::now_utc();
+    let shelves: Vec<_> = threads
+        .iter()
+        .map(|t| {
+            if (browse || lane == "Pins") && t.pinned() {
+                0
+            } else if browse && t.action_label_at(now).is_some() {
+                1
+            } else if browse && t.working() {
+                2
+            } else {
+                3
+            }
+        })
+        .collect();
+    let shared_project_tree =
+        |a: usize, b: usize| shelves[a] == 3 && shelves[b] == 3 && is_unread[a] == is_unread[b];
     let by_id: HashMap<(usize, &str), usize> = threads
         .iter()
         .enumerate()
@@ -526,8 +550,8 @@ pub fn visible_threads_with_unread(
         .collect();
     let sort = |a: &usize, b: &usize| {
         let (left, right) = (&threads[*a], &threads[*b]);
-        shelf(left).cmp(&shelf(right)).then_with(|| {
-            if shelf(left) == 0 {
+        shelves[*a].cmp(&shelves[*b]).then_with(|| {
+            if shelves[*a] == 0 {
                 return left.pin_order(right);
             }
             is_unread[*b]
@@ -889,8 +913,8 @@ pub const ACTIONS: &[Action] = &[
     Action {
         name: "help",
         label: "Keyboard help",
-        description: "Search actions and shortcuts",
-        key: "F1",
+        description: "Show keyboard shortcuts for this view",
+        key: "? / F8",
     },
     Action {
         name: "quit",
@@ -990,7 +1014,7 @@ pub fn ranked_actions(query: &str, context: ActionContext) -> Vec<usize> {
     let mut matches: Vec<_> = ACTIONS
         .iter()
         .enumerate()
-        .filter(|(_, action)| !matches!(action.name, "commands" | "help"))
+        .filter(|(_, action)| action.name != "commands")
         .filter_map(|(index, action)| {
             let text = format!(
                 "{} {} {} {}",
@@ -1101,6 +1125,27 @@ mod tests {
             visible_threads(&rows, "", "Needs you", "all", None, &HashSet::new()),
             vec![]
         );
+    }
+
+    #[test]
+    fn old_shell_attention_stays_out_of_the_dashboard_without_losing_its_offer() {
+        let now = OffsetDateTime::parse("2026-03-15T12:00:00Z", &Rfc3339).unwrap();
+        let mut row = thread(0, "waiting", None);
+        row.raw["inbox"] = json!({
+            "pendingRequestId":"approval","pendingRequestType":"approval",
+            "activityAt":"2026-03-01T11:59:59Z","updatedAt":"2026-03-15T12:00:00Z"
+        });
+        assert_eq!(row.action_label_at(now), None);
+        assert!(row.human_request().is_some());
+        row.raw["inbox"]["activityAt"] = Value::Null;
+        row.updated_at = "2026-03-01T11:59:59Z".into();
+        assert_eq!(row.action_label_at(now), None);
+        row.raw["inbox"]["activityAt"] = json!("2026-03-01T12:00:00Z");
+        assert_eq!(row.action_label_at(now), Some("Approval"));
+        row.raw["inbox"]["activityAt"] = json!("2026-01-01T12:00:00Z");
+        row.status = "running".into();
+        row.raw["inbox"]["activeRunId"] = json!("native-run");
+        assert_eq!(row.action_label_at(now), Some("Approval"));
     }
 
     #[test]
