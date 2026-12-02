@@ -27,7 +27,7 @@ export async function run(argv = process.argv.slice(2), {
   const config = await readConfig(configPath);
   let blocked = false, queued = [], queuedBytes = 0, ended = false;
   const reads = new Map();
-  let cancellation = false;
+  let helloComplete = false;
   let backend, buffer = Buffer.alloc(0), navigation = 0;
   const lanes = { regular: { tail: Promise.resolve(), pending: 0, limit: MAX_REGULAR },
     stop: { tail: Promise.resolve(), pending: 0, limit: MAX_STOP } };
@@ -105,7 +105,10 @@ export async function run(argv = process.argv.slice(2), {
       if (superseded() || controller?.signal.aborted) throw new Fault('cancelled','Navigation was superseded.');
       let result;
       switch (a.op) {
-        case 'hello': result = await backend.probe(); cancellation = true; result = {...result, features:{...result?.features,readCancellation:true}}; break;
+        case 'hello':
+          result = await backend.probe();
+          result = {...result, features:{...result?.features,readCancellation:true}};
+          break;
         case 'list': result = await backend.list(a.query ?? '', a); break;
         case 'models': result = await backend.models(a.threadId); break;
         case 'projects': result = await backend.projects(a); break;
@@ -122,6 +125,7 @@ export async function run(argv = process.argv.slice(2), {
       }
       if (superseded() || controller?.signal.aborted) throw new Fault('cancelled','Navigation was superseded.');
       write({id:a.id,result:result ?? {}});
+      if (a.op === 'hello') helloComplete = true;
     } catch (error) {
       replyError(a.id, (superseded() || controller?.signal.aborted) ? new Fault('cancelled','Navigation was superseded.') : error);
     } finally {mark('operation-end',{lane:a.op==='stop'?'stop':'regular'});}
@@ -130,9 +134,11 @@ export async function run(argv = process.argv.slice(2), {
     let id = null;
     try {
       id = identifier(a?.id); requireThat(a.v === 1, 'Unsupported companion protocol.', 'incompatible');
-      if (a.op !== 'hello') requireThat(a.environmentId === config.environmentId, 'Environment identity mismatch.', 'identity_mismatch');
+      if (a.op !== 'hello') {
+        requireThat(helloComplete, 'Complete the hello handshake before sending requests.', 'handshake_required');
+        requireThat(a.environmentId === config.environmentId, 'Environment identity mismatch.', 'identity_mismatch');
+      }
       if (a.op === 'cancel-read') {
-        requireThat(cancellation, 'Read cancellation was not negotiated.', 'unsupported');
         identifier(a.requestId, 'read request id');
         reads.get(a.requestId)?.abort();
         return; // One-way control: no admission slot, journal or mutation dispatch.
