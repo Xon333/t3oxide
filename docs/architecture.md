@@ -84,11 +84,11 @@ Metadata reads run independently across configured hosts. A host failure leaves 
 
 The Rust process either starts the configured Node executable directly or invokes `/usr/bin/ssh` with a validated destination, strict host-key checking, batch authentication and a bounded connection timeout. Local process invocation does not use a shell. Remote executable/configuration paths are quoted for the single remote `exec` command. Tokens and native loopback authentication remain host-local.
 
-A connection owns only its adapter child and pipes. The handshake verifies protocol versions, environment identity, and the required companion features before admitting requests. NDJSON lines, input payloads, queued events and pending requests are bounded. Nonblocking pipe writes have a deadline, so an unresponsive helper cannot block the UI indefinitely. Reading never races a partially consumed line against a timer. Final acknowledgements are drained even if the helper exits immediately afterward.
+A connection owns only its adapter child and pipes. The adapter rejects requests until it returns a successful `hello` reply. The client checks protocol versions, environment identity, and required companion features before using the connection. NDJSON lines, input payloads, queued events and pending requests are bounded. Nonblocking pipe writes have a deadline, so an unresponsive helper cannot block the UI indefinitely. Reading never races a partially consumed line against a timer. Final acknowledgements are drained even if the helper exits immediately afterward.
 
 Transport failures distinguish known rejection from uncertain acceptance. Reconnect establishes a new projection base. It does not replay writes. Read cancellation carries the original request identity and does not apply to mutations.
 
-The retained companion handles native descriptor/authentication, WebSocket tickets, Effect RPC acknowledgements, compact snapshot restoration, request revisions, project defaults and receipt lookup. T3 does not require Node as its client language. This boundary is retained because replacing the verified native codec, journals and remote installation contract would add another integration migration without improving UI ownership or eliminating a T3 responsibility. There is no new background host service.
+The retained companion handles native descriptor/authentication, WebSocket tickets, Effect RPC acknowledgements, compact snapshot restoration, request revisions, project defaults and recovery from matching host journal receipts. T3 does not require Node as its client language. This boundary is retained because replacing the verified native codec, journals and remote installation contract would add another integration migration without improving UI ownership or eliminating a T3 responsibility. There is no new background host service.
 
 ## Projection and browsing limits
 
@@ -117,9 +117,23 @@ An explicit action first verifies source, live navigation state, offered capabil
 
 Before transport admission, the state transaction saves the operation's original ID, operation name, exact environment and complete payload. The operation then uses the verified connection or an exactly matched source connection. One typed operation name feeds admission, wire encoding, and receipt validation. Each exact native source has separate ordinary-operation and Stop admission and recovery lanes. This lets Stop proceed while another operation is uncertain without changing either identity.
 
-Acknowledgement must match the operation that was sent. One atomic transaction clears the corresponding journal record and preserves any newer draft generation. Only the submitted edit generation and exact bytes may be retired; even clearing and retyping identical text creates a distinct draft that survives. Draft edits made after dispatch survive. Native launch acknowledgement must identify the generated thread; conflicting thread identity is not accepted as completion. Batch filing advances only the acknowledged human text slice and retains the rest.
+Acknowledgement must match the operation that was sent. One atomic transaction clears the corresponding client pending record and preserves any newer draft generation. Only the submitted edit generation and exact bytes may be retired; even clearing and retyping identical text creates a distinct draft that survives. Draft edits made after dispatch survive. Native launch acknowledgement must identify the generated thread; conflicting thread identity is not accepted as completion. Batch filing advances only the acknowledged human text slice and retains the rest.
 
 Failure leaves the original record available. Recovery first displays the whole saved action, then offers explicit same-ID reconciliation against the original environment. It cannot substitute a new host, change payload fields or invent a new ID. Clearing a record is a separately reviewed local action; it is not native cancellation. Viewing conversations never marks them settled. Native review, pin and snooze operations revalidate the displayed revision.
+
+The host journal holds 4,096 operation records per journal directory. Each record
+stores the original operation fingerprint and native payload. An acknowledgement
+is stored beside its record and uses the same slot. At capacity, the adapter
+rejects new operations with `backpressure` before dispatch. It keeps both pending
+and acknowledged records so exact same-ID recovery remains available.
+
+If the journal is full or unavailable, preserve the entire directory. Inspect
+host storage and repair any access or storage fault. The adapter has no automatic
+eviction or rotation. Do not delete individual records or use new operation IDs
+to bypass the limit. Use [state recovery](state-recovery.md) to review the saved
+action and reconcile it against the original environment. A matching durable
+acknowledgement can satisfy that recovery without resending the mutation. A
+prepared record alone gives no acceptance evidence.
 
 ## Durable client state
 

@@ -53,9 +53,53 @@ async function session(t, createBackend, instrumentation = {}) {
     reply:id=>output.packets.find(p=>p.id===id) };
 }
 
+async function negotiatedSession(t, createBackend) {
+  const h = await session(t, (...args) => {
+    const backend = createBackend(...args);
+    backend.probe = async () => ({protocol:1});
+    return backend;
+  });
+  h.send('hello','hello');
+  await tick();
+  assert.ok(h.reply('hello').result);
+  return h;
+}
+
+test('run rejects requests until hello succeeds', async t => {
+  const probe = deferred(), calls = [];
+  let attempts = 0;
+  const h = await session(t,()=>({
+    probe:()=>++attempts === 1 ? probe.promise : {protocol:1},
+    list:()=>{calls.push('list');return {threads:[]};},
+    act:op=>{calls.push(op);return {sequence:1};},
+  }));
+  h.send('list','before-hello');
+  h.send('hello','failing-hello');
+  await tick();
+  h.batch([['send','early-send'],['stop','early-stop'],['cancel-read','early-cancel',{requestId:'before-hello'}]]);
+  await tick();
+  for (const id of ['before-hello','early-send','early-stop','early-cancel']) {
+    assert.equal(h.reply(id)?.error?.code,'handshake_required',id);
+    assert.equal(h.reply(id).error.uncertain,false,id);
+  }
+  assert.deepEqual(calls,[]);
+  probe.reject(new Error('probe failed'));
+  await tick();
+  assert.ok(h.reply('failing-hello').error);
+  h.send('list','after-failure');
+  assert.equal(h.reply('after-failure').error.code,'handshake_required');
+  h.send('hello','valid-hello');
+  await tick();
+  assert.equal(h.reply('valid-hello').result.features.readCancellation,true);
+  h.send('list','after-hello');
+  await tick();
+  assert.deepEqual(h.reply('after-hello').result,{threads:[]});
+  assert.deepEqual(calls,['list']);
+});
+
 test('run routes Stop around a stalled read, retaining protocol and operation IDs', async t => {
   const read = deferred(), started = [];
-  const h = await session(t,()=>({list:()=>{started.push('read');return read.promise;},
+  const h = await negotiatedSession(t,()=>({list:()=>{started.push('read');return read.promise;},
     act:async(op,a)=>{started.push([op,a.id,a.threadId,a.runId]);return {sequence:21};}}));
   h.send('list','read-id'); await tick();
   h.send('send','send-id',{message:'next'});
@@ -86,7 +130,7 @@ test('optional output instrumentation reports bounded queue and callback stages 
 
 test('run with durable T3 act dispatches Stop before a stalled send ACK; other mutations stay ordered', async t => {
   const ack = deferred(), calls = [];
-  const h = await session(t,(config,emit)=>{
+  const h = await negotiatedSession(t,(config,emit)=>{
     const b = new T3(config,emit,{journal:new Journal(config.journalDirectory,journalScope(config))});
     b.connect = async()=>{b.descriptor={capabilities:{serverResolvedCommandContext:true}};};
     b.bounded = async()=>({snapshotSequence:10,projection:{thread:{id:'thread-a',projectId:'p',modelSelection:{model:'m'}},
@@ -114,7 +158,7 @@ test('NDJSON launch selection reaches one journalled native launch and returns i
   const calls=[],source={id:'thread-a',projectId:'project-a',worktreePath:'/fixture/source-worktree',branch:'fixture-branch',
     runtimeMode:'approval-required',interactionMode:'default',modelSelection:{instanceId:'provider-a',model:'source-model'}};
   const original=structuredClone(source),chosen={instanceId:'provider-a',model:'new-model',options:[{id:'effort',value:'high'}]};
-  const h=await session(t,(config,emit)=>{
+  const h=await negotiatedSession(t,(config,emit)=>{
     const b=new T3(config,emit,{journal:new Journal(config.journalDirectory,journalScope(config))});
     b.connect=async()=>{b.descriptor={capabilities:{serverResolvedCommandContext:true}};};
     b.bounded=async()=>({snapshotSequence:10,projection:{thread:source,runs:[],visibleTurnItems:[],runtimeRequests:[]}});
@@ -142,7 +186,7 @@ test('NDJSON launch selection reaches one journalled native launch and returns i
 
 test('admission bounds total work and reserves Stop capacity even when normal queue is full', async t => {
   const read = deferred(), stop = deferred(), calls = [];
-  const h = await session(t,()=>({list:()=>read.promise,act:(op,a)=>{
+  const h = await negotiatedSession(t,()=>({list:()=>read.promise,act:(op,a)=>{
     calls.push(a.id); return a.id==='stop-1'?stop.promise:Promise.resolve({sequence:1});
   }}));
   h.batch(Array.from({length:9},(_,i)=>['list',`list-${i}`]));
@@ -160,7 +204,7 @@ test('admission bounds total work and reserves Stop capacity even when normal qu
 
 test('superseding navigation aborts active work at admission and never starts a queued stale page', async t => {
   let pending, cancellations = 0; const installed = [], starts = [];
-  const h = await session(t,()=>({
+  const h = await negotiatedSession(t,()=>({
     cancelNavigation(){cancellations++;pending?.reject(new Error('aborted read'));pending=null;},
     async watch(id){starts.push(id);if(id==='old'){pending=deferred();await pending.promise;}installed.push(id);return {threadId:id};},
     history(){throw new Error('superseded queued history must not execute');}
@@ -176,7 +220,7 @@ test('superseding navigation aborts active work at admission and never starts a 
 
 test('superseded navigation cannot return an empty successful result after late completion', async t => {
   const old = deferred(); let cancelled = 0;
-  const h = await session(t,()=>({cancelNavigation(){cancelled++;},watch:id=>id==='old'?old.promise:Promise.resolve({threadId:id})}));
+  const h = await negotiatedSession(t,()=>({cancelNavigation(){cancelled++;},watch:id=>id==='old'?old.promise:Promise.resolve({threadId:id})}));
   h.send('watch','old',{threadId:'old'});await tick();
   h.send('watch','new',{threadId:'new'});old.resolve(null);await tick();
   assert.equal(cancelled,2);assert.equal(h.reply('old').error.code,'cancelled');assert.ok(h.reply('new').result);
@@ -184,7 +228,7 @@ test('superseded navigation cannot return an empty successful result after late 
 
 test('Latest cancels an active history read while preserving independent Stop work', async t => {
   let pending; const calls=[];
-  const h=await session(t,()=>({
+  const h=await negotiatedSession(t,()=>({
     cancelNavigation(){pending?.reject(new Error('aborted history'));pending=null;},
     history(){pending=deferred();return pending.promise;},
     watch:async id=>({threadId:id}),
@@ -199,7 +243,7 @@ test('Latest cancels an active history read while preserving independent Stop wo
 
 test('invalid navigation identity and rejected admission do not cancel accepted navigation', async t => {
   const read=deferred();let cancelled=0;
-  const h=await session(t,()=>({cancelNavigation(){cancelled++;},watch:()=>read.promise}));
+  const h=await negotiatedSession(t,()=>({cancelNavigation(){cancelled++;},watch:()=>read.promise}));
   h.send('watch','watch');await tick();
   h.send('watch','wrong-env',{environmentId:'env-b'});
   h.send('history','wrong-version',{v:2,cursor:'opaque'});
