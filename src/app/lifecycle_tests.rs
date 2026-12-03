@@ -785,6 +785,79 @@ fn delayed_autosave_cannot_resurrect_acknowledged_text() {
 }
 
 #[test]
+fn leaf_append_supersedes_queued_autosave_and_pending_send_ack() {
+    let mut fixture = Fixture::new(700);
+    fixture.open(0);
+    fixture.app.replace_text("Submitted draft".into());
+    fixture.app.command("send").unwrap();
+    fixture.app.replace_text("Next draft".into());
+    let (release, gate) = bounded::<()>(0);
+    fixture
+        .app
+        .storage_pool
+        .submit(move || {
+            let _ = gate.recv();
+        })
+        .unwrap();
+    fixture.app.schedule_save().unwrap();
+    let (saved, autosave_done) = bounded(1);
+    fixture
+        .app
+        .storage_pool
+        .submit(move || {
+            let _ = saved.send(());
+        })
+        .unwrap();
+
+    let identity = fixture.app.draft_key().unwrap();
+    let dir = fixture
+        .app
+        .state
+        .path()
+        .with_added_extension("reviews")
+        .join(workspace::digest(&identity.key()))
+        .join("fixture-review");
+    fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({
+        "source": {"environment": identity.environment, "thread": identity.thread,
+                   "item": "workspace-diff/working-tree", "revision": "fixture"},
+        "kind": "patch", "digest": "fixture"
+    });
+    fs::write(dir.join("source.json"), manifest.to_string()).unwrap();
+    fs::write(
+        dir.join("result.json"),
+        r#"{"outcome":"sent","verdict":"approve","text":"Review verdict"}"#,
+    )
+    .unwrap();
+    fixture
+        .app
+        .leaf_action(leaf::ReviewAction::Insert(
+            dir,
+            serde_json::from_value(manifest).unwrap(),
+            workspace::digest("Review verdict"),
+        ))
+        .unwrap();
+    release.send(()).unwrap();
+    autosave_done.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert!(
+        fixture.app.save_at.is_none(),
+        "append already committed the draft"
+    );
+
+    let ack = fixture.next_mutation();
+    assert!(matches!(&ack, Background::Mutation { result: Ok(_), .. }));
+    fixture.app.handle(ack).unwrap();
+    assert_eq!(fixture.app.text(), "Next draft\n\nReview verdict");
+    assert_eq!(
+        fixture
+            .app
+            .state
+            .draft(&identity.environment, &identity.thread),
+        fixture.app.text()
+    );
+}
+
+#[test]
 fn stale_host_results_never_replace_a_newer_scope() {
     let mut fixture = Fixture::new(0);
     fixture.app.hosts[0].generation = 2;

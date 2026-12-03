@@ -275,6 +275,8 @@ impl App {
                     .and_then(|name| name.to_str())
                     .context("Missing review ID")?;
                 let key = identity.key();
+                // Block autosave and send acknowledgements until they can see the new draft.
+                let mut cache = self.draft_cache.lock().unwrap();
                 // Commit the append and its ID together. A failed archive or a crash cannot
                 // offer a second append of the same result after a restart.
                 self.state.update(|state| {
@@ -294,7 +296,13 @@ impl App {
                     state["drafts"][&key] = json!(&next);
                     Ok(())
                 })?;
-                self.replace_text(next);
+                self.draft_version = self
+                    .draft_version
+                    .max(cache.get(&identity).map_or(0, |(version, _)| *version))
+                    .saturating_add(1);
+                cache.insert(identity, (self.draft_version, next.clone()));
+                self.composer = next;
+                drop(cache);
                 fs::rename(result, dir.join("inserted.json"))?;
                 fs::File::open(&dir)?.sync_all()?;
                 self.state.update(|state| {
@@ -351,19 +359,27 @@ impl App {
         let mut choices = vec![];
         if self.leaf.is_some()
             && let Some(source) = source
-            && value["completePatch"] == true
-            && value["diffTruncated"] == false
             && value["unavailable"].as_str().is_none_or(str::is_empty)
-            && !array(value, "sources")
-                .iter()
-                .any(|s| s["truncated"] == true)
-            && let Some(patch) = value["diff"].as_str().filter(|s| !s.trim().is_empty())
         {
-            choices.push(Choice::new(
-                "Review exact patch in Leaf",
-                "",
-                Intent::Leaf(ReviewAction::Snapshot(source, Arc::from(patch))),
-            ));
+            for patch in array(value, "sources") {
+                if patch["completePatch"] != true || patch["truncated"] != false {
+                    continue;
+                }
+                let (kind, label) = match patch["kind"].as_str() {
+                    Some("working-tree") => ("working-tree", "Review working tree in Leaf"),
+                    Some("branch-range") => ("branch-range", "Review branch range in Leaf"),
+                    _ => continue,
+                };
+                if let Some(diff) = patch["diff"].as_str().filter(|s| !s.trim().is_empty()) {
+                    let mut source = source.clone();
+                    source.item = format!("workspace-diff/{kind}");
+                    choices.push(Choice::new(
+                        label,
+                        "",
+                        Intent::Leaf(ReviewAction::Snapshot(source, Arc::from(diff))),
+                    ));
+                }
+            }
         }
         for pr in array(value, "pullRequests") {
             if let Some(url) = pr["url"].as_str() {
@@ -508,10 +524,13 @@ impl App {
         let mut failure = None;
         self.leaf_watch.retain_mut(|(source, path, waiter)| {
             if let Some(child) = waiter {
-                match child.finished() {
-                    Ok(false) => return true,
-                    Ok(true) => (),
-                    Err(error) => failure = Some(error),
+                match child.try_wait() {
+                    Ok(None) => return true,
+                    Ok(Some(status)) if !status.success() && !path.is_file() => {
+                        failure = Some(anyhow::anyhow!("Leaf exited with {status}"));
+                    }
+                    Ok(Some(_)) => (),
+                    Err(error) => failure = Some(error.into()),
                 }
                 *waiter = None;
             }

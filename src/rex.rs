@@ -196,8 +196,8 @@ pub(crate) struct LeafCommand {
 pub(crate) struct LeafWait(std::process::Child);
 
 impl LeafWait {
-    pub fn finished(&mut self) -> std::io::Result<bool> {
-        Ok(self.0.try_wait()?.is_some())
+    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.0.try_wait()
     }
 }
 

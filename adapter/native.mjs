@@ -321,7 +321,9 @@ export function reviewResult(t, project, result) {
     const value=clip(source.diff,Math.max(0,budget)); budget-=Buffer.byteLength(value.text);
     truncated ||= source.patchesDeferred === true || value.truncated || source.truncated === true || (source.files?.length ?? 0) > 400;
     sections.push({kind:source.kind,title:clip(source.title,256).text,diff:value.text,
-      hash:clip(source.diffHash,128).text,truncated:value.truncated || source.truncated===true});
+      hash:clip(source.diffHash,128).text,truncated:value.truncated || source.truncated===true,
+      completePatch:result.incomplete !== true && source.truncated === false &&
+        source.patchesDeferred !== true && !value.truncated});
     for (const file of (source.files ?? []).slice(0,400)) {
       if (typeof file.path!=='string' || !file.path || Buffer.byteLength(file.path)>4096 || seen.has(file.path)) continue;
       if (files.length>=200) {truncated=true;break;}
@@ -332,15 +334,23 @@ export function reviewResult(t, project, result) {
       seen.add(file.path);files.push(row);fileBytes+=cost;
     }
   }
+  // Older clients use the combined diff for display. Only a single source can
+  // be offered to Leaf through that field.
   const review={threadId:t.id,projectId:t.projectId,revision:nativeRevision(t),workspace,
     branch:clip(t.branch,512).text,diff:sections.map(s=>s.diff).join('\n'),diffTruncated:truncated,
-    completePatch:!truncated && result.sources.every(source => source.truncated === false),
-    sources:sections.map(({diff,...s})=>s),files,pullRequests:pullRequests(t),generatedAt:clip(result.generatedAt,64).text};
+    completePatch:!truncated && sections.length === 1 && sections[0].completePatch,
+    sources:sections,files,pullRequests:pullRequests(t),generatedAt:clip(result.generatedAt,64).text};
   // JSON escaping can expand a diff sixfold. Bound the actual wire frame too,
   // leaving space for the versioned reply envelope and exact identities.
-  while(Buffer.byteLength(JSON.stringify(review))>LIMIT.frame-8192 && review.diff.length>0){
+  while(Buffer.byteLength(JSON.stringify(review))>LIMIT.frame-8192 && review.diff.length){
     review.diff=clip(review.diff,Math.floor(Buffer.byteLength(review.diff)*0.75)).text;
     review.diffTruncated=true; review.completePatch=false;
+  }
+  while(Buffer.byteLength(JSON.stringify(review))>LIMIT.frame-8192){
+    const largest=sections.reduce((a,b)=>a.diff.length>=b.diff.length?a:b, {diff:''});
+    if (!largest.diff.length) break;
+    largest.diff=clip(largest.diff,Math.floor(Buffer.byteLength(largest.diff)*0.75)).text;
+    largest.truncated=true; largest.completePatch=false; review.diffTruncated=true;
   }
   requireThat(Buffer.byteLength(JSON.stringify(review))<=LIMIT.frame-8192,
     'Native review metadata exceeds its wire budget.','unsupported');

@@ -21,6 +21,22 @@ Installed Leaf 0.20.0 reviewed a synthetic plan in a standalone PTY and in a
 real Rex float. Both returned an approval. Selecting **Insert review into
 draft** appended the exact returned text. The fixture recorded zero native sends.
 
+## Leaf review fixes
+
+On Apple M1 Pro ARM64 with `NO_COLOR` unset, `scripts/check-rust.sh`
+passed formatting, strict Clippy, rustdoc and 241 tests.
+`scripts/check.sh` passed syntax checks, 291 Node tests and five Python tests.
+`scripts/build-rust.sh` built t3oxide 0.11.0, and `codesign --verify` passed.
+The release passed all 31 SLT PTY checks and the Slice 2 PTY suite.
+OMV Linux x86-64 passed the same five checks through `t3-check`, with
+`NO_COLOR` unset.
+
+The draft fixture queued an autosave and delayed a send acknowledgement.
+Both preserved the appended Leaf verdict. The workspace fixture checked the
+exact patch bytes for the working tree and branch range. The item fixture
+rejected a multi-file change with a first-file patch. The Rex fixture reported
+exit status 23 when Leaf returned no result file.
+
 ## Rex close-tab diagnostic
 
 An isolated M1 Pro Rex session ran each fixture twice. The direct-argv block

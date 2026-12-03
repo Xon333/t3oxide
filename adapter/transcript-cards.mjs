@@ -123,13 +123,17 @@ function questionText(question) {
     list(question?.options).map(option => lines(string(option?.label), string(option?.description), string(option?.preview))).join('\n'));
 }
 
+export const multiFileChange = item => item.type === 'file_change' && list(item.changes).length > 1;
+export const WORKSPACE_REVIEW_HINT = 'Multiple files changed. Open Changes and pull requests for workspace review.';
+
 function fileChanges(item) {
   const details = list(item.changes).map(change => [
     string(change?.operation), string(change?.oldPath), string(change?.path),
   ].filter(Boolean).join(' ')).join('\n');
   const counts = Number.isSafeInteger(item.additions) || Number.isSafeInteger(item.deletions)
     ? '+' + (item.additions ?? 0) + ' −' + (item.deletions ?? 0) : '';
-  return lines(string(item.fileName), details, counts, string(item.diffStr));
+  return lines(string(item.fileName), multiFileChange(item) && WORKSPACE_REVIEW_HINT,
+    details, counts, string(item.diffStr));
 }
 
 function describe(item, subagent) {
@@ -164,7 +168,8 @@ function describe(item, subagent) {
     case 'handoff': return {kind:'rollover', title:'Context handoff',
       body:lines(string(item.summary), string(item.toModel), string(item.strategy))};
     case 'compaction': return {kind:'rollover', title:'Context compaction', body:string(item.summary)};
-    case 'file_change': return {kind:'diff', title:'File change', body:fileChanges(item), excerpt:string(item.fileName)};
+    case 'file_change': return {kind:'diff', title:'File change', body:fileChanges(item),
+      excerpt:multiFileChange(item) ? WORKSPACE_REVIEW_HINT : string(item.fileName)};
     case 'checkpoint': return {kind:'diff', title:'Checkpoint',
       body:list(item.files).map(file => [
         string(file?.kind), string(file?.path),

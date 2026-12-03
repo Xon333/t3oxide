@@ -156,6 +156,9 @@ export function createFixture(config, emit) {
     if (tag === 'review.getDiffPreview') return { cwd: payload.cwd, generatedAt: new Date(initialTime).toISOString(),
       sources: [{ kind: 'working-tree', title: 'Fixture changes', diffHash: 'fixture-diff', truncated: false,
         diff: 'diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old()\n+new()\n',
+        files: [{ path: 'src/main.rs', additions: 1, deletions: 1 }] },
+      { kind: 'branch-range', title: 'Changes since base', diffHash: 'fixture-branch', truncated: false,
+        diff: 'diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-base()\n+old()\n',
         files: [{ path: 'src/main.rs', additions: 1, deletions: 1 }] }] };
     if (tag === 'orchestration.getTurnItem') return { item: snapshot(payload.threadId).projection.turnItems.find(i => i.id === payload.itemId) ?? null };
     if (tag === 'orchestration.searchThreads') return { matches: Object.values(state.projections)

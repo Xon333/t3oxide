@@ -17,7 +17,7 @@ import time
 from textwrap import dedent
 
 from rust_terminal import native_calls
-from slt_terminal import click_composer, draft_key, CTRL_ENTER, ESC, Terminal, click, fixture, native_payloads, private_json, wait_file
+from slt_terminal import click_composer, draft_key, CTRL_ENTER, DOWN, ESC, Terminal, click, fixture, native_payloads, private_json, wait_file
 
 
 LOCAL_ICON = "\uf179" if sys.platform == "darwin" else "\uf17c"
@@ -637,12 +637,20 @@ def optional_leaf(binary, primary, routing):
         click(terminal, "Insert review into draft")
         expected = original + "\n\nReview the last step."
         wait_file(terminal, primary["state"], lambda state: state["drafts"][key] == expected)
-        terminal.send(b"\x10review\r")
-        click(terminal, "Review exact patch in Leaf")
-        args = wait_file(terminal, argv_log, lambda args: "--patch" in args)
-        result = Path(args[2])
-        assert args == ["review", "--result", str(result), "--patch", str(result.with_name("change.patch"))]
-        assert result.with_name("change.patch").read_bytes().endswith(b"-old()\n+new()\n")
+        header = b"diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n"
+        for scope, hunk in [("working tree", b"-old()\n+new()\n"), ("branch range", b"-base()\n+old()\n")]:
+            argv_log.unlink(missing_ok=True)
+            terminal.send(b"\x10review\r")
+            terminal.wait("Review working tree in Leaf")
+            if scope == "branch range":
+                terminal.send(DOWN)
+            click(terminal, f"Review {scope} in Leaf")
+            args = wait_file(terminal, argv_log, lambda args: "--patch" in args)
+            result = Path(args[2])
+            assert args == ["review", "--result", str(result), "--patch", str(result.with_name("change.patch"))]
+            assert result.with_name("change.patch").read_bytes() == header + hunk
+            terminal.wait("Keep for later")
+            terminal.send(ESC)
     finally:
         terminal.close()
 
@@ -665,6 +673,8 @@ def rex_pr_actions(binary, primary, routing):
         elif "session.new_layer" in args:
             (root / "layer.json").write_text(args[-1])
             print(json.dumps({{"block_ids":["fixture-leaf"]}}))
+        elif "wait" in args:
+            sys.exit(23)
         else:
             sys.exit(1)
         """))
@@ -683,6 +693,16 @@ def rex_pr_actions(binary, primary, routing):
         opts = layer["layout"]["block"]["options"]
         assert layer["window_id"] == window and opts["shell"] == "none"
         assert opts["command"] == [env["T3OXIDE_LEAF"], "pr", url]
+    finally:
+        terminal.close()
+
+    # Rex returns Leaf's failed exit even when the child never writes a verdict.
+    terminal = start(binary, primary, routing, environment=env, thread="thread-a")
+    try:
+        click(terminal, "PR actions")
+        click(terminal, "Review PR in Leaf")
+        terminal.wait("Leaf exited with exit status: 23")
+        assert "Insert review into draft" not in terminal.text
     finally:
         terminal.close()
 

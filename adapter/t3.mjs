@@ -4,6 +4,7 @@ import { readFile, lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Journal, journalScope } from './journal.mjs';
 import { Fault, HISTORY_BUDGET, LIMIT, SOURCE, messageRow, pageRows, clip, command, hash, historyAnchor, identifier, requireThat, requests, restoreBoundedSnapshot, targetThread, text, trimView, validateDescriptor, view } from './core.mjs';
+import { multiFileChange, WORKSPACE_REVIEW_HINT } from './transcript-cards.mjs';
 import { connectSocket } from './wire.mjs';
 import { FEATURES, catalog, launchCommand, modelCommand, modelView, sameSelection } from './models.mjs';
 import { linkedPinParents, livePinParents, pinParentRefs, threadList, threadSummary } from './navigation.mjs';
@@ -593,6 +594,7 @@ export class T3 {
       {threadId:a.threadId, itemId:a.itemId, revision:a.revision}).promise;
     requireThat(offered() && item?.threadId === a.threadId && item.id === a.itemId && item.updatedAt === a.revision,
       'The reviewed item changed.', 'stale');
+    requireThat(!multiFileChange(item), WORKSPACE_REVIEW_HINT, 'unavailable');
     const plan = item.type === 'proposed_plan' && item.streaming === false && item.status === 'completed';
     const diff = item.status === 'completed' && (item.type === 'file_change' ? item.diffStr :
       item.type === 'dynamic_tool' && item.output?.diff?.truncated === false &&
