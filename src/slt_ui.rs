@@ -253,6 +253,9 @@ pub fn draw(
     let conversation_height =
         height.saturating_sub(3 + u32::from(height >= 12) + u32::from(!view.notice.is_empty()));
     let rows = editor_rows(&mut state.composer, conversation_height);
+    // Leave room for both composer borders, the footer and the popup border.
+    let completion_bottom = rows + 3 + u32::from(!view.notice.is_empty());
+    let completion_limit = height.saturating_sub(completion_bottom + 3).min(4) as usize;
     let geometry = (
         pane_width(width, state),
         height,
@@ -352,7 +355,14 @@ pub fn draw(
                                     if height >= 12 {
                                         ctx.container().h(1).col(|_| {});
                                     }
-                                    draw_composer(ctx, composer, state, rows, &mut actions);
+                                    draw_composer(
+                                        ctx,
+                                        composer,
+                                        state,
+                                        rows,
+                                        completion_limit > 0,
+                                        &mut actions,
+                                    );
                                 }
                             });
                         if rail_shown(width, state) {
@@ -387,8 +397,8 @@ pub fn draw(
             ctx,
             state,
             composer,
-            rows,
-            !view.notice.is_empty(),
+            completion_bottom,
+            completion_limit,
             &mut actions,
         );
     } else {
@@ -668,6 +678,7 @@ fn draw_composer(
     text: &mut String,
     state: &mut SurfaceState,
     rows: u32,
+    completion_visible: bool,
     actions: &mut Vec<Action>,
 ) {
     let focused = ctx.register_focusable_named("composer");
@@ -691,7 +702,7 @@ fn draw_composer(
         state.files.armed = true;
     }
     state.files.update(&state.composer);
-    let accepted = file_keys(ctx, focused, state, actions);
+    let accepted = file_keys(ctx, focused, completion_visible, state, actions);
     if accepted {
         *text = state.composer.value();
     }
@@ -723,6 +734,7 @@ fn draw_composer(
 fn file_keys(
     ctx: &mut Context,
     focused: bool,
+    completion_visible: bool,
     state: &mut SurfaceState,
     actions: &mut Vec<Action>,
 ) -> bool {
@@ -734,7 +746,8 @@ fn file_keys(
         .filter(|(_, key)| key.modifiers == KeyModifiers::NONE)
         .find_map(|(i, k)| {
             (k.code == KeyCode::Esc
-                || !q.paths.is_empty()
+                || completion_visible
+                    && !q.paths.is_empty()
                     && matches!(k.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter))
             .then(|| (i, k.code.clone()))
         })
@@ -760,8 +773,8 @@ fn draw_completion(
     ctx: &mut Context,
     state: &mut SurfaceState,
     composer: &mut String,
-    editor_rows: u32,
-    notice: bool,
+    bottom: u32,
+    limit: usize,
     actions: &mut Vec<Action>,
 ) {
     state.files.update(&state.composer);
@@ -774,9 +787,6 @@ fn draw_completion(
         state.command_escape.as_deref(),
         state.action_context,
     );
-    // Leave room for both composer borders, the footer and the popup border.
-    let bottom = editor_rows + 3 + u32::from(notice);
-    let limit = ctx.height().saturating_sub(bottom + 3).min(4) as usize;
     if (indices.is_empty() && file_count == 0) || limit == 0 {
         return;
     }
@@ -1745,6 +1755,53 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn opening_the_rail_at_the_same_pane_width_preserves_the_diff_anchor() {
+        let mut backend = ResizableBackend::new(100, 24);
+        let mut state = SurfaceState::new();
+        state.active_key = "env/thread".into();
+        let mut view = ui::View {
+            messages: (0..20)
+                .map(|i| ui::MessageView {
+                    key: format!("item-{i}"),
+                    role: "Agent".into(),
+                    text: format!("Item {i}\n\n```diff\n+{}\n```", "x".repeat(90)).into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut draft = String::new();
+        let mut modal = String::new();
+        let mut frame = |events, requested: Option<usize>| {
+            if let Some(top) = requested {
+                view.transcript_scroll = top;
+            }
+            backend.run_with_events(events, |ctx| {
+                draw(ctx, &view, &mut draft, &mut modal, None, &mut state);
+            });
+            if let Some(layout) = &state.transcript_layout {
+                view.transcript_scroll = layout.top;
+                view.follow = layout.follow;
+            }
+            state.transcript_layout.clone()
+        };
+
+        frame(vec![], None);
+        let wide = frame(vec![], None).unwrap();
+        let top = wide.item_offset("item-12").unwrap() + 1;
+        let before = frame(vec![], Some(top)).unwrap();
+        assert_eq!(before.item_at(before.top), Some(("item-12", 1)));
+
+        assert!(frame(vec![slt::Event::Resize(132, 24)], None).is_none());
+        frame(vec![], None);
+        let after = frame(vec![], None).unwrap();
+        assert_eq!(after.width, before.width);
+        assert!(after.top > before.top, "diff lines wrap with the rail open");
+        assert_eq!(after.item_at(after.top), Some(("item-12", 1)));
+        backend.assert_contains("Thread context");
+    }
+
+    #[test]
     fn closing_the_rail_widens_tables_and_diffs_and_keeps_prose_wrapped() {
         let mut backend = ResizableBackend::new(158, 36);
         let mut state = SurfaceState::new();
@@ -2485,6 +2542,47 @@ pub(crate) mod tests {
         assert!(actions.iter().any(
             |action| matches!(action, Action::OpenSource(source) if source == &question.source)
         ));
+    }
+
+    #[test]
+    fn enter_edits_the_draft_when_the_file_popup_is_too_short_to_render() {
+        let mut backend = ResizableBackend::new(100, 8);
+        let mut state = SurfaceState::new();
+        state.active_key = "env/thread".into();
+        state.files.set_scope(Some(files::FileScope {
+            environment: "env".into(),
+            thread: "thread".into(),
+            root: "/fixture/worktree".into(),
+            generation: 1,
+        }));
+        let view = ui::View::default();
+        let mut editor = "@file".to_owned();
+        let mut modal_editor = String::new();
+        backend.render(|ctx| {
+            draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+            ctx.focus_by_name("composer");
+        });
+        state.files.armed = true;
+        state.files.update(&state.composer);
+        let id = state.files.query.as_ref().unwrap().id.clone();
+        state.files.receive(&id, vec!["file-result.md".into()]);
+        backend.render(|ctx| {
+            draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+        });
+        backend.assert_contains("file-result.md");
+
+        backend.run_with_events(vec![slt::Event::Resize(100, 7)], |ctx| {
+            draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+        });
+        assert!(backend.find_text("file-result.md").is_none());
+        assert_eq!(state.files.query.as_ref().unwrap().paths.len(), 1);
+        backend.run_with_events(
+            slt::EventBuilder::new().key_code(KeyCode::Enter).build(),
+            |ctx| {
+                draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+            },
+        );
+        assert_eq!(editor, "@file\n");
     }
 
     #[test]

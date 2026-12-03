@@ -554,17 +554,20 @@ export class T3 {
     const epoch = this.epoch, workspace = this.current?.workspace, projectId = this.current?.projectId;
     const attached = () => this.current?.threadId === threadId && this.current.live &&
       this.epoch === epoch && this.current.workspace === workspace && this.current.projectId === projectId && !this.closed;
+    const workspaceMatches = async () => {
+      const shell = await this.exactShell(threadId, {includeProjects:workspace === 'root'});
+      const thread = shell.threads?.find(t => t.id === threadId && !t.deletedAt);
+      const project = shell.projects?.find(p => p.id === thread?.projectId && !p.deletedAt);
+      const root = thread?.worktreePath === null ? project?.workspaceRoot : thread?.worktreePath;
+      return thread?.projectId === projectId && root === cwd &&
+        (workspace === 'root' ? thread.worktreePath === null : workspace === cwd);
+    };
     requireThat(attached(), 'File search needs the attached live conversation.', 'stale');
-    const shell = await this.exactShell(threadId, {includeProjects:true});
-    const thread = shell.threads?.find(t => t.id === threadId && !t.deletedAt);
-    const project = shell.projects?.find(p => p.id === thread?.projectId && !p.deletedAt);
-    const root = thread?.worktreePath === null ? project?.workspaceRoot : thread?.worktreePath;
-    requireThat(attached() && thread?.projectId === projectId && root === cwd &&
-      (workspace === 'root' ? thread.worktreePath === null : workspace === cwd),
-      'File search workspace changed.', 'stale');
+    requireThat(await workspaceMatches() && attached(), 'File search workspace changed.', 'stale');
     const limit = 16;
-    const result = await this.readCall('projects.searchEntries', {cwd:root, query, limit, kind:'file'}).promise;
-    requireThat(attached(), 'Conversation changed during file search.', 'stale');
+    const result = await this.readCall('projects.searchEntries', {cwd, query, limit, kind:'file'}).promise;
+    requireThat(attached() && await workspaceMatches() && attached(),
+      'File search workspace changed.', 'stale');
     requireThat(Array.isArray(result?.entries) && result.entries.length <= limit,
       'Invalid file search result.', 'incompatible');
     const paths = result.entries.map(entry => {
@@ -574,7 +577,7 @@ export class T3 {
         path.split('/').every(part => part && part !== '.' && part !== '..'), 'Invalid project file.', 'incompatible');
       return path;
     });
-    return {threadId, cwd:root, paths};
+    return {threadId, cwd, paths};
   }
   async reviewThread(a) {
     identifier(a.threadId,'review thread');

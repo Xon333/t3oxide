@@ -14,6 +14,7 @@ pub(super) struct CardState {
     selected: Option<String>,
     expanded: HashSet<String>,
     previous_groups: Vec<String>,
+    previous_widths: Option<LayoutWidths>,
     last_position: Option<ReadingPosition>,
     restore: Option<(String, Anchor)>,
     min_content_height: u32,
@@ -30,7 +31,14 @@ struct ReadingPosition {
     key: String,
     inner: usize,
     top: usize,
-    width: u32,
+    widths: LayoutWidths,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct LayoutWidths {
+    pane: u32,
+    report: u32,
+    prose: u32,
 }
 
 struct Row<'a> {
@@ -226,6 +234,11 @@ pub(super) fn draw_transcript(
             .clamp(1, MESSAGE_WIDTH),
         height: ctx.height().saturating_sub(14).max(3),
     };
+    let widths = LayoutWidths {
+        pane: width,
+        report: geometry.width,
+        prose: geometry.prose_width,
+    };
     if view.messages.is_empty() {
         ctx.container().grow(1).px(1).col(|ctx| {
             ctx.register_focusable_named("transcript");
@@ -292,7 +305,7 @@ pub(super) fn draw_transcript(
     if !view.follow
         && state.cards.restore.is_none()
         && let Some(position) = &state.cards.last_position
-        && position.width != width
+        && position.widths != widths
         && position.top == view.transcript_scroll
     {
         state.cards.restore = Some((position.key.clone(), Anchor::Line(position.inner)));
@@ -304,8 +317,9 @@ pub(super) fn draw_transcript(
 
     let group = format!("t3oxide.transcript:{}", state.active_key);
     let measured = ctx.measured_layout_rect(&group);
-    let same_width = measured.is_some_and(|rect| rect.width == width);
-    let settled = same_width
+    let same_widths = state.cards.previous_widths == Some(widths)
+        && measured.is_some_and(|rect| rect.width == width);
+    let settled = same_widths
         && state
             .cards
             .previous_groups
@@ -444,7 +458,7 @@ pub(super) fn draw_transcript(
         let offset = state.transcript.offset.min(state.transcript.max_offset());
         let head = offset.saturating_sub(visible.saturating_mul(2));
         let tail = offset.saturating_add(visible.saturating_mul(3));
-        let may_skip = same_width && visible > 0 && !reflowing;
+        let may_skip = same_widths && visible > 0 && !reflowing;
         let viewport = viewport
             .grow(1)
             .border(Border::Single)
@@ -521,7 +535,7 @@ pub(super) fn draw_transcript(
             key: key.to_owned(),
             inner,
             top,
-            width,
+            widths,
         });
         if let Some((row, intent)) = card_input {
             match intent {
@@ -574,6 +588,7 @@ pub(super) fn draw_transcript(
         state.pending_transcript_down = down_origin;
         ctx.request_frame();
     }
+    state.cards.previous_widths = Some(widths);
     state.cards.previous_groups = rows.into_iter().map(|row| row.group).collect();
 }
 

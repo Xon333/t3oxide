@@ -16,6 +16,24 @@ The Slice 2 PTY opened a native question from the rail and resized the open form
 
 Separate tests replaced a token at a Unicode caret while preserving the suffix and the spaces in the selected path. They rejected late responses across query and thread changes, exercised native RPC cancellation, and retained the active plan and checkpoint after transcript paging.
 
+## Sol-loop Round 1 fixes
+
+All five checks passed on OMV (Linux x86_64) through `t3-check` with
+`NO_COLOR` unset. Both PTY suites used the release binary and synthetic native
+endpoints.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 249 Rust tests and rustdoc passed. |
+| `scripts/check.sh` | Syntax checks, 295 Node tests and five Python tests passed. |
+| `scripts/build-rust.sh` | Built t3oxide 0.11.0 with SLT. |
+| `tests/slt_terminal.py --binary dist/t3oxide` | All 31 PTY checks passed. |
+| `tests/slice2_terminal.py --binary dist/t3oxide` | Rail, file completion, dashboard, Scratchpad, boards, browser open and optional Leaf review returns passed. |
+
+The focused tests checked mention quoting and escaping, the reading anchor when
+diffs rewrap at 100→132 columns, a native worktree change during a file search,
+and Enter in a seven-row terminal. All 61 SLT unit tests also passed on M1 Pro.
+
 # Optional Leaf reviews and Scratchpad boards
 
 The following checks ran on Apple M1 Pro with `NO_COLOR` unset.

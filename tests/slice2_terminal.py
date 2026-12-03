@@ -721,6 +721,7 @@ def rex_wait_reports_child_and_transport_failures(binary, primary, routing, env)
 
 def context_and_files(binary, root):
     name = "docs/日本語 file.md"
+    mention = f'@"{name}" '
     popup_only = "docs/second-match.md"
     paths = fixture(root / "rail-files", stream=False, persistInitialState=True,
                     environment_id="remote-files", filePaths=[name, popup_only])
@@ -757,13 +758,13 @@ def context_and_files(binary, root):
         term.send(b"prefix @doc")
         term.wait(name)
         term.send(b"\r")
-        wait_file(term, paths["state"], lambda state: state["drafts"].get(key) == "prefix @" + name)
+        wait_file(term, paths["state"], lambda state: state["drafts"].get(key) == "prefix " + mention)
         assert native_calls(paths, "projects.searchEntries")[-1] == {
             "cwd": "/remote/worktrees/question", "query": "doc", "kind": "file", "limit": 16}
-        term.send(b" @alt")
+        term.send(b"@alt")
         term.wait(popup_only)
         term.paste("literal\n@pasted")
-        draft = "prefix @" + name + " @altliteral\n@pasted"
+        draft = "prefix " + mention + "@altliteral\n@pasted"
         wait_file(term, paths["state"], lambda state: state["drafts"].get(key) == draft)
         assert popup_only not in term.text
         term.send(b" @cancel")

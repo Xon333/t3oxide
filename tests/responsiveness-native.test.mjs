@@ -403,6 +403,30 @@ test('file search verifies the host worktree and cancels its bounded native RPC'
   await assert.rejects(changed, {code:'stale'});
 });
 
+test('file search drops old results when the native worktree changes during the RPC', async t => {
+  const {server} = opening(t);
+  const thread = {id:'thread-a', projectId:'p', worktreePath:'/fixture/worktree'};
+  const args = {threadId:thread.id, cwd:thread.worktreePath, query:'doc'};
+  server.current = {threadId:thread.id, live:true, projectId:thread.projectId, workspace:args.cwd};
+  server.exactShell = async () => ({threads:[{...thread}]});
+  let finish;
+  const admitted = Promise.withResolvers();
+  server.rpc = {close() {}, call(tag, payload) {
+    assert.equal(tag, 'projects.searchEntries');
+    assert.equal(payload.cwd, args.cwd);
+    const result = new Promise(resolve => { finish = resolve; });
+    admitted.resolve();
+    return {promise:result, cancel() {}};
+  }};
+
+  const search = server.searchFiles(args);
+  await admitted.promise;
+  thread.worktreePath = '/fixture/new-worktree';
+  finish({entries:[{kind:'file', path:'docs/old.md'}]});
+  await assert.rejects(search, {code:'stale'});
+  assert.equal(server.current.workspace, args.cwd);
+});
+
 test('project-root file search keeps native order and rejects malformed or oversized results', async t => {
   const {server} = opening(t), cwd = '/fixture/project';
   server.current = {threadId:'thread-a', live:true, projectId:'p', workspace:'root'};

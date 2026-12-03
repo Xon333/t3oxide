@@ -117,9 +117,22 @@ impl FilePopup {
             return None;
         }
         let path = query.paths.get(index)?;
+        // T3 also treats some bare nested paths and decorator calls as plain text.
+        let mut mention = if path
+            .contains(|c: char| c.is_whitespace() || matches!(c, '@' | '"' | '\\' | '/' | '('))
+        {
+            format!("@\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
+        } else {
+            format!("@{path}")
+        };
+        if token.row + 1 == editor.lines.len()
+            && token.end == editor.lines[token.row].graphemes(true).count()
+        {
+            mention.push(' ');
+        }
         let original = (editor.cursor_row, editor.cursor_col);
         editor.set_selection((token.row, token.start), (token.row, token.end));
-        let changed = editor.replace_selection(&format!("@{path}"));
+        let changed = editor.replace_selection(&mention);
         self.dismiss();
         if changed {
             Some(Action::DraftChanged)
@@ -164,12 +177,39 @@ mod tests {
         ));
         assert_eq!(
             editor.value(),
-            format!("line one\n{prefix}@docs/é 日本.md tail @other")
+            format!("line one\n{prefix}@\"docs/é 日本.md\" tail @other")
         );
         assert_eq!(
             editor.cursor_col,
-            format!("{prefix}@docs/é 日本.md").graphemes(true).count()
+            format!("{prefix}@\"docs/é 日本.md\"")
+                .graphemes(true)
+                .count()
         );
+    }
+
+    #[test]
+    fn completion_uses_t3_mention_escaping_and_a_trailing_separator() {
+        for (path, expected) in [
+            ("docs/日本語 file.md", "@\"docs/日本語 file.md\" "),
+            (r#"日"本\語.md"#, r#"@"日\"本\\語.md" "#),
+            ("日本語.md", "@日本語.md "),
+            ("docs/readme.md", "@\"docs/readme.md\" "),
+        ] {
+            let mut editor = super::super::bounded_editor();
+            super::super::sync_editor(&mut editor, "@file");
+            let mut popup = FilePopup::default();
+            popup.set_scope(Some(scope("a")));
+            popup.armed = true;
+            popup.update(&editor);
+            popup.query.as_mut().unwrap().paths.push(path.into());
+
+            assert!(matches!(
+                popup.accept(&mut editor, 0),
+                Some(Action::DraftChanged)
+            ));
+            assert_eq!(editor.value(), expected);
+            assert_eq!(editor.cursor_col, expected.graphemes(true).count());
+        }
     }
 
     #[test]
