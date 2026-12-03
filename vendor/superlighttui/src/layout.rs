@@ -28,6 +28,7 @@ pub(crate) use focus::{
 };
 pub(crate) use render::{InspectorFocus, render, render_debug_overlay, render_inspector};
 pub(crate) use string_pool::StringPool;
+pub use tree::wrap_segments_paragraph;
 pub(crate) use tree::{
     LayoutArena, LayoutNode, MAX_LAYOUT_DEPTH, NodeKind, build_tree, build_tree_in, wrap_lines,
     wrap_segments,

@@ -4,7 +4,7 @@ import { LIMIT, NAVIGATION_PIN_TAG, navigationPinned, clip, hash, identifier, is
 import { catalog, selection, sameSelection, validateChoice, providerIdentity } from './models.mjs';
 
 const optionalID = value => value == null ? '' : identifier(value);
-const safePath = value => typeof value === 'string' && value.startsWith('/') &&
+export const safePath = value => typeof value === 'string' && value.startsWith('/') &&
   Buffer.byteLength(value) <= 4096 && !/[\x00-\x1f\x7f]/u.test(value);
 
 // Independent JSONC reader for the pinned native t3.json schema. It handles

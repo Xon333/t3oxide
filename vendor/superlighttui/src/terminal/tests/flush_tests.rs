@@ -20,10 +20,15 @@ fn underline_extended_to_plain_never_reenables() {
         assert!(contains_seq(&bytes, b"\x1b[24m"));
         assert!(!contains_seq(&bytes, b"\x1b[4:"));
         let bytes = delta_bytes(&Style::default(), &old);
-        assert!(
-            String::from_utf8_lossy(&bytes)
-                .contains(&format!("\x1b[4:{}m", underline_style_param(style)))
-        );
+        if style == UnderlineStyle::Straight {
+            assert!(contains_seq(&bytes, b"\x1b[4m"));
+            assert!(!contains_seq(&bytes, b"\x1b[4:"));
+        } else {
+            assert!(
+                String::from_utf8_lossy(&bytes)
+                    .contains(&format!("\x1b[4:{}m", underline_style_param(style)))
+            );
+        }
         let bytes = delta_bytes(
             &old,
             &Style {
@@ -563,8 +568,8 @@ fn reused_run_buf_byte_identical_across_frames() {
 }
 
 /// Issue #269: the OSC 8 hyperlink open, rewritten from `format!` to three
-/// borrowed `Print`s, must still emit the exact `\x1b]8;;<url>\x07 ...
-/// \x1b]8;;\x07` sequence.
+/// borrowed `Print`s, must still emit the exact `\x1b]8;;<url>\x1b\\ ...
+/// \x1b]8;;\x1b\\` sequence.
 #[test]
 fn osc8_hyperlink_emitted_verbatim_after_write_rewrite() {
     let area = Rect::new(0, 0, 8, 1);
@@ -585,14 +590,14 @@ fn osc8_hyperlink_emitted_verbatim_after_write_rewrite() {
     )
     .unwrap();
 
-    let open = format!("\x1b]8;;{url}\x07");
+    let open = format!("\x1b]8;;{url}\x1b\\");
     assert!(
         contains_seq(&out, open.as_bytes()),
         "OSC 8 open must appear verbatim: {:?}",
         String::from_utf8_lossy(&out)
     );
     assert!(
-        contains_seq(&out, b"\x1b]8;;\x07"),
+        contains_seq(&out, b"\x1b]8;;\x1b\\"),
         "OSC 8 close must appear: {:?}",
         String::from_utf8_lossy(&out)
     );

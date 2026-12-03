@@ -2,31 +2,35 @@
 //! Controller actions retain native source identities; a widget never acknowledges a write.
 
 mod dashboard;
+
+const PIN_PREVIEW: usize = 8;
 mod navigation;
 mod overlays;
+pub(crate) mod scratchpad;
 mod transcript;
 
 use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES};
 use crate::{
     domain, reports,
-    theme::surface_button,
+    theme::{surface_button, surface_button_width},
     ui::{self, Source},
 };
 use serde_json::Value;
 use slt::{
-    Border, BorderSides, Context, KeyCode, KeyModifiers, ListState, ScrollState, SpinnerState,
-    TextareaState,
+    Anchor, Border, BorderSides, Context, KeyCode, KeyModifiers, ListState, ScrollState,
+    SpinnerState, TextareaState,
 };
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-const QUILL: &str = "✒";
+const PROMPT_GLYPH: &str = "❯";
 const COMPOSER_GUTTER: u32 = 2;
 const TRANSCRIPT_INSET: u32 = 4;
 const MESSAGE_INSET: u32 = 2;
 const CARD_RIGHT_PADDING: u32 = 1;
 const MESSAGE_WIDTH: u32 = 86;
+const COMPLETION_PANEL: &str = "t3oxide.composer-completion";
 
 /// Source-qualified native question; reports and diagrams are supporting content only.
 #[derive(Clone, Debug, Default)]
@@ -38,6 +42,7 @@ pub struct AttentionItem {
     pub supporting_markdown: String,
     pub supporting_source_key: String,
     pub supporting_revision: String,
+    pub(crate) supporting_links: reports::LinkContext,
     pub supporting_truncated: bool,
     pub request: Value,
 }
@@ -61,6 +66,8 @@ pub enum Action {
     ModalSubmit,
     CloseModal,
     CopyId,
+    Scratchpad(crate::scratchpad::Intent),
+    QueueDetail(String, String),
 }
 
 /// Presentation state survives mode switches; native and durable state stays elsewhere.
@@ -78,13 +85,14 @@ pub struct SurfaceState {
     pub program_status: Option<::slt::ProgramStatus>,
     navigation: navigation::State,
     dashboard: dashboard::State,
+    pub(crate) queue: ui::DashboardQueue,
+    pub(crate) scratchpad: scratchpad::Surface,
     cards: transcript::CardState,
     pub browse_open: bool,
     pub details_open: bool,
     pub pane: crate::rex::PaneView,
     pub writable: bool,
     pub action_context: domain::ActionContext,
-    pub navigator_visible: Option<bool>,
     pub navigator_shown: bool,
     pub(crate) focus: Option<ui::Focus>,
     pub selected_project: Option<String>,
@@ -104,7 +112,7 @@ pub struct SurfaceState {
     pub(crate) transcript_layout: Option<ui::TranscriptLayout>,
     pub(crate) transcript_jump: Option<(String, String, usize)>,
     controller_scroll: Option<(usize, bool)>,
-    viewport: Option<(u32, u32, u32, u32, bool)>,
+    viewport: Option<(u32, u32, u32, bool)>,
     focused_control: Option<String>,
     restore_modal_focus: bool,
     overlay_open: bool,
@@ -186,6 +194,7 @@ pub fn draw(
         state.pending_transcript_down = None;
         state.command_escape = None;
         state.command_open = false;
+        state.browse_open = false;
         state.help = overlays::Help::default();
         state.modal_focus = None;
         state.menu_filter = None;
@@ -216,7 +225,11 @@ pub fn draw(
     }
     let width = ctx.width();
     let height = ctx.height();
-    state.navigator_shown = width >= 65 && state.navigator_visible.unwrap_or(true);
+    state.navigator_shown = width >= 65
+        && state.browse_open
+        && state.pane == crate::rex::PaneView::Conversation
+        && !state.active_key.is_empty();
+    let browse_sheet = state.browse_open && !state.navigator_shown;
     state.composer.wrap_width = Some(
         pane_width(width, state)
             .saturating_sub(3 + COMPOSER_GUTTER)
@@ -225,25 +238,14 @@ pub fn draw(
     let conversation_height =
         height.saturating_sub(3 + u32::from(height >= 12) + u32::from(!view.notice.is_empty()));
     let rows = editor_rows(&mut state.composer, conversation_height);
-    let completion_rows = if state.command_open {
-        completion_indices(
-            &state.composer.value(),
-            state.command_escape.as_deref(),
-            state.action_context,
-        )
-        .len()
-        .min(4) as u32
-    } else {
-        0
-    };
-    let geometry = (width, height, rows, completion_rows, state.navigator_shown);
+    let geometry = (width, height, rows, state.navigator_shown);
     let resized = state
         .viewport
         .replace(geometry)
         .is_some_and(|old| old != geometry);
     let overlay = showing_help
         || modal.is_some()
-        || state.browse_open
+        || browse_sheet
         || state.details_open
         || state.attention_mode;
     let closed_modal = std::mem::replace(&mut state.overlay_open, overlay) && !overlay;
@@ -262,6 +264,14 @@ pub fn draw(
         let layout = ctx.container().w(width).h(height).bg(background);
         layout.col(|ctx| {
             match state.pane {
+                PaneView::Scratchpad => {
+                    let intents = scratchpad::draw_dedicated(ctx, &mut state.scratchpad);
+                    actions.extend(intents.into_iter().map(Action::Scratchpad));
+                }
+                PaneView::Conversation if dashboard && state.scratchpad.expanded() => {
+                    let intents = scratchpad::draw_dedicated(ctx, &mut state.scratchpad);
+                    actions.extend(intents.into_iter().map(Action::Scratchpad));
+                }
                 PaneView::Conversation if dashboard => {
                     dashboard::draw(ctx, view, state, &mut actions);
                 }
@@ -292,10 +302,15 @@ pub fn draw(
                             .col(|ctx| {
                                 ctx.container().px(1).gap(1).row(|ctx| {
                                     ctx.text(&view.title).bold().truncate().grow(1);
-                                    if !state.navigator_shown && control(ctx, "Browse") {
+                                    let browse_label = if state.navigator_shown {
+                                        "F3 Hide Threads"
+                                    } else {
+                                        "F3 Threads"
+                                    };
+                                    if control(ctx, browse_label) {
                                         actions.push(Action::Command("browse".into()));
                                     }
-                                    if control(ctx, "Actions") {
+                                    if control(ctx, "F1 Actions") {
                                         actions.push(Action::Command("palette".into()));
                                     }
                                 });
@@ -315,7 +330,11 @@ pub fn draw(
                         // Keep the footer fixed while a full-width notice appears or clears.
                         ctx.row(|ctx| {
                             if state.navigator_shown {
-                                ctx.container().w(sidebar_width(width)).h(1).col(|_| {});
+                                ctx.container().w(sidebar_width(width)).h(1).row(|ctx| {
+                                    if control(ctx, "? Help") {
+                                        actions.push(Action::Command("help".into()));
+                                    }
+                                });
                             }
                             draw_composer_footer(ctx, view, composer, state, &mut actions);
                         });
@@ -327,6 +346,9 @@ pub fn draw(
             }
         });
     });
+    if has_composer && !overlay && !state.help.is_open() {
+        draw_completion(ctx, state, rows, !view.notice.is_empty(), &mut actions);
+    }
     if showing_help {
         overlays::draw_help(ctx, &mut state.help, has_composer);
     } else if let Some(modal) = modal {
@@ -337,7 +359,7 @@ pub fn draw(
         state.menu_filter = None;
         state.picker_query_refresh = None;
         state.modal_stamp = None;
-        if state.browse_open {
+        if browse_sheet {
             ctx.modal(|ctx| {
                 let w = ctx.width().saturating_sub(4).min(72);
                 let h = ctx.height().saturating_sub(4);
@@ -387,7 +409,16 @@ pub fn draw(
             state.modal_focus = ctx.focused_name().map(str::to_owned);
         }
     }
-    global_actions(ctx, overlay, showing_help, state, &mut actions);
+    let browse_can_close =
+        browse_sheet && modal.is_none() && !state.details_open && !state.attention_mode;
+    global_actions(
+        ctx,
+        overlay,
+        browse_can_close,
+        showing_help,
+        state,
+        &mut actions,
+    );
     if showing_help && !state.help.is_open() {
         ctx.request_frame();
     }
@@ -464,11 +495,12 @@ fn control(ctx: &mut Context, label: &str) -> bool {
 fn choice_row(ctx: &mut Context, key: &str, label: &str, width: u32, selected: bool) -> bool {
     let theme = *ctx.theme();
     choice_row_content(ctx, key, width, selected, |ctx| {
-        ctx.text(label).truncate().grow(1).fg(if selected {
-            theme.selected_fg
+        let label = ctx.text(label).truncate().grow(1);
+        if selected {
+            label.fg(theme.selected_fg);
         } else {
-            theme.text
-        });
+            label.fg(theme.text_dim).dim();
+        }
     })
 }
 
@@ -486,8 +518,7 @@ fn choice_row_content(
         .group(key)
         .h(1)
         .w(width.max(1))
-        .hover_bg(theme.surface_hover)
-        .hover_fg(theme.primary);
+        .hover_bg(theme.surface_hover);
     if selected {
         row = row.bg(theme.selected_bg);
     }
@@ -533,38 +564,6 @@ fn draw_composer(
     rows: u32,
     actions: &mut Vec<Action>,
 ) {
-    let indices = if state.command_open {
-        completion_indices(
-            &state.composer.value(),
-            state.command_escape.as_deref(),
-            state.action_context,
-        )
-    } else {
-        Vec::new()
-    };
-    if !indices.is_empty() {
-        let width = pane_width(ctx.width(), state);
-        for (position, index) in indices
-            .iter()
-            .enumerate()
-            .skip(state.command_selected.saturating_sub(3))
-            .take(4)
-        {
-            let action = &domain::ACTIONS[*index];
-            let label = format!("/{}  {}", action.name, action.label);
-            if choice_row(
-                ctx,
-                action.name,
-                &label,
-                width,
-                position == state.command_selected,
-            ) {
-                actions.push(Action::Command(action.name.into()));
-                state.command_escape = Some(state.composer.value());
-                state.command_open = false;
-            }
-        }
-    }
     let focused = ctx.register_focusable_named("composer");
     let typed_slash = ctx
         .key_presses_when(focused)
@@ -578,7 +577,7 @@ fn draw_composer(
         .border(Border::Rounded)
         .border_fg(edge)
         .row(|ctx| {
-            ctx.text(QUILL).fg(edge).w(COMPOSER_GUTTER);
+            ctx.text(PROMPT_GLYPH).fg(edge).w(COMPOSER_GUTTER);
             if ctx.textarea(&mut state.composer, rows).changed {
                 *text = state.composer.value();
                 state.command_selected = 0;
@@ -592,6 +591,64 @@ fn draw_composer(
                 actions.push(Action::EditorLimitReached);
             }
         });
+}
+
+fn draw_completion(
+    ctx: &mut Context,
+    state: &mut SurfaceState,
+    editor_rows: u32,
+    notice: bool,
+    actions: &mut Vec<Action>,
+) {
+    if !state.command_open {
+        return;
+    }
+    let indices = completion_indices(
+        &state.composer.value(),
+        state.command_escape.as_deref(),
+        state.action_context,
+    );
+    // Leave room for both composer borders, the footer and the popup border.
+    let bottom = editor_rows + 3 + u32::from(notice);
+    let limit = ctx.height().saturating_sub(bottom + 3).min(4) as usize;
+    if indices.is_empty() || limit == 0 {
+        return;
+    }
+    let selected = state.command_selected.min(indices.len() - 1);
+    let width = pane_width(ctx.width(), state);
+    let x = ctx.width().saturating_sub(width);
+    let theme = crate::theme::floating_card_theme(*ctx.theme());
+    ctx.overlay_at_offset(Anchor::BottomLeft, x as i32, bottom as i32, |ctx| {
+        ctx.group(COMPLETION_PANEL)
+            .theme(theme)
+            .w(width)
+            .bg(theme.surface)
+            .border(Border::Rounded)
+            .border_fg(theme.border)
+            .col(|ctx| {
+                for (position, &index) in indices
+                    .iter()
+                    .enumerate()
+                    .skip(selected.saturating_sub(limit - 1))
+                    .take(limit)
+                {
+                    let action = &domain::ACTIONS[index];
+                    let label = format!("/{}  {}", action.name, action.label);
+                    if choice_row(
+                        ctx,
+                        action.name,
+                        &label,
+                        width.saturating_sub(2),
+                        position == selected,
+                    ) {
+                        actions.push(Action::Command(action.name.into()));
+                        state.command_escape = Some(state.composer.value());
+                        state.command_open = false;
+                        ctx.request_frame();
+                    }
+                }
+            });
+    });
 }
 
 fn draw_composer_footer(
@@ -610,6 +667,7 @@ fn draw_composer_footer(
     let stop = running || state.action_context.running;
     let show_send_hint = !stop && !text.is_empty() && width >= 41 && view.requests == 0;
     let reserved = 1
+        + usize::from(!state.navigator_shown) * chip_width("? Help")
         + usize::from(running) * 2
         + usize::from(view.requests > 0) * chip_width("Needs you")
         + usize::from(view.pending > 0) * chip_width("Recovery")
@@ -631,6 +689,9 @@ fn draw_composer_footer(
             actions.push(Action::Command("recover".into()));
         }
         ctx.spacer();
+        if !state.navigator_shown && control(ctx, "? Help") {
+            actions.push(Action::Command("help".into()));
+        }
         if stop {
             ctx.register_focusable_named("stop");
             if surface_button(ctx, "Stop", theme.error) {
@@ -643,8 +704,7 @@ fn draw_composer_footer(
 }
 
 fn chip_width(label: &str) -> usize {
-    // SLT's filled button adds a space on each side, plus one layout gap.
-    label.width() + 3
+    surface_button_width(label) + 1
 }
 
 fn draw_composer_settings(
@@ -785,12 +845,14 @@ fn composer_keys(
     }
     for index in consumed {
         ctx.consume_event(index);
+        ctx.request_frame();
     }
 }
 
 fn global_actions(
     ctx: &mut Context,
     modal: bool,
+    browse_can_close: bool,
     showing_help: bool,
     state: &mut SurfaceState,
     actions: &mut Vec<Action>,
@@ -816,6 +878,7 @@ fn global_actions(
             _ if showing_help => continue,
             KeyCode::Char('?')
                 if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    && !state.scratchpad.editor_focused(ctx)
                     && !matches!(ctx.focused_name(), Some("composer" | "modal-editor")) =>
             {
                 state.show_help();
@@ -831,7 +894,7 @@ fn global_actions(
             KeyCode::Char('t') if control => Some(Action::Command("reviewed".into())),
             KeyCode::F(1) => Some(Action::Command("palette".into())),
             KeyCode::F(2) if !modal => Some(Action::Command("needs-you".into())),
-            KeyCode::F(3) if !modal => Some(Action::Command("browse".into())),
+            KeyCode::F(3) if !modal || browse_can_close => Some(Action::Command("browse".into())),
             KeyCode::F(4) if !modal => Some(Action::Command("details".into())),
             KeyCode::F(5) if !modal => Some(Action::Command("activity".into())),
             KeyCode::PageUp if key.modifiers.contains(KeyModifiers::ALT) => {
@@ -1116,10 +1179,16 @@ pub(crate) mod tests {
         let completion = backend
             .find_text("/model")
             .expect("slash completion visible");
-        let quill = backend.find_text(QUILL).expect("composer visible");
+        let quill = backend.find_text(PROMPT_GLYPH).expect("composer visible");
+        let composer_top = quill.1 - 1;
+        assert_eq!(backend.buffer().get(0, composer_top).symbol.as_str(), "╭");
+        assert_eq!(
+            backend.buffer().get(0, composer_top - 1).symbol.as_str(),
+            "╰"
+        );
         assert!(
-            completion.1 < quill.1,
-            "completion stays above the editable prompt"
+            completion.1 < composer_top - 1,
+            "completion stays inside the popup"
         );
         backend.run_with_events(
             slt::EventBuilder::new().key_code(KeyCode::Enter).build(),
@@ -1339,7 +1408,7 @@ pub(crate) mod tests {
             assert_eq!(editor, "café 日本語\nnext line");
             assert!(actions.is_empty());
             backend.render(|ctx| {
-                ctx.focus_by_name("navigator");
+                ctx.focus_by_name("transcript");
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
             });
             backend.run_with_events(
@@ -1425,13 +1494,23 @@ pub(crate) mod tests {
                     draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
                 });
             }
-            for label in ["Browse", "Actions", QUILL, "Model", "retained draft"] {
+            for label in [
+                "Threads",
+                "Actions",
+                PROMPT_GLYPH,
+                "Model",
+                "retained draft",
+            ] {
                 backend.assert_contains(label);
             }
             backend.assert_contains(" Model ");
+            backend.assert_contains(" ? ");
             backend.assert_not_contains("[ Model ]");
             backend.assert_not_contains("Stop");
-            assert_eq!(state.navigator_shown, width >= 65);
+            assert!(
+                !state.navigator_shown,
+                "Browse starts closed at {width} columns"
+            );
             let (x, y) = backend
                 .find_text("Actions")
                 .expect("actions control visible");
@@ -1646,6 +1725,13 @@ pub(crate) mod tests {
                     });
                 }
                 let rect = rect.expect("overlay has settled geometry");
+                if title == "Actions" {
+                    for (label, muted) in [("First choice", false), ("Second choice", true)] {
+                        let (x, y) = backend.find_text(label).expect("picker choice visible");
+                        let style = backend.buffer().get(x, y).style;
+                        assert_eq!(style.modifiers.contains(slt::Modifiers::DIM), muted);
+                    }
+                }
                 if title == "Confirm change" && width == 120 {
                     assert!(rect.width < 40, "short confirmation should fit its content");
                 }
@@ -1899,6 +1985,7 @@ pub(crate) mod tests {
             thread: "source-thread".into(),
             environment: "native-environment".into(),
             environment_label: "Environment".into(),
+            environment_badge: "▣".into(),
             project_id: "project-id".into(),
             project: "Project".into(),
         };
@@ -1988,8 +2075,8 @@ pub(crate) mod tests {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
             });
         }
-        backend.assert_contains(QUILL);
-        backend.assert_contains("Browse");
+        backend.assert_contains(PROMPT_GLYPH);
+        backend.assert_contains("Threads");
         backend.assert_contains("Ctrl+Enter send");
         state.attention_mode = true;
         state.questions.push(AttentionItem {
@@ -2033,6 +2120,7 @@ pub(crate) mod tests {
             summary: "Original question wording".into(),
             supporting_markdown: "Retained native evidence".into(),
             supporting_source_key: "env/thread/item".into(),
+            supporting_links: Default::default(),
             supporting_revision: "item-revision".into(),
             supporting_truncated: true,
             request: serde_json::json!({"id":"request", "question":"Original question wording"}),
@@ -2067,7 +2155,7 @@ pub(crate) mod tests {
         backend.assert_contains("Question changed");
         backend.assert_contains("Original question wording");
         backend.assert_contains("Retained native evidence");
-        backend.assert_contains("Excerpt");
+        backend.assert_contains("…");
         let (x, y) = backend
             .find_text("Answer")
             .expect("disabled answer stays visible");
@@ -2472,7 +2560,80 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn hiding_navigator_reflows_real_transcript_and_composer_width() {
+    fn narrow_browse_sheet_can_close_with_f3() {
+        let mut backend = slt::TestBackend::new(54, 23);
+        let mut state = SurfaceState::new();
+        state.active_key = "env/thread".into();
+        let mut editor = String::new();
+        let mut modal_editor = String::new();
+        let view = ui::View::default();
+        for expected_open in [true, false] {
+            for _ in 0..3 {
+                backend.render(|ctx| {
+                    draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+                });
+            }
+            backend.run_with_events(
+                slt::EventBuilder::new().key_code(KeyCode::F(3)).build(),
+                |ctx| {
+                    let actions =
+                        draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+                    assert!(
+                        matches!(actions.as_slice(), [Action::Command(name)] if name == "browse")
+                    );
+                    state.browse_open = !state.browse_open;
+                },
+            );
+            assert_eq!(state.browse_open, expected_open);
+            assert!(!state.navigator_shown);
+        }
+    }
+
+    #[test]
+    fn question_modal_masks_the_transcript_and_highlights_the_prompt() {
+        let mut backend = slt::TestBackend::new(54, 23);
+        let mut state = SurfaceState::new();
+        let mut modal_editor = String::new();
+        let modal = ui::Modal {
+            title: "Question 1 / 1 · Checks".into(),
+            description: "Run the checks?".into(),
+            question: true,
+            items: vec![
+                ui::ModalItem {
+                    label: "1.  Approve".into(),
+                    ..Default::default()
+                },
+                ui::ModalItem {
+                    label: "2.  Decline".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let theme = slt::Theme::nord();
+        for _ in 0..3 {
+            backend.render(|ctx| {
+                ctx.set_theme(theme);
+                for _ in 0..ctx.height() {
+                    ctx.text("X".repeat(ctx.width() as usize));
+                }
+                overlays::draw_modal(ctx, &modal, &mut modal_editor, &mut state, &mut Vec::new());
+            });
+        }
+        let (x, y) = backend
+            .find_text("Run the checks?")
+            .expect("question prompt");
+        let prompt = backend.buffer().get(x, y);
+        assert!(prompt.style.modifiers.contains(slt::Modifiers::BOLD));
+        let blank = backend.buffer().get(x, y + 1);
+        assert_eq!(blank.symbol.as_str(), " ");
+        assert_eq!(blank.style.bg, Some(theme.surface));
+        backend.assert_contains("1.  Approve");
+        backend.assert_contains("2.  Decline");
+    }
+
+    #[test]
+    fn toggling_browse_reflows_real_transcript_and_composer_width() {
         let mut backend = slt::TestBackend::new(86, 31);
         let mut state = SurfaceState::new();
         state.active_key = "env/thread".into();
@@ -2494,7 +2655,7 @@ pub(crate) mod tests {
         }
         let before = state.transcript_layout.as_ref().unwrap().width;
         let draft = editor.clone();
-        state.navigator_visible = Some(false);
+        state.browse_open = true;
         for _ in 0..4 {
             backend.render(|ctx| {
                 draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
@@ -2502,9 +2663,20 @@ pub(crate) mod tests {
         }
         assert_eq!(
             state.transcript_layout.as_ref().unwrap().width,
-            before + sidebar_width(86) as u16
+            before - sidebar_width(86) as u16
         );
-        assert_eq!(state.composer.wrap_width, Some(86 - 3 - COMPOSER_GUTTER));
+        assert_eq!(
+            state.composer.wrap_width,
+            Some(86 - sidebar_width(86) - 3 - COMPOSER_GUTTER)
+        );
+        state.active_key = "env/restored-thread".into();
+        for _ in 0..4 {
+            backend.render(|ctx| {
+                draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+            });
+        }
+        assert!(!state.browse_open);
+        assert_eq!(state.transcript_layout.as_ref().unwrap().width, before);
         assert_eq!(editor, draft);
     }
 }

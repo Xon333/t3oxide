@@ -34,6 +34,20 @@ pub fn valid_id(value: &str, limit: usize) -> bool {
     !value.is_empty() && value.len() <= limit && !value.chars().any(|c| c < ' ')
 }
 
+pub(crate) fn parse_web_url(url: &str) -> Result<url::Url> {
+    let parsed = url::Url::parse(url).context("invalid Full T3 URL")?;
+    ensure!(
+        matches!(parsed.scheme(), "http" | "https")
+            && parsed.host_str().is_some()
+            && parsed.username().is_empty()
+            && parsed.password().is_none()
+            && parsed.query().is_none()
+            && parsed.fragment().is_none(),
+        "Full T3 URL must be HTTP(S), without credentials, query, or fragment"
+    );
+    Ok(parsed)
+}
+
 impl Environment {
     pub fn validate(&self) -> Result<()> {
         ensure!(
@@ -62,16 +76,7 @@ impl Environment {
             );
         }
         if let Some(url) = &self.web_url {
-            let parsed = url::Url::parse(url).context("invalid Full T3 URL")?;
-            ensure!(
-                matches!(parsed.scheme(), "http" | "https")
-                    && parsed.host_str().is_some()
-                    && parsed.username().is_empty()
-                    && parsed.password().is_none()
-                    && parsed.query().is_none()
-                    && parsed.fragment().is_none(),
-                "Full T3 URL must be HTTP(S), without credentials, query, or fragment"
-            );
+            parse_web_url(url)?;
         }
         if let Some(ids) = &self.allowed_provider_instance_ids {
             let unique: HashSet<_> = ids.iter().collect();

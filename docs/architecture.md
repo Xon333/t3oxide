@@ -24,9 +24,11 @@ The reduced client is based on adopted Rust/SLT main `4543e73`, preserving the s
 | `src/ui.rs` | Frame data and measured transcript geometry shared by the controller and SLT. |
 | `adapter/` | Existing verified native integration, bounded source projection and durable host receipts. |
 
-An unattached conversation pane opens the launcher. It projects hubs, pins, active agents and actionable work from loaded shell metadata. It refreshes the first metadata page once per minute while visible. Browse and Switch can also open ordinary threads.
+An unattached conversation pane opens the launcher. It projects hubs, pins, active agents and native requests from loaded shell metadata. A separate bounded worker reads authored open PRs, head CI status, review requests, failed CI and recent merges through the authenticated CLI. Each category retains its last successful snapshot in memory. An optional companion-v1 `scheduled-tasks` read takes the first native `scheduledTasks.subscribe` list and closes the stream. Each profile reports its own readiness.
 
-A writable pane owns one active conversation, its editor and its T3 subscription. Browse combines pinned hubs, Needs you and project groups. The native question queue and revision-bound form open on demand. The tab, split and float layout lives in Rex.
+The launcher and Scratchpad float share a revisioned draft in the client state. A conflicting save keeps the exact edit as a local backlog entry. Local capture appends a note and clears only its matching draft revision in the same transaction. Thread jumps use the existing source checks and Rex placement. The visible launcher refreshes the first metadata page once a minute.
+
+A writable pane owns one active conversation, its editor and its T3 subscription. The Threads panel combines pinned hubs, Needs you and project groups. The native question queue and revision-bound form open on demand. The tab, split and float layout lives in Rex.
 
 ## Component decisions
 
@@ -46,7 +48,7 @@ The active runtime is pinned `subinium/SuperLightTUI@d4537d74f4b42188e06cb224fbf
 
 | Surface / flow | State owner | Update / invalidation | Rendering and input |
 | --- | --- | --- | --- |
-| Navigator A1–A3, S1–S3 | Native shell + durable source/event read markers | Host generations; meaningful reply/request/failure/run activity | SLT virtual list with compact rows and stable source keys. Browse shows configured hubs first, a short pin shelf, and collapsed owner actions and a single collapsed Projects group. |
+| Navigator A1–A3, S1–S3 | Native shell + durable source/event read markers | Host generations; meaningful reply/request/failure/run activity | SLT virtual list with compact rows and stable source keys. The Threads panel shows configured hubs first, a short pin shelf, and collapsed owner actions and a single collapsed Projects group. |
 | Conversation A4, S4 | Native source-qualified projection; one writable pane per exact source | Exact snapshot/delta revision; reconnect resets projection base | SLT Markdown and scroll region; cached item revision and geometry; bounded excerpt; exact IDs retained |
 | Prompt A4–A5 | Conversation draft + SLT TextareaState | Human edits, 200ms durable save, source switch/exit flush | SLT focus; public indexed key consumption before textarea for command/send; plain Enter newline |
 | Models A4 | Native catalog and exact thread/provider selection | Native catalog revision and acknowledgement | Existing native review controls; defaults require a separate explicit action |
@@ -55,14 +57,14 @@ The active runtime is pinned `subinium/SuperLightTUI@d4537d74f4b42188e06cb224fbf
 | Supporting content B3 | Existing native source items | Source/content revision and excerpt flags, geometry and renderer process inputs | Separate SLT Markdown + TermiFlow flowcharts; unsupported/overflow preserves original source |
 | Recovery S6 | Client pending records + host durable receipt journal | Explicit original-ID reconciliation only | Matched acknowledgement; independent Stop; no automatic retries |
 
-Read state, native run state and settlement are separate. Source-qualified observed events survive lifecycle-only shells and restart; evicting an observation also expires its read markers conservatively. Open verifies a live source before recording its event as read, and never settles it. Running includes running/needs-input/failed even after reading. Browse shows open and running work with unread markers. Native and legacy pins keep their own source membership. Settled opens on demand. Host pagination and local ordering use meaningful activity, excluding shell `updatedAt`/token/tool churn. The compact shell cannot expose unseen mid-run replies it omits; it cannot be treated as a full transcript. Actual subagent counts come from `knownChildCount`, never the loaded-page length. Project inventory is bounded to 200 entries / 48 KiB of record content and reports whether it is incomplete.
+Read state, native run state and settlement are separate. Source-qualified observed events survive lifecycle-only shells and restart; evicting an observation also expires its read markers conservatively. Open verifies a live source before recording its event as read, and never settles it. Running includes running/needs-input/failed even after reading. The Threads panel shows open and running work with unread markers. Native and legacy pins keep their own source membership. Settled opens on demand. Host pagination and local ordering use meaningful activity, excluding shell `updatedAt`/token/tool churn. The compact shell cannot expose unseen mid-run replies it omits; it cannot be treated as a full transcript. Actual subagent counts come from `knownChildCount`, never the loaded-page length. Project inventory is bounded to 200 entries / 48 KiB of record content and reports whether it is incomplete.
 
 The focused editor's command layer uses public SLT `key_presses_when` and `consume_event(index)` after its named focus registration and before textarea. Unlike shortcut queries, that indexed API can consume owned Enter exclusively. Tests settle focus before checking plain Enter, every accepted modified Enter, command completion and literal paste. Rex can intercept keys before SLT; native key delivery remains a separate acceptance boundary.
 
 ## Rex interaction
 
 - The launcher sends direct process arguments to Rex. It checks the native session and block before focusing an existing writer by exact environment and thread. Tabs use `session.new_window`, splits use `session.new_split`, and floats use `session.new_layer`. [Server API](https://www.superlogical.com/rex/docs/automate/server-api)
-- A read-only Browse or Details float can coexist with the writer. Activity inspects the bounded authenticated projection. No companion view claims an editor or publishes a duplicate status record.
+- A read-only Threads or Details float can coexist with the writer. Activity inspects the bounded authenticated projection. No companion view claims an editor or publishes a duplicate status record.
 - SLT emits `OSC 7501` for the verified live source. It reports working, done, error, and typed blocked states for supported requests. The Rex client owns the status UI and notification policies. [Program status](https://www.superlogical.com/rex/docs/build/program-status)
 - Ctrl+Enter sends in the SLT pane. Cmd+Enter keeps its Rex action. The optional Fleet editing mode forwards Cmd+A and Cmd+C. [Fleet interaction](https://github.com/Xon333/fleet-terminal/blob/main/dotfiles/shared/rex/interaction.lua)
 

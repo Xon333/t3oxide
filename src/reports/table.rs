@@ -1,5 +1,6 @@
 //! Pane-width table layout shared by transcripts and reports.
-use super::{Context, Event, Options, Parser, Style, Tag, TagEnd, UnicodeWidthStr};
+use super::inline::Flow;
+use super::{Context, Event, LinkContext, Options, Parser, Style, Tag, TagEnd};
 
 fn table_rows(markdown: &str) -> Vec<Vec<&str>> {
     let mut rows = Vec::new();
@@ -18,42 +19,48 @@ fn table_rows(markdown: &str) -> Vec<Vec<&str>> {
 pub(super) enum Table {
     Grid(ratatui::text::Text<'static>),
     LinkedGrid {
-        rows: Vec<Vec<String>>,
+        rows: Vec<Vec<Flow>>,
         widths: Vec<usize>,
         align: Vec<pulldown_cmark::Alignment>,
     },
-    Records(Vec<Vec<String>>),
+    Records(Vec<Vec<Flow>>),
 }
 
 impl Table {
-    pub(super) fn prepare(markdown: &str, width: u32) -> Self {
-        let mut align = Vec::new();
-        let mut links = false;
-        for event in Parser::new_ext(markdown, Options::ENABLE_TABLES) {
-            match event {
-                Event::Start(Tag::Table(a)) => align = a,
-                Event::Start(Tag::Link { .. }) => links = true,
-                _ => {}
-            }
-        }
+    pub(super) fn prepare(markdown: &str, width: u32, context: &LinkContext) -> Self {
+        let align = Parser::new_ext(markdown, Options::ENABLE_TABLES)
+            .find_map(|event| {
+                if let Event::Start(Tag::Table(align)) = event {
+                    Some(align)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_default();
         let rows = table_rows(markdown);
         let columns = rows.iter().map(Vec::len).max().unwrap_or(0);
         let mut widths = vec![0; columns];
-        for row in &rows {
+        let mut links = false;
+        let flows = |width| {
+            rows.iter()
+                .map(|row| {
+                    row.iter()
+                        .map(|cell| Flow::prepare(cell, width, context))
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        };
+        let grid = flows(u32::MAX);
+        for row in &grid {
             for (index, cell) in row.iter().enumerate() {
-                let label = cell_label(cell);
-                widths[index] = widths[index].max(UnicodeWidthStr::width(label.as_str()));
+                widths[index] = widths[index].max(cell.width());
+                links |= cell.has_links();
             }
         }
         let natural = widths.iter().sum::<usize>() + columns * 3 + 1;
-        let owned_rows = || {
-            rows.iter()
-                .map(|row| row.iter().map(|s| s.to_string()).collect())
-                .collect()
-        };
         if links && natural <= width as usize {
             return Self::LinkedGrid {
-                rows: owned_rows(),
+                rows: grid,
                 widths,
                 align,
             };
@@ -61,14 +68,14 @@ impl Table {
         // If even short words would wrap into slivers, show one labelled field per line.
         let readable = widths.iter().map(|w| (*w).min(8)).sum::<usize>() + columns * 3 + 1;
         if links || readable > width as usize {
-            return Self::Records(owned_rows());
+            return Self::Records(flows(width.saturating_sub(1).max(1)));
         }
         let options = tui_markdown::Options::new(TableStyles)
             .table_width(u16::try_from(width).unwrap_or(u16::MAX))
             .table_row_dividers(natural > width as usize);
         let text = tui_markdown::from_str_with_options(markdown, &options);
         if text.width() > width as usize {
-            Self::Records(owned_rows())
+            Self::Records(flows(width.saturating_sub(1).max(1)))
         } else {
             let lines = text
                 .lines
@@ -95,7 +102,7 @@ impl Table {
                 if let Some(header) = rows.first() {
                     if rows.len() == 1 {
                         for cell in header {
-                            ctx.markdown(cell);
+                            cell.draw(ctx);
                         }
                     }
                     for (i, row) in rows.iter().skip(1).enumerate() {
@@ -103,11 +110,9 @@ impl Table {
                             ctx.text(" ");
                         }
                         for (label, cell) in header.iter().zip(row) {
-                            if !label.is_empty() {
-                                ctx.markdown(label);
-                            }
+                            label.draw(ctx);
                             ctx.container().pl(1).w(width).col(|ctx| {
-                                ctx.markdown(cell);
+                                cell.draw(ctx);
                             });
                         }
                     }
@@ -121,7 +126,7 @@ impl Table {
                 for (index, row) in rows.iter().enumerate() {
                     ctx.row(|ctx| {
                         for (col, cell) in row.iter().enumerate() {
-                            let space = widths[col].saturating_sub(cell_label(cell).width());
+                            let space = widths[col].saturating_sub(cell.width());
                             let pad = match align.get(col) {
                                 Some(pulldown_cmark::Alignment::Right) => space,
                                 Some(pulldown_cmark::Alignment::Center) => space / 2,
@@ -131,7 +136,7 @@ impl Table {
                                 .w(widths[col] as u32 + 3)
                                 .pl(pad as u32 + 1)
                                 .col(|ctx| {
-                                    ctx.markdown(cell);
+                                    cell.draw(ctx);
                                 });
                         }
                     });
@@ -143,17 +148,6 @@ impl Table {
             }
         }
     }
-}
-fn cell_label(cell: &str) -> String {
-    Parser::new(cell)
-        .filter_map(|event| match event {
-            Event::Text(text) | Event::Code(text) => Some(text),
-            _ => None,
-        })
-        .fold(String::new(), |mut value, text| {
-            value.push_str(&text);
-            value
-        })
 }
 fn draw_grid(ctx: &mut Context, text: &ratatui::text::Text<'_>) {
     use ratatui::style::Modifier;

@@ -1,3 +1,61 @@
+# Launcher queues and transcript controls
+
+The ARM64 release passed 227 Rust tests, 287 Node tests and five Python tests.
+Formatting, strict Clippy and rustdoc passed. The loopback test covered all
+12 crash and recovery cases for Stop, approval and question operations.
+
+All 31 SLT terminal checks and the Slice 2 terminal suite passed. Synthetic
+frames covered the eight-pin shelf, parent counts, environment icons, header
+colors, seven local calendar days and snooze countdowns. The PR fixture
+showed an authored PR with zero waiting reviews. It also checked CI status,
+six visible merges, cached results and the cold offline state.
+
+With two connected read-only profiles, the release showed five pins by
+default. Each expanded Active agents row matched a top-level T3 source.
+The live PR panel showed green open rows and six purple merged rows after
+expansion. The schedules strip and snoozed drawer used native next-run and
+wake times.
+
+Three annotated question titles matched pending, nonblocking requests on
+one host. Each belonged to a completed subagent with no live run. The other
+host had no match. The launcher showed zero owner questions. The captures
+contain titles and labels, so the exact historical request IDs remain unknown.
+The annotated watch-PR card exposed one clickable URL and an ellipsis.
+The adjacent tool card expanded with its own chevron.
+
+# Launcher, conversation and Scratchpad polish
+
+The macOS ARM64 release passed 220 Rust tests, 284 Node tests and five Python
+tests. Formatting, strict Clippy and rustdoc passed. The loopback fixture
+verified the native handshake and durable recovery across four crash points
+for Stop, approval and question operations.
+
+All 31 SLT terminal checks and the separate Slice 2 suite passed. They
+checked panel grouping, keyboard and
+pointer actions, focus hints, collapsed Browse, the slash popup, question
+choices and the viewport row after Expand and Fold. Transcript fixtures
+checked wrapped Markdown and exact OSC 8 destinations for native threads,
+configured thread web links, GitHub links and files.
+
+With two connected read-only environments, the Launcher showed four active
+pins. Their identities and order matched T3. The other native pin markers
+belonged to nested subagents. Fixtures also covered archived, deleted,
+settled, snoozed and delegated threads. A linked parent beyond the first
+page still hid its delegate from the shelf.
+
+Connected terminal frames covered the Launcher, Scratchpad, conversation,
+slash popup and a live question form. The question stayed unanswered.
+A separate Rex session rendered the Scratchpad float. Its terminal capture
+contained the configured thread web destination, a pull request URL and a
+file URI. The native Quick Look action accepted the request. The preview
+window itself was outside the background-session capture.
+
+# Initial queue and shared Scratchpad
+
+The initial Slice 2 PTY fixture opened the last of 36 pins, followed
+source-qualified hub links, restored a dashboard draft in a separate
+Scratchpad process and exercised cached results and a cold offline start.
+
 # Launcher and native thread cards
 
 On M1 Pro, all 191 Rust tests passed. Formatting, strict Clippy and rustdoc

@@ -86,7 +86,9 @@ mod old_writer {
         // express the `CSI 4:Nm` subparameters or the `SGR 58`/`59` underline
         // color reliably (its discriminants collide on these terminals).
         if new.modifiers.contains(Modifiers::UNDERLINE)
-            && (old.underline_style != new.underline_style || added.contains(Modifiers::UNDERLINE))
+            && (old.underline_style != new.underline_style
+                || (added.contains(Modifiers::UNDERLINE)
+                    && new.underline_style != UnderlineStyle::Straight))
         {
             write!(w, "\x1b[4:{}m", underline_style_param(new.underline_style))?;
         }
@@ -330,6 +332,9 @@ fn reference_flush_rows(
                 // SGR sequence exactly matching the per-cell flush.
                 has_updates = true;
 
+                if active_link.is_some() && active_link != cell_link {
+                    queue!(stdout, Print("\x1b]8;;\x1b\\"))?;
+                }
                 let start_x = if uncertain { x.saturating_add(1) } else { x };
                 let need_move = last_cursor.is_none_or(|(lx, ly)| lx != start_x || ly != abs_y);
                 if need_move {
@@ -357,12 +362,10 @@ fn reference_flush_rows(
                         // Emit the OSC 8 open in three borrowed `Print`s instead
                         // of `format!`ing a throwaway `String` per link-state
                         // change (issue #269). The byte stream is identical to
-                        // `"\x1b]8;;{url}\x07"`.
+                        // `"\x1b]8;;{url}\x1b\\"`.
                         queue!(stdout, Print("\x1b]8;;"))?;
                         queue!(stdout, Print(url))?;
-                        queue!(stdout, Print("\x07"))?;
-                    } else {
-                        queue!(stdout, Print("\x1b]8;;\x07"))?;
+                        queue!(stdout, Print("\x1b\\"))?;
                     }
                     active_link = cell_link;
                 }
@@ -403,7 +406,7 @@ fn reference_flush_rows(
 
     if has_updates {
         if active_link.is_some() {
-            queue!(stdout, Print("\x1b]8;;\x07"))?;
+            queue!(stdout, Print("\x1b]8;;\x1b\\"))?;
         }
         queue!(stdout, ResetColor)?;
     }
@@ -595,7 +598,7 @@ mod differential {
         .unwrap();
         let text = String::from_utf8_lossy(&fast);
         assert!(
-            text.contains("\x1b]8;;https://example.com\x07link"),
+            text.contains("\x1b]8;;https://example.com\x1b\\link"),
             "{text:?}"
         );
         assert!(text.contains("abc"), "{text:?}");

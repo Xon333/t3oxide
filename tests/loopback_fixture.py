@@ -185,7 +185,7 @@ async def main():
             args = ['node', str(ROOT / 'tests/recovery-driver.mjs'), '--cut-id', cut_id, '--cut-at', cut_at] if cut_id else ['node', str(ROOT / 'adapter/main.mjs')]
             return await asyncio.create_subprocess_exec(*args, '--config', str(config),
                 stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        process = await launch()
+        process = None
         async def until(predicate):
             async def read():
                 nonlocal current
@@ -230,8 +230,13 @@ async def main():
             process.stdin.close()
             await asyncio.wait_for(process.wait(), 4)
             assert process.returncode == 0
-        try:
+        async def start(cut_id=None, cut_at=None):
+            nonlocal process
+            process = await launch(cut_id, cut_at)
             assert (await request('hello'))['environmentId'] == 'env-a'
+
+        try:
+            await start()
             browse = await request('list', browsePriority=True, lifecycle='all', includeChildren=True,
                                    includeThreadId='idle-pin')
             browse_rows = {row['id']: row for row in browse['threads']}
@@ -277,7 +282,7 @@ async def main():
             assert historical['items'][0]['text'] == 'Older page'
             assert historical['state'] == 'historical' and not historical['live']
             await close()
-            process = await launch()
+            await start()
             await request('send', id='persistent-send', threadId='thread-a', message='Task', mode='auto')
             assert state['effects'] == 3, 'Restart retry duplicated a durable command'
             await close()
@@ -307,7 +312,10 @@ async def main():
                     action = dict(v=1, id=cid, op=actual_op, environmentId='env-a', **fields)
                     effects_before = state['effects']
                     state['drop_ack_for'] = cid if cut == 'before-ack' else None
-                    process = await launch() if cut == 'before-ack' else await launch(cid, cut)
+                    if cut == 'before-ack':
+                        await start()
+                    else:
+                        await start(cid, cut)
                     process.stdin.write((json.dumps(action) + '\n').encode())
                     await process.stdin.drain()
                     if cut == 'before-ack':
@@ -328,7 +336,7 @@ async def main():
                         projection['runtimeRequests'] = [{'id': 'later-request', 'status': 'pending',
                             'responseCapability': {'type': 'live', 'providerSessionId': 'fixture'}}]
                     dispatches_before = state['dispatches']
-                    process = await launch()
+                    await start()
                     result = await request(actual_op, id=cid, **fields)
                     assert isinstance(result['sequence'], int)
                     assert state['effects'] == effects_before + 1
@@ -338,7 +346,7 @@ async def main():
                         assert projection['runtimeRequests'][0]['status'] == 'pending'
                     # Conflicting same-ID retries must fail even in a new helper.
                     await close()
-                    process = await launch()
+                    await start()
                     conflict = dict(action, threadId='different-thread')
                     process.stdin.write((json.dumps(conflict) + '\n').encode())
                     await process.stdin.drain()
@@ -350,7 +358,7 @@ async def main():
             assert TOKEN.encode() not in b''.join(captured)
             print('Loopback fixture passed: real HTTP/WS/stdio plus SIGKILL before dispatch, before upstream ACK, after upstream ACK, and after durable ACK for Stop/approval/question; exact fresh-helper retries, conflict rejection, no new-run/request effect, no token output.')
         finally:
-            if process.returncode is None:
+            if process is not None and process.returncode is None:
                 process.kill()
                 await process.wait()
             await runner.cleanup()

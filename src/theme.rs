@@ -1,7 +1,8 @@
 //! Terminal palette, built-in presets and local theme overrides.
 use anyhow::{Context as _, Result, anyhow, bail};
-use slt::{ButtonVariant, Color, Context, SyntaxPalette, Theme, WidgetColors};
+use slt::{Color, Context, SyntaxPalette, Theme};
 use std::{collections::BTreeMap, path::Path, str::FromStr};
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Choice {
@@ -118,7 +119,6 @@ fn preset(base: Theme) -> Theme {
 
 fn rex_native() -> Theme {
     // Let Rex supply the default canvas and resolve the ANSI foreground slots.
-    let raised = Color::Rgb(31, 34, 39);
     Theme::builder()
         .primary(Color::LightCyan)
         .secondary(Color::LightBlue)
@@ -133,9 +133,9 @@ fn rex_native() -> Theme {
         .selected_bg(Color::Reset)
         .selected_fg(Color::Reset)
         .selection_bg(Color::DarkGray)
-        .surface(raised)
+        .surface(Color::Reset)
         .surface_hover(Color::Reset)
-        .surface_text(Color::LightWhite)
+        .surface_text(Color::Reset)
         .syntax(SyntaxPalette {
             keyword: Color::Magenta,
             string: Color::Green,
@@ -150,27 +150,36 @@ fn rex_native() -> Theme {
         .build()
 }
 
+/// Keep floating cards distinct when Rex owns the canvas and ANSI palette.
+pub(crate) fn floating_card_theme(mut theme: Theme) -> Theme {
+    if theme.bg == Color::Reset && theme.surface == Color::Reset {
+        theme.surface = Color::Black;
+        theme.surface_text = Color::LightWhite;
+        theme.text = Color::White;
+        theme.selected_fg = Color::LightWhite;
+        theme.selected_bg = theme.surface;
+        theme.surface_hover = theme.surface;
+    }
+    theme
+}
+
+/// Measure the visible label and both cells of SLT button padding.
+pub(crate) fn surface_button_width(label: &str) -> usize {
+    label.width() + 2
+}
+
+/// Draw a compact, focusable action on the current terminal canvas.
 pub(crate) fn surface_button(ctx: &mut Context, label: &str, color: Color) -> bool {
-    let theme = *ctx.theme();
-    let button = ctx.button(label);
-    let colors = WidgetColors {
-        bg: Some(if theme.selected_bg == Color::Reset {
-            theme.bg
-        } else {
-            theme.surface
-        }),
-        fg: Some(if button.hovered {
-            theme.selected_fg
-        } else {
-            color
-        }),
-        accent: Some(theme.surface_hover),
-        ..WidgetColors::default()
-    };
-    button
-        .variant(ButtonVariant::Primary)
-        .colors(&colors)
-        .clicked
+    let (hint, caption) = label
+        .split_once(' ')
+        .filter(|(hint, _)| {
+            matches!(
+                *hint,
+                "F1" | "F2" | "F3" | "F4" | "F5" | "/" | "?" | "^⏎" | "⌘B"
+            )
+        })
+        .unwrap_or(("", label));
+    ctx.inline_button(hint, caption, color).clicked
 }
 
 fn custom(path: &Path) -> Result<Theme> {
@@ -204,4 +213,54 @@ fn custom(path: &Path) -> Result<Theme> {
             .with_context(|| format!("invalid color for {role}"))?;
     }
     Ok(theme)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use slt::{EventBuilder, KeyCode, TestBackend};
+
+    #[test]
+    fn button_hits_cover_keycap_label_and_padding_only() {
+        let mut backend = TestBackend::new(23, 3);
+        let label = "^⏎ Run";
+        let draw = |ctx: &mut Context| {
+            let mut fired = (false, false);
+            ctx.container().gap(1).row(|ctx| {
+                fired.0 = surface_button(ctx, label, ctx.theme().primary);
+                fired.1 = surface_button(ctx, "Backlog", ctx.theme().primary);
+            });
+            fired
+        };
+        backend.render(|ctx| {
+            assert_eq!(draw(ctx), (false, false));
+        });
+        let (x, y) = backend
+            .find_text(label)
+            .expect("keycap and action are visible");
+        assert_eq!(x, 1, "leading padding occupies one cell");
+        backend.assert_styled_contains("^⏎", |s| s.modifiers.contains(slt::Modifiers::DIM));
+        backend.assert_styled_contains("Run", |s| !s.modifiers.contains(slt::Modifiers::DIM));
+        backend.assert_not_contains("[ ^⏎ Run ]");
+        let edge = surface_button_width(label) as u32;
+        for (column, expected) in [
+            (0, (true, false)),
+            (edge - 1, (true, false)),
+            (edge, (false, false)),
+            (edge + 1, (false, true)),
+        ] {
+            backend.run_with_events(EventBuilder::new().click(column, y).build(), |ctx| {
+                assert_eq!(draw(ctx), expected, "click at column {column}");
+            });
+        }
+        for code in [KeyCode::Enter, KeyCode::Char(' ')] {
+            backend.run_with_events(EventBuilder::new().key_code(code).build(), |ctx| {
+                assert_eq!(
+                    draw(ctx),
+                    (false, true),
+                    "focused button activates from the keyboard"
+                );
+            });
+        }
+    }
 }

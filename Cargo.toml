@@ -23,7 +23,7 @@ slt = { package = "superlighttui", path = "vendor/superlighttui", version = "=0.
 tokio = { version = "1", features = ["macros", "rt", "signal", "sync", "time"] }
 tempfile = "3.23"
 termiflow = { git = "https://github.com/dnvt/termiflow", rev = "cdd62fe1717aad26fe53ca1b0ad07454aa4f0e76", version = "=0.2.9" }
-time = { version = "0.3", features = ["parsing", "formatting"] }
+time = { version = "0.3", features = ["parsing", "formatting", "local-offset"] }
 tui-markdown = { version = "=0.3.13", default-features = false }
 unicode-segmentation = "1.12"
 unicode-width = "0.2"

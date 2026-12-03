@@ -1,6 +1,7 @@
 //! Frame data shared by the controller and SLT terminal.
 
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
@@ -23,7 +24,7 @@ pub struct View {
     pub loading: bool,
     pub lane: String,
     pub rows: Arc<[ThreadView]>,
-    pub environments: Vec<(String, bool)>,
+    pub environments: Vec<EnvironmentStatus>,
     pub browse_incomplete: bool,
     pub selected: usize,
     pub messages: Arc<[MessageView]>,
@@ -36,6 +37,52 @@ pub struct View {
     pub pending: usize,
 }
 
+#[derive(Clone, Debug)]
+pub struct EnvironmentStatus {
+    pub label: String,
+    pub badge: String,
+    pub online: bool,
+}
+
+/// A read-only queue row, keyed by its native URL or source-qualified schedule ID.
+#[derive(Clone, Debug)]
+pub(crate) struct QueueRow {
+    pub key: String,
+    pub title: String,
+    pub meta: String,
+    pub detail: String,
+    pub pr: Option<PullRequestRow>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PullRequestRow {
+    pub number: u64,
+    pub repository: String,
+    pub ci: Option<crate::github_queue::CiStatus>,
+}
+
+/// A schedule row and its next runnable occurrence, if known.
+#[derive(Clone, Debug)]
+pub(crate) struct ScheduleRow {
+    pub row: QueueRow,
+    pub next_run_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DashboardQueue {
+    pub reviews: Vec<QueueRow>,
+    pub authored_open: Vec<QueueRow>,
+    pub failures: Vec<QueueRow>,
+    pub merged: Vec<QueueRow>,
+    pub schedules: Vec<ScheduleRow>,
+    pub review_count: Option<u64>,
+    pub authored_open_count: Option<u64>,
+    pub merged_total: Option<u64>,
+    pub github_status: String,
+    pub schedule_count: Option<usize>,
+    pub schedules_status: String,
+}
+
 /// Stable source shared by conversation tabs and actual human requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Source {
@@ -43,6 +90,7 @@ pub struct Source {
     pub thread: String,
     pub environment: String,
     pub environment_label: String,
+    pub environment_badge: String,
     pub project_id: String,
     pub project: String,
 }
@@ -65,6 +113,8 @@ pub struct ThreadView {
     pub project_host_badge: bool,
     pub needs_you: bool,
     pub working: bool,
+    pub subagent_count: u64,
+    pub snooze_wake_at: Option<OffsetDateTime>,
     pub action_label: String,
     pub section: String,
 }
@@ -72,6 +122,7 @@ pub struct ThreadView {
 #[derive(Clone, Debug, Default)]
 pub struct MessageView {
     pub key: String,
+    pub(crate) links: crate::reports::LinkContext,
     pub role: String,
     pub card: Option<NativeCard>,
     pub time: Option<String>,
@@ -115,6 +166,7 @@ pub struct Modal {
     pub multiline: bool,
     pub footer: String,
     pub action_stamp: u64,
+    pub question: bool,
 }
 
 #[derive(Clone, Debug, Default)]

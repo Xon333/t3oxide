@@ -4,7 +4,7 @@ A native terminal workspace for T3 Code. Keep conversations open side by side in
 
 [Install](NATIVE.md) · [Build and connect](#build-and-connect) · [Work in Rex](#work-in-rex) · [Shortcuts](docs/shortcuts.md)
 
-![t3oxide with the Rex Native theme, pinned hubs at the top of Browse, and two Rex tabs with sample conversations](docs/screenshots/rex-native/rex-window.png)
+![t3oxide with the Rex Native theme, pinned hubs at the top of Threads, and two Rex tabs with sample conversations](docs/screenshots/rex-native/rex-window.png)
 
 T3 Code owns runs and orchestration. t3oxide provides the Rust terminal client. SLT v0.26.0 handles terminal input and rendering, and the Node adapter connects the client to native T3 data and durable operations.
 
@@ -22,17 +22,23 @@ Use a current stable Rust toolchain (declared minimum 1.92), existing environmen
 
 ## Work in Rex
 
-`t3oxide rex` opens or reuses the dedicated local Rex session. Use `--session` to name another workspace, `--client` to select a Rex display explicitly, and `--placement split|float` to choose where a conversation opens. Browse and Switch open native tabs. Selecting an already writable source focuses its existing pane by environment and thread ID. Rex owns tab placement, splits, floats, focus and close.
+`t3oxide rex` opens or reuses the dedicated local Rex session. Use `--session` to name another workspace, `--client` to select a Rex display explicitly, and `--placement split|float` to choose where a conversation opens. Threads and Switch open native tabs. Selecting an already writable source focuses its existing pane by environment and thread ID. Rex owns tab placement, splits, floats, focus and close.
 
-The launcher shows environment status, hubs, pins, active agents and a queue of native questions, approvals and reviews. Wide terminals put the queue on the right. Select a row to open its conversation. Press `/` to find a thread or `?` for keyboard help. The launcher refreshes the first loaded metadata page once a minute while idle. Requests on inactive threads with more than 14 days since their last known native activity stay available in the request list.
+The Launcher shows online environments and live counts above the queue. Pins and running agents share the left column. The right column shows open requests and your open PRs with CI status. Expand **Recently merged** for up to six recent merges. The seven-day strip groups enabled schedules by their next known run. Expand **Snoozed** for thread wake times. Select a queue row for details. Press `/` to find a thread, `?` outside an editor for help, or F8 while typing. The launcher refreshes about once a minute. Ctrl+R refreshes it on demand.
 
-Browse starts with pinned hubs and up to three other pinned threads. Expand **More pins** or **Needs you** to see the remaining loaded pins or attention rows. Expand **Projects** to see individual project groups. Needs you shows native questions, approvals, child requests and plans awaiting review. A failed run stays in its project unless it also has an open action. Native pins keep T3 shelf order, and legacy navigation pins follow them. Point `T3OXIDE_HUB_ROUTING` at Fleet's existing manifest or place `hub-routing.json` alongside the profiles to give known hubs their own shelf. Host labels disambiguate equal titles.
+GitHub reads use the local `gh` login. Set `T3OXIDE_GITHUB_REPO=owner/repo` to limit the scope. The queue keeps up to 25 rows per category. If a refresh fails, the open pane can still show its cached rows. A dash in the header marks an unknown count. A host without schedule support shows its status in the queue.
 
-The transcript and composer stay primary at 60 columns and below. F3 opens Browse. F4 opens Details with one copy action for exact source identifiers. F5 opens Activity. In Rex these views use read-only native floats. The standalone terminal uses in-pane sheets and menus. Rex uses OSC 7501 records for working, needed input, completion and failure. Rex display preferences govern badges, its activity overlay and banners.
+The scratchpad under the launcher shares one draft and local backlog across tabs and hubs that use the same state file. Open **Scratchpad** to expand it, or run `t3oxide rex --placement float --view scratchpad`. Press Cmd+B in the expanded Scratchpad to view the local backlog. Type a note and press Ctrl+Enter or **Run**, then **Capture locally**. Use `/backlog` for saved notes, `/pr open`, `/pr ci` or `/pr merged` for pull requests, `/find words` to search threads, and `/open t3-thread://v2/ENV/THREAD` to follow an exact link.
+
+Requests on inactive threads with more than 14 days since their last known native activity stay available in the request list.
+
+The Threads panel starts with pinned hubs and up to eight other pinned threads. Expand **More pins** or **Needs you** to see the remaining loaded pins or attention rows. Expand **Projects** to see individual project groups. Needs you shows native questions, approvals, child requests and plans awaiting review. A failed run stays in its project unless it also has an open action. Pins follow the native T3 shelf order. The active shelf skips archived, deleted, settled and snoozed conversations. Subagents appear under their parents. Legacy navigation tags remain available through their own actions. Point `T3OXIDE_HUB_ROUTING` at Fleet's existing manifest or place `hub-routing.json` alongside the profiles to give known hubs their own shelf. Environment icons distinguish equal titles.
+
+The transcript and composer stay primary at 60 columns and below. The Threads panel starts closed in a conversation. F3 toggles it. F4 opens Details with one copy action for exact source identifiers. F5 opens Activity. In Rex, Details and Activity use read-only native floats. The standalone terminal uses in-pane sheets and menus. Rex uses OSC 7501 records for working, needed input, completion and failure. Rex display preferences govern badges, its activity overlay and banners.
 
 In conversations, tool calls fold into expandable cards. Delegate, request, handoff, pull request and diff cards use the structured records supplied by the companion. Open a pending request card to review the current native offer.
 
-Activate a Markdown thread link to open its conversation in a Rex tab. An existing writable pane takes focus. In a standalone terminal, the conversation opens in the current view. Transcript times use UTC when the native item includes a timestamp. Wide tables preserve column alignment. Narrow tables can show fields under their column labels.
+Activate a Markdown thread link to open its conversation in a Rex tab. An existing writable pane takes focus. In a standalone terminal, the conversation opens in the current view. Rex can preview file and web links with Cmd+Y. A thread link also carries a browser destination when its environment has a configured `webURL`. Relative Markdown file links use the conversation’s worktree or project directory. Transcript times use local time when the native item includes a timestamp. Wide tables preserve column alignment. Narrow tables can show fields under their column labels.
 
 Rex Native uses the host terminal's foreground, background and ANSI colors. Use **Actions → Theme** to switch to Violet, Cyan, Lime or [Custom](NATIVE.md#themes). The choice applies at once and new panes reuse it.
 

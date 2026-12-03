@@ -72,7 +72,7 @@ The oldest verified companion release is installer build `4d11b0cfabafe6c3`.
 The handshake checks companion protocol 1, orchestration protocol 2, the
 configured environment ID and a boolean write policy. Later builds can
 connect if they also offer inclusive thread lists and read cancellation.
-Browse validates project inventory when it loads. The handshake's
+The Threads panel validates project inventory when it loads. The handshake's
 `adapterRevision` identifies source. The installer computes a separate package hash.
 Saved-data support is independent of the host handshake.
 [State formats and recovery](docs/state-recovery.md)

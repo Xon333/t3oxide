@@ -71,7 +71,15 @@ export class Rpc {
       if (frame.exit?._tag === 'Success') p.resolve(frame.exit.value);
       else {
         // Deliberately do not forward arbitrary error payloads or stack traces.
-        const fail = Array.isArray(frame.exit?.cause) ? frame.exit.cause.find(c => c._tag === 'Fail') : null;
+        const cause = Array.isArray(frame.exit?.cause) ? frame.exit.cause : [];
+        // T3's RPC server returns a request-scoped Die when an older release
+        // does not register an optional stream. Keep mutation errors unchanged.
+        if (p.tag === 'scheduledTasks.subscribe' && cause.some(c =>
+          c?._tag === 'Die' && c.defect === 'Unknown request tag: scheduledTasks.subscribe')) {
+          p.reject(new Fault('unsupported', 'T3 does not support the scheduled tasks read.'));
+          return;
+        }
+        const fail = cause.find(c => c?._tag === 'Fail');
         p.reject(fail ? new Fault('upstream_rejected', typeof fail.error?.message === 'string' ? fail.error.message.slice(0,600) : 'T3 rejected this operation.') :
           new Fault('incompatible', 'Malformed or failed acknowledgement; command acceptance is unknown.', true));
       }
@@ -88,7 +96,7 @@ export class Rpc {
     // The owner can attach its handler after a synchronous socket failure.
     // Keep the original rejecting promise so callers still observe the failure.
     promise.catch(() => {});
-    const p = { resolve, reject, onValue, timer: null, subscription: Boolean(onValue) && tag === 'orchestration.subscribeThread' };
+    const p = { tag, resolve, reject, onValue, timer: null, subscription: Boolean(onValue) && tag === 'orchestration.subscribeThread' };
     this.pending.set(id, p);
     if (!onValue || p.subscription) p.timer = setTimeout(() => {
       if (this.pending.get(id) !== p) return;
@@ -135,12 +143,14 @@ export class Rpc {
   close() { this.terminate(new Fault('closed', 'Connection closed.', true)); }
 }
 
-export async function connectSocket(url, onClose, WebSocketClass = WebSocket) {
+export async function connectSocket(url, onClose, WebSocketClass = WebSocket, signal) {
+  if (signal?.aborted) throw new Fault('cancelled', 'T3 WebSocket open was cancelled.');
   const socket = new WebSocketClass(url);
   const rpc = await new Promise((resolve, reject) => {
     let settled = false;
     const cleanup = () => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', aborted);
       socket.removeEventListener('open', opened);
       socket.removeEventListener('error', failed);
       socket.removeEventListener('close', failed);
@@ -156,7 +166,9 @@ export async function connectSocket(url, onClose, WebSocketClass = WebSocket) {
       settled = true; cleanup(); resolve(new Rpc(socket, onClose));
     };
     const failed = () => fail(new Fault('disconnected', 'T3 WebSocket could not connect.'));
+    const aborted = () => fail(new Fault('cancelled', 'T3 WebSocket open was cancelled.'));
     const timer = setTimeout(() => fail(new Fault('timeout', 'T3 WebSocket did not open.')), 15000);
+    signal?.addEventListener('abort', aborted, {once:true});
     socket.addEventListener('open', opened);
     socket.addEventListener('error', failed);
     socket.addEventListener('close', failed);

@@ -328,6 +328,7 @@ impl Connection {
                 op,
                 "hello"
                     | "list"
+                    | "scheduled-tasks"
                     | "watch"
                     | "history"
                     | "models"

@@ -50,7 +50,7 @@ impl App {
     pub(super) fn run_slt(mut self) -> Result<()> {
         if matches!(
             self.args.rex_view,
-            PaneView::Conversation | PaneView::Browse
+            PaneView::Conversation | PaneView::Browse | PaneView::Scratchpad
         ) {
             self.refresh(false, false)?;
         }
@@ -103,19 +103,31 @@ impl App {
                 .idle_redraw(false)
                 .max_fps(60);
             let dashboard_interval = Duration::from_secs(60);
+            let repo = std::env::var_os("T3OXIDE_GITHUB_REPO")
+                .map(|value| value.to_string_lossy().into_owned());
+            let mut github = crate::github_queue::GithubQueue::new(
+                repo.as_deref().filter(|value| !value.is_empty()),
+            );
+            let mut schedules_changed = true;
+            let mut schedule_scope = None;
+            let mut next_github_refresh = Instant::now();
             let mut next_dashboard_refresh = Instant::now() + dashboard_interval;
             let session = runtime.block_on(async {
                 let run =
                     ::slt::run_async_with(config, move |ui, events: &mut Vec<Background>| {
                         let app = controller.app();
+                        schedules_changed |= events
+                            .iter()
+                            .any(|e| matches!(e, Background::ScheduledTasks { .. }));
                         for event in events.drain(..) {
                             if let Err(error) = app.handle(event) {
                                 app.error(error);
                             }
                         }
-                        if app.quit {
-                            ui.quit();
-                            return;
+                        match app.snooze_wake_delay(time::OffsetDateTime::now_utc()) {
+                            Ok(Some(delay)) => ui.request_frame_after(delay),
+                            Ok(None) => {}
+                            Err(error) => app.error(error),
                         }
                         if app
                             .save_at
@@ -146,15 +158,65 @@ impl App {
                             state
                         });
                         let mut surface = std::mem::take(state.get_mut(ui));
-                        if app.args.rex_view == PaneView::Conversation
-                            && app.active.is_none()
+                        if app.quit {
+                            ui.quit();
+                            return;
+                        }
+                        // Keep the draft in the controller between frames so teardown can flush
+                        // the last edit even if the terminal closes without another callback.
+                        std::mem::swap(&mut surface.scratchpad.session, &mut app.scratchpad);
+                        let launcher = matches!(
+                            app.args.rex_view,
+                            PaneView::Conversation | PaneView::Scratchpad
+                        ) && app.active.is_none()
                             && app.lane == "Browse"
                             && app.filter.is_empty()
                             && !app.server_search
                             && app.dialog.is_none()
                             && !surface.browse_open
-                            && !surface.attention_mode
-                        {
+                            && !surface.attention_mode;
+                        if launcher {
+                            surface.scratchpad.float_available = rex::is_available();
+                            if let Ok(Some(delay)) = surface
+                                .scratchpad
+                                .tick(&app.state)
+                                .map_err(|error| app.error(error))
+                            {
+                                ui.request_frame_after(delay);
+                            }
+                            if std::mem::take(&mut schedules_changed) || schedule_scope != app.scope
+                            {
+                                app.update_dashboard_schedules(&mut surface.queue);
+                                schedule_scope = app.scope;
+                            }
+                            match &mut github {
+                                Ok(queue) => {
+                                    if queue.poll() {
+                                        surface.queue.update_github(queue);
+                                    }
+                                    if Instant::now() >= next_github_refresh
+                                        && !queue.is_refreshing()
+                                    {
+                                        let tx = app.tx.clone();
+                                        let started = queue.refresh(move || {
+                                            let _ = tx.send(Background::GithubReady);
+                                        });
+                                        if !started {
+                                            surface.queue.update_github(queue);
+                                        } else if surface.queue.review_count.is_none() {
+                                            surface.queue.github_status = "Checking GitHub…".into();
+                                        }
+                                        next_github_refresh = Instant::now() + dashboard_interval;
+                                    }
+                                    if !queue.is_refreshing() {
+                                        ui.request_frame_after(
+                                            next_github_refresh
+                                                .saturating_duration_since(Instant::now()),
+                                        );
+                                    }
+                                }
+                                Err(error) => surface.queue.github_status = error.to_string(),
+                            }
                             let now = Instant::now();
                             if now >= next_dashboard_refresh {
                                 for profile in 0..app.hosts.len() {
@@ -205,6 +267,17 @@ impl App {
                             ui.request_frame();
                         }
                         for action in actions {
+                            if launcher
+                                && matches!(&action, Action::Command(name) if name == "refresh")
+                            {
+                                next_github_refresh = Instant::now();
+                            }
+                            if !matches!(&action, Action::Scratchpad(_))
+                                && let Err(error) = surface.scratchpad.flush(&app.state)
+                            {
+                                app.error(error);
+                                continue;
+                            }
                             if let Err(error) = app.surface_action(action, &mut surface) {
                                 app.error(error);
                             }
@@ -217,6 +290,7 @@ impl App {
                         if let Some(text) = app.clipboard_request.take() {
                             ui.copy_to_clipboard(text);
                         }
+                        std::mem::swap(&mut surface.scratchpad.session, &mut app.scratchpad);
                         *state.get_mut(ui) = surface;
                         if let Some(deadline) =
                             app.save_at.into_iter().chain(app.form_save_at).min()
@@ -279,6 +353,7 @@ impl App {
                 self.error(error);
             }
         };
+        let scratchpad = self.scratchpad.flush(&self.state);
         let form = self.preserve_open_form();
         let draft = self.flush_draft();
         let ui = self.save_ui();
@@ -289,6 +364,7 @@ impl App {
         if let Some(connection) = self.read_connection.take() {
             connection.close();
         }
+        scratchpad?;
         outcome?;
         form?;
         draft?;
@@ -373,7 +449,7 @@ impl App {
         let mut choices: Vec<_> = matches
             .into_iter()
             .map(|(_, _, row)| {
-                let environment = &self.environments[row.profile];
+                let badge = self.environment_badge(row.profile);
                 let mut choice = Choice::new(
                     if row.title.is_empty() {
                         "Untitled conversation".into()
@@ -381,7 +457,7 @@ impl App {
                         row.title.clone()
                     },
                     if title_hosts.get(row.title.as_str()) == Some(&None) {
-                        [row.project.as_str(), environment.label.as_str()]
+                        [row.project.as_str(), badge.as_str()]
                             .into_iter()
                             .filter(|part| !part.is_empty())
                             .collect::<Vec<_>>()
@@ -421,7 +497,7 @@ impl App {
         });
         for source in projects {
             let env = &self.environments[source.profile];
-            choices.push(Choice::new(source.project, env.label.clone(), Intent::Workspace(workspace::WorkspaceAction::SearchScope(Some(
+            choices.push(Choice::new(source.project, source.environment_badge, Intent::Workspace(workspace::WorkspaceAction::SearchScope(Some(
                 json!({"profileId":env.id,"environmentId":env.environment_id,"projectId":source.project_id})
             )))));
         }
@@ -440,6 +516,28 @@ impl App {
         self.menu("Search · project", "", choices);
     }
 
+    pub(super) fn environment_badge(&self, profile: usize) -> String {
+        let remote = self.environments[profile].ssh_destination.is_some();
+        let symbol = if remote { "☁" } else { "▣" };
+        let same_route = |env: &crate::config::Environment| env.ssh_destination.is_some() == remote;
+        if self
+            .environments
+            .iter()
+            .filter(|env| same_route(env))
+            .count()
+            > 1
+        {
+            let number = self.environments[..profile]
+                .iter()
+                .filter(|env| same_route(env))
+                .count()
+                + 1;
+            format!("{symbol}{number}")
+        } else {
+            symbol.into()
+        }
+    }
+
     pub(super) fn row_source(&self, row: &Thread) -> ui::Source {
         let env = &self.environments[row.profile];
         ui::Source {
@@ -447,6 +545,7 @@ impl App {
             thread: row.id.clone(),
             environment: env.environment_id.clone(),
             environment_label: env.label.clone(),
+            environment_badge: self.environment_badge(row.profile),
             project_id: row.project_id.clone(),
             project: row.project.clone(),
         }
@@ -481,6 +580,7 @@ impl App {
             thread: thread.into(),
             environment: env.environment_id.clone(),
             environment_label: env.label.clone(),
+            environment_badge: self.environment_badge(profile),
             project_id,
             project,
         }
@@ -495,6 +595,7 @@ impl App {
                     thread: String::new(),
                     environment: self.environments[profile].environment_id.clone(),
                     environment_label: self.environments[profile].label.clone(),
+                    environment_badge: self.environment_badge(profile),
                     project_id: string(project, "id"),
                     project: string(project, "title"),
                 };
@@ -602,6 +703,7 @@ impl App {
         surface.questions = crate::attention::project_queue(&self.threads)
             .into_iter()
             .flat_map(|group| group.items)
+            .filter(|item| self.hosts[item.profile].error.is_empty())
             .map(|item| {
                 let source = self.source(item.profile, &item.thread_id);
                 let full = self
@@ -616,23 +718,20 @@ impl App {
                     .cloned();
                 let request =
                     full.unwrap_or_else(|| json!({"id":item.request_id,"kind":item.kind}));
-                let summary = request["questions"]
-                    .as_array()
-                    .and_then(|qs| qs.first())
-                    .map(|q| string(q, "question"))
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or_else(|| string(&request, "prompt"));
-                let supporting_row = self
+                let summary = super::transcript::request_preview(&request)
+                    .unwrap_or_default()
+                    .to_owned();
+                let supporting_snapshot = self
                     .active
                     .as_ref()
                     .filter(|a| a.profile == item.profile && a.thread == item.thread_id)
-                    .and_then(|a| a.projection.snapshot())
-                    .and_then(|s| {
-                        s.items
-                            .iter()
-                            .rev()
-                            .find(|row| row.kind == "assistant_message" && !row.streaming)
-                    });
+                    .and_then(|a| a.projection.snapshot());
+                let supporting_row = supporting_snapshot.and_then(|s| {
+                    s.items
+                        .iter()
+                        .rev()
+                        .find(|row| row.kind == "assistant_message" && !row.streaming)
+                });
                 let supporting_source_key = supporting_row
                     .map(|row| {
                         format!(
@@ -658,6 +757,12 @@ impl App {
                     supporting_markdown,
                     supporting_source_key,
                     supporting_revision,
+                    supporting_links: supporting_snapshot
+                        .zip(supporting_row)
+                        .map(|(snapshot, row)| {
+                            self.report_links(item.profile, snapshot, &row.source_thread_id)
+                        })
+                        .unwrap_or_default(),
                     supporting_truncated: supporting_row.is_some_and(|row| row.truncated),
                     request,
                 }
@@ -674,17 +779,26 @@ impl App {
                 surface.questions.retain(|question| {
                     question.source.profile != active.profile
                         || question.source.thread != active.thread
-                        || active
-                            .requests
-                            .iter()
-                            .any(|request| request["id"] == question.request["id"])
+                        || active.requests.iter().any(|request| {
+                            request["id"] == question.request["id"]
+                                && request["hiddenFromOwnerQueue"] != true
+                        })
                 });
             }
+            let shell = self
+                .threads
+                .iter()
+                .find(|row| row.profile == active.profile && row.id == active.thread);
             for request in &active.requests {
-                if !matches!(
-                    request["kind"].as_str(),
-                    Some("user_input_request" | "approval_request")
-                ) {
+                if request["hiddenFromOwnerQueue"] == true
+                    || shell.is_some_and(|row| {
+                        !row.owner_queue_allows(request["kind"] == "approval_request")
+                    })
+                    || !matches!(
+                        request["kind"].as_str(),
+                        Some("user_input_request" | "approval_request")
+                    )
+                {
                     continue;
                 }
                 let key = format!(
@@ -700,10 +814,13 @@ impl App {
                     key,
                     source: self.source(active.profile, &active.thread),
                     title: string(&self.metadata(), "title"),
-                    summary: string(request, "prompt"),
+                    summary: super::transcript::request_preview(request)
+                        .unwrap_or_default()
+                        .to_owned(),
                     supporting_markdown: String::new(),
                     supporting_source_key: String::new(),
                     supporting_revision: String::new(),
+                    supporting_links: Default::default(),
                     supporting_truncated: false,
                     request: request.clone(),
                 });
@@ -761,7 +878,7 @@ impl App {
         self.command("activity")
     }
 
-    fn open_rex(
+    pub(super) fn open_rex(
         &mut self,
         source: Option<(usize, String)>,
         placement: Placement,
@@ -793,9 +910,10 @@ impl App {
         self.rex_pool.submit(move || {
             let title = match pane {
                 PaneView::Conversation => source.as_ref().map_or("T3oxide", |(_, _, title)| title),
-                PaneView::Browse => "Browse",
+                PaneView::Browse => "Threads",
                 PaneView::Details => "Details",
                 PaneView::Activity => "Activity",
+                PaneView::Scratchpad => "Scratchpad",
             };
             let identity = source
                 .as_ref()
@@ -807,7 +925,7 @@ impl App {
         })
     }
 
-    fn open_selected_source(
+    pub(super) fn open_selected_source(
         &mut self,
         source: ui::Source,
         surface: &mut SurfaceState,
@@ -821,6 +939,15 @@ impl App {
                 Placement::Tab,
                 PaneView::Conversation,
             )
+        } else if self.args.rex_view == PaneView::Scratchpad {
+            // A standalone scratchpad has no Rex tab to open. Attach in this terminal.
+            surface.scratchpad.flush(&self.state)?;
+            self.args.rex_view = PaneView::Conversation;
+            let result = self.open(source.profile, source.thread);
+            if result.is_err() && self.active.is_none() {
+                self.args.rex_view = PaneView::Scratchpad;
+            }
+            result
         } else {
             self.open(source.profile, source.thread)
         }
@@ -849,11 +976,13 @@ impl App {
         match command {
             "help" | "shortcuts" => surface.show_help(),
             "sidebar" | "browse" => {
-                if self.args.rex_view != PaneView::Browse {
+                if self.args.rex_view == PaneView::Conversation && self.active.is_some() {
+                    surface.browse_open = !surface.browse_open;
+                } else if self.args.rex_view != PaneView::Browse {
                     if rex::is_available() {
                         self.open_rex(None, Placement::Float, PaneView::Browse)?;
                     } else {
-                        surface.browse_open = true;
+                        surface.browse_open = !surface.browse_open;
                     }
                 }
             }
@@ -1009,6 +1138,13 @@ impl App {
                     })
                     .context("Conversation list changed")?;
                 self.focus = Focus::Navigator;
+            }
+            Action::QueueDetail(title, text) => self.detail(title, text),
+            Action::Scratchpad(intent) => {
+                if let Some(intent) = surface.scratchpad.handle_local(intent, &self.state)? {
+                    surface.scratchpad.flush(&self.state)?;
+                    self.scratchpad_pointer(intent, surface)?;
+                }
             }
             Action::OpenSource(source) => self.open_selected_source(source, surface)?,
             Action::OpenThreadLink(link) => {
@@ -1193,7 +1329,10 @@ impl App {
         if let Some(dialog) = self.dialog.clone() {
             match dialog.kind {
                 DialogKind::Text(target) => self.submit_text(target)?,
-                DialogKind::Menu | DialogKind::Palette | DialogKind::Switcher => {
+                DialogKind::Menu
+                | DialogKind::Question
+                | DialogKind::Palette
+                | DialogKind::Switcher => {
                     if let Some(choice) = dialog.choices.get(dialog.selected) {
                         self.dispatch(choice.intent.clone())?;
                     }

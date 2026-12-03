@@ -1,6 +1,40 @@
 use super::*;
 
+pub(super) fn read_scheduled_tasks(
+    connection: &Connection,
+    hello: &Value,
+) -> Result<ScheduledTaskFeed, ScheduledTaskStatus> {
+    if !flag(&hello["features"], "scheduledTasks") {
+        return Err(ScheduledTaskStatus::Unsupported);
+    }
+    let value = connection
+        .request_with_timeout("scheduled-tasks", json!({}), None, Duration::from_secs(5))
+        .map_err(|error| match error.code.as_str() {
+            "unsupported" => ScheduledTaskStatus::Unsupported,
+            _ => ScheduledTaskStatus::Unavailable,
+        })?;
+    ScheduledTaskFeed::parse(&value).map_err(|_| ScheduledTaskStatus::Unavailable)
+}
+
 impl App {
+    /// Iterate over the cached task feed for each configured environment profile.
+    pub fn scheduled_task_feeds(&self) -> impl Iterator<Item = (usize, &ScheduledTaskFeed)> {
+        self.hosts
+            .iter()
+            .enumerate()
+            .map(|(profile, host)| (profile, &host.schedule))
+    }
+
+    /// Find a hub only when the task names its exact pinned conversation.
+    pub fn scheduled_task_hub(&self, profile: usize, task: &domain::ScheduledTask) -> Option<&str> {
+        let environment = self.environments.get(profile)?;
+        let thread_id = task.thread_id.as_deref()?;
+        let thread = self.threads.iter().find(|row| {
+            row.profile == profile && row.id == thread_id && row.project_id == task.project_id
+        })?;
+        self.hubs.hub_name(thread, &environment.id)
+    }
+
     pub(super) fn begin_new(&mut self, purpose: NewPurpose) -> Result<()> {
         ensure!(
             !self.is_read_only_pane(),
@@ -1041,24 +1075,7 @@ impl App {
         let q = &qs[edit.index];
         let id = string(q, "id");
         let answer = edit.answers.get(&id);
-        let mut choices = Vec::new();
-        for o in array(q, "options") {
-            let value = if o["value"].is_string() {
-                o["value"].clone()
-            } else {
-                o["label"].clone()
-            };
-            let mut c = Choice::new(
-                string(o, "label"),
-                string(o, "description"),
-                Intent::QuestionOption(value.clone()),
-            );
-            c.checked = answer == Some(&value)
-                || answer
-                    .and_then(Value::as_array)
-                    .is_some_and(|v| v.contains(&value));
-            choices.push(c);
-        }
+        let mut choices = question_option_choices(q, answer);
         if flag(q, "multiSelect")
             && let Some(values) = answer.and_then(Value::as_array)
         {
@@ -1105,6 +1122,9 @@ impl App {
             string(q, "question"),
             choices,
         );
+        if let Some(dialog) = &mut self.dialog {
+            dialog.kind = DialogKind::Question;
+        }
         Ok(())
     }
     pub(super) fn question_option(&mut self, value: Value) -> Result<()> {
@@ -1197,6 +1217,35 @@ fn option_value_label(selection: &Value, option: &Value) -> String {
             Value::Bool(false) => "Off".into(),
             value => value.to_string(),
         })
+}
+
+fn question_option_choices(question: &Value, answer: Option<&Value>) -> Vec<Choice> {
+    array(question, "options")
+        .iter()
+        .enumerate()
+        .map(|(index, option)| {
+            let value = if option["value"].is_string() {
+                option["value"].clone()
+            } else {
+                option["label"].clone()
+            };
+            let label = string(option, "label");
+            let mut description = string(option, "description");
+            if description.split_whitespace().eq(label.split_whitespace()) {
+                description.clear();
+            }
+            let mut choice = Choice::new(
+                format!("{}.  {label}", index + 1),
+                description,
+                Intent::QuestionOption(value.clone()),
+            );
+            choice.checked = answer == Some(&value)
+                || answer
+                    .and_then(Value::as_array)
+                    .is_some_and(|values| values.contains(&value));
+            choice
+        })
+        .collect()
 }
 
 fn set_question_option(edit: &mut RequestEdit, value: Value) -> Result<()> {
@@ -1426,6 +1475,22 @@ fn validate_answer(q: &Value, answer: Option<&Value>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn question_choices_number_labels_and_preserve_distinct_descriptions_and_values() {
+        let question = json!({"options": [
+            {"label": "Approve the checks", "description": "  Approve the checks ", "value": "yes"},
+            {"label": "Decline", "description": "Keep the review open"}
+        ]});
+        let choices = question_option_choices(&question, Some(&json!("yes")));
+        assert_eq!(choices[0].label, "1.  Approve the checks");
+        assert!(choices[0].description.is_empty());
+        assert!(choices[0].checked);
+        assert!(matches!(&choices[0].intent, Intent::QuestionOption(value) if value == "yes"));
+        assert_eq!(choices[1].label, "2.  Decline");
+        assert_eq!(choices[1].description, "Keep the review open");
+        assert!(matches!(&choices[1].intent, Intent::QuestionOption(value) if value == "Decline"));
+    }
+
     #[test]
     fn answers_respect_native_options_and_required_flags() {
         let q = json!({"id":"q","header":"Choice","options":[{"label":"A"},{"label":"B"}],"required":true});

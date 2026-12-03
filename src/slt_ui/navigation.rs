@@ -9,10 +9,14 @@ use std::{
 };
 use unicode_width::UnicodeWidthStr;
 
+use super::PIN_PREVIEW;
+const PIN_PAGE_SIZE: usize = 4;
+
 #[derive(Debug, Default)]
 pub(super) struct State {
     navigated: bool,
     pins_expanded: bool,
+    pin_page: usize,
     attention_expanded: bool,
     projects_expanded: bool,
     collapsed: BTreeSet<String>,
@@ -28,6 +32,8 @@ pub(super) struct State {
 enum Entry {
     Heading(&'static str),
     MorePins(usize),
+    PreviousPins(usize),
+    NextPins(usize),
     Attention(usize),
     Projects(usize),
     Project { key: String, title: String },
@@ -73,7 +79,7 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
             };
             if row.project_host_badge {
                 title.push_str(" · ");
-                title.push_str(&row.source.environment_label);
+                title.push_str(&row.source.environment_badge);
             }
             groups.push((key, title, Vec::new()));
             groups.len() - 1
@@ -86,14 +92,26 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
         entries.extend(pinned_hubs);
     }
     if !pinned_threads.is_empty() {
-        const PIN_PREVIEW: usize = 3;
         entries.push(Entry::Heading("PINNED THREADS"));
         if browse && pinned_threads.len() > PIN_PREVIEW {
             let remaining = pinned_threads.split_off(PIN_PREVIEW);
             entries.extend(pinned_threads);
             entries.push(Entry::MorePins(remaining.len()));
             if state.navigation.pins_expanded {
-                entries.extend(remaining);
+                let last = (remaining.len() - 1) / PIN_PAGE_SIZE;
+                let page = state.navigation.pin_page.min(last);
+                if page > 0 {
+                    entries.push(Entry::PreviousPins(page - 1));
+                }
+                entries.extend(
+                    remaining
+                        .into_iter()
+                        .skip(page * PIN_PAGE_SIZE)
+                        .take(PIN_PAGE_SIZE),
+                );
+                if page < last {
+                    entries.push(Entry::NextPins(page + 1));
+                }
             }
         } else {
             entries.extend(pinned_threads);
@@ -129,6 +147,8 @@ fn entry_key(entry: &Entry, view: &ui::View) -> String {
     match entry {
         Entry::Heading(title) => format!("section:{title}"),
         Entry::MorePins(_) => "section:more-pins".into(),
+        Entry::PreviousPins(_) => "section:previous-pins".into(),
+        Entry::NextPins(_) => "section:next-pins".into(),
         Entry::Attention(_) => "section:attention".into(),
         Entry::Projects(_) => "section:projects".into(),
         Entry::Project { key, .. } => format!("project:{key}"),
@@ -162,7 +182,7 @@ pub(super) fn draw_navigator(
         })
         .col(|ctx| {
             ctx.container().px(2).row(|ctx| {
-                ctx.text("Browse").bold().grow(1);
+                ctx.text("Threads").fg(theme.primary).bold().grow(1);
                 if !view.lane.is_empty() && view.lane != "Browse" {
                     ctx.text(&view.lane).dim().truncate();
                 }
@@ -182,7 +202,16 @@ pub(super) fn draw_navigator(
                         .list
                         .selected_index()
                         .and_then(|index| state.navigation.keys.get(index))
-                        .and_then(|key| keys.iter().position(|item| item == key))
+                        .and_then(|key| {
+                            keys.iter().position(|item| item == key).or_else(|| {
+                                let fallback = match key.as_str() {
+                                    "section:next-pins" => "section:previous-pins",
+                                    "section:previous-pins" => "section:next-pins",
+                                    _ => return None,
+                                };
+                                keys.iter().position(|item| item == fallback)
+                            })
+                        })
                         .or_else(|| {
                             let row = view.rows.get(view.selected)?;
                             let thread_key = format!("thread:{}", row.key);
@@ -230,7 +259,7 @@ pub(super) fn draw_navigator(
                         Entry::Heading(title) => {
                             ctx.text(format!("  {title}"))
                                 .fg(theme.text_dim)
-                                .dim()
+                                .bold()
                                 .truncate();
                             false
                         }
@@ -253,21 +282,28 @@ pub(super) fn draw_navigator(
                                 } else if row.hub {
                                     theme.secondary
                                 } else {
-                                    theme.text_dim
+                                    theme.text
                                 };
                                 let title = ctx.text(&row.title).grow(1).truncate().fg(title_color);
-                                if attached || row.hub {
+                                if attached || selected || row.hub {
                                     title.bold();
                                 }
                                 if row.host_badge {
-                                    let host = &row.source.environment_label;
+                                    let host = &row.source.environment_badge;
                                     let host_width = (row_width / 3).max(1) as usize;
                                     let host = super::elide(host, host_width);
                                     ctx.text(format!(" {host} "))
                                         .w(host.width() as u32 + 2)
-                                        .fg(theme.secondary);
+                                        .fg(theme.text_dim)
+                                        .dim();
                                 }
                             })
+                        }
+                        Entry::PreviousPins(_) => {
+                            choice_row(ctx, key, "‹ Previous pins", row_width, selected)
+                        }
+                        Entry::NextPins(_) => {
+                            choice_row(ctx, key, "Next pins ›", row_width, selected)
                         }
                         entry => {
                             let (expanded, label, color) = match entry {
@@ -276,11 +312,9 @@ pub(super) fn draw_navigator(
                                     format!("More pins ({count})"),
                                     theme.text_dim,
                                 ),
-                                Entry::Projects(count) => (
-                                    projects_expanded,
-                                    format!("PROJECTS ({count})"),
-                                    theme.text_dim,
-                                ),
+                                Entry::Projects(count) => {
+                                    (projects_expanded, format!("PROJECTS ({count})"), theme.text)
+                                }
                                 Entry::Attention(count) => (
                                     attention_expanded,
                                     format!("NEEDS YOU ({count})"),
@@ -297,8 +331,8 @@ pub(super) fn draw_navigator(
                                     .fg(color)
                                     .grow(1)
                                     .truncate();
-                                if !selected && matches!(entry, Entry::Project { .. }) {
-                                    text.dim();
+                                if matches!(entry, Entry::Projects(_) | Entry::Attention(_)) {
+                                    text.bold();
                                 }
                             })
                         }
@@ -329,6 +363,11 @@ pub(super) fn draw_navigator(
                     Entry::Heading(_) => {}
                     Entry::MorePins(_) => {
                         state.navigation.pins_expanded = !state.navigation.pins_expanded;
+                        state.navigation.pin_page = 0;
+                        ctx.request_frame();
+                    }
+                    Entry::PreviousPins(page) | Entry::NextPins(page) => {
+                        state.navigation.pin_page = *page;
                         ctx.request_frame();
                     }
                     Entry::Projects(_) => {
@@ -527,16 +566,17 @@ pub(super) fn draw_attention(
                                 && question.supporting_markdown.trim() != question.summary.trim()
                             {
                                 ctx.separator();
-                                if question.supporting_truncated {
-                                    ctx.text("Excerpt").dim();
-                                }
                                 state.reports.draw(
                                     ctx,
                                     &question.supporting_source_key,
                                     &question.supporting_revision,
                                     &question.supporting_markdown,
                                     geometry,
+                                    &question.supporting_links,
                                 );
+                                if question.supporting_truncated {
+                                    ctx.text("…").dim();
+                                }
                             }
                         });
                     ctx.row(|ctx| {

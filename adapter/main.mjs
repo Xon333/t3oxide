@@ -10,7 +10,7 @@ import { T3, readConfig } from './t3.mjs';
 // their input order; in particular no mutation can overtake another mutation.
 const MAX_REGULAR = 8, MAX_STOP = 2, MAX_OUTPUT = 12;
 const MAX_OUTPUT_BYTES = 4 * LIMIT.frame;
-const READS = new Set(['list','models','projects','launch-defaults','native-defaults','thread-preview','thread-review','activity','inspect-item','watch','history']);
+const READS = new Set(['list','scheduled-tasks','models','projects','launch-defaults','native-defaults','thread-preview','thread-review','activity','inspect-item','watch','history']);
 const NAVIGATION = new Set(['watch', 'history']);
 
 export async function run(argv = process.argv.slice(2), {
@@ -110,6 +110,7 @@ export async function run(argv = process.argv.slice(2), {
           result = {...result, features:{...result?.features,readCancellation:true}};
           break;
         case 'list': result = await backend.list(a.query ?? '', a); break;
+        case 'scheduled-tasks': result = await backend.scheduledTasks(); break;
         case 'models': result = await backend.models(a.threadId); break;
         case 'projects': result = await backend.projects(a); break;
         case 'launch-defaults': result = await backend.launchDefaults(a); break;

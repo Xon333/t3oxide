@@ -2,8 +2,10 @@
 //! This is not a transcript store or an execution queue.
 use crate::config::{default_directory, read_bounded, valid_id};
 use crate::operation::Mutation;
+use crate::scratchpad::{DraftSave, SaveOutcome, Scratchpad};
 use crate::wire::{MAX_INPUT_BYTES, new_id};
 use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -23,6 +25,7 @@ pub const MAX_STATE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_DRAFT_BYTES: usize = 64 * 1024;
 pub(crate) const MAX_EDITOR_LINES: usize = 9_999;
 const MAX_THREAD_READS: usize = 1024;
+const MAX_SCRATCHPAD_ENTRIES: usize = 256;
 
 #[derive(Clone, Debug)]
 pub struct PendingRecord {
@@ -456,15 +459,70 @@ impl State {
         })
     }
 
+    /// Read the global scratchpad from the latest committed client state.
+    pub(crate) fn scratchpad(&self) -> Result<Scratchpad> {
+        let mut saved = self.saved.lock().expect("client state lock poisoned");
+        self.refresh(&mut saved)?;
+        read_scratchpad(&saved.value)
+    }
+
+    /// Keep a stale editor's exact bytes in the backlog without replacing the newer draft.
+    pub(crate) fn save_scratchpad_draft(
+        &self,
+        expected_revision: u64,
+        text: &str,
+    ) -> Result<DraftSave> {
+        validate_scratchpad_text(text)?;
+        self.transact(|value| {
+            let draft = read_scratchpad(value)?.draft;
+            let outcome = if draft.text == text {
+                SaveOutcome::Unchanged
+            } else if draft.revision == expected_revision {
+                replace_scratchpad_draft(value, draft.revision, text)?;
+                SaveOutcome::Written
+            } else {
+                append_scratchpad_entry(value, "recoveredDraft", text)?;
+                SaveOutcome::Recovered
+            };
+            Ok(DraftSave {
+                snapshot: read_scratchpad(value)?,
+                outcome,
+            })
+        })
+    }
+
+    /// Append the note and clear only the draft revision from which it was staged.
+    pub(crate) fn capture_scratchpad(
+        &self,
+        expected_revision: u64,
+        text: &str,
+    ) -> Result<(Scratchpad, bool)> {
+        validate_scratchpad_text(text)?;
+        ensure!(!text.trim().is_empty(), "Backlog notes need text");
+        self.transact(|value| {
+            let draft = read_scratchpad(value)?.draft;
+            let cleared = draft.revision == expected_revision;
+            append_scratchpad_entry(value, "note", text)?;
+            if cleared {
+                replace_scratchpad_draft(value, draft.revision, "")?;
+            }
+            Ok((read_scratchpad(value)?, cleared))
+        })
+    }
+
     /// One copy-on-write transaction. Unknown schema fields survive every commit.
     pub fn update(&self, change: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
+        self.transact(change)
+    }
+
+    fn transact<T>(&self, change: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
         let mut saved = self.saved.lock().unwrap();
         let _transaction = StateLease::transaction(&self.transaction_path)?;
         self.refresh(&mut saved)?;
         let mut next = saved.value.clone();
-        change(&mut next)?;
+        let result = change(&mut next)?;
         if next == saved.value && saved.revision.is_some() {
-            return Ok(());
+            return Ok(result);
         }
         normalize(&mut next)?;
         validate(&next)?;
@@ -473,7 +531,7 @@ impl State {
         write_state(&self.path, &next)?;
         saved.revision = state_revision(&self.path)?;
         saved.value = next;
-        Ok(())
+        Ok(result)
     }
 
     pub fn draft(&self, environment: &str, thread: &str) -> String {
@@ -1075,6 +1133,52 @@ fn thread_unread(saved: &Value, environment: &str, thread: &str, generation: Opt
     })
 }
 
+fn read_scratchpad(value: &Value) -> Result<Scratchpad> {
+    value.get("scratchpad").map_or_else(
+        || Ok(Scratchpad::default()),
+        |saved| Scratchpad::deserialize(saved).context("invalid saved scratchpad"),
+    )
+}
+
+fn validate_scratchpad_text(text: &str) -> Result<()> {
+    ensure!(
+        text.len() <= MAX_DRAFT_BYTES
+            && text.bytes().filter(|byte| *byte == b'\n').count() < MAX_EDITOR_LINES,
+        "scratchpad text exceeds editor limits"
+    );
+    Ok(())
+}
+
+fn scratchpad_value(value: &mut Value) -> &mut Value {
+    value
+        .as_object_mut()
+        .expect("validated client state is an object")
+        .entry("scratchpad")
+        .or_insert_with(|| json!({"draft":{"revision":0,"text":""},"entries":[]}))
+}
+
+fn append_scratchpad_entry(value: &mut Value, kind: &str, text: &str) -> Result<()> {
+    let entries = scratchpad_value(value)["entries"]
+        .as_array_mut()
+        .context("invalid scratchpad backlog")?;
+    ensure!(
+        entries.len() < MAX_SCRATCHPAD_ENTRIES,
+        "Scratchpad backlog is full; draft preserved"
+    );
+    entries.push(json!({"id": new_id(), "kind": kind, "text": text}));
+    Ok(())
+}
+
+fn replace_scratchpad_draft(value: &mut Value, revision: u64, text: &str) -> Result<()> {
+    let revision = revision
+        .checked_add(1)
+        .context("scratchpad revision exhausted")?;
+    let draft = &mut scratchpad_value(value)["draft"];
+    draft["revision"] = json!(revision);
+    draft["text"] = json!(text);
+    Ok(())
+}
+
 fn normalize(value: &mut Value) -> Result<()> {
     let root = value.as_object_mut().context("state must be an object")?;
     ensure!(
@@ -1132,6 +1236,20 @@ fn validate_record(environment: &str, record: &Value) -> Result<Mutation> {
 
 fn validate(value: &Value) -> Result<()> {
     identity::validate_collections(value)?;
+    let scratchpad = read_scratchpad(value)?;
+    validate_scratchpad_text(&scratchpad.draft.text)?;
+    ensure!(
+        scratchpad.entries.len() <= MAX_SCRATCHPAD_ENTRIES,
+        "scratchpad backlog limit exceeded"
+    );
+    let mut entry_ids = HashSet::new();
+    for entry in &scratchpad.entries {
+        validate_scratchpad_text(&entry.text)?;
+        ensure!(
+            valid_id(&entry.id, 128) && entry_ids.insert(&entry.id),
+            "invalid scratchpad entry identity"
+        );
+    }
     let observed = value["threadActivity"]
         .as_array()
         .context("invalid thread activity")?;
@@ -2048,6 +2166,111 @@ mod tests {
         fs::create_dir(&p).unwrap();
         p
     }
+    #[test]
+    fn scratchpad_concurrent_saves_recover_exact_losing_text() {
+        use crate::scratchpad::EntryKind;
+        use std::sync::Barrier;
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rust-state.json");
+        let dashboard = State::open(&path).unwrap();
+        let float = State::open(&path).unwrap();
+        let barrier = Barrier::new(2);
+        let first = "dashboard draft  \n";
+        let second = "  float draft 📝\n\t";
+        let (left, right) = std::thread::scope(|scope| {
+            let left = scope.spawn(|| {
+                let base = dashboard.scratchpad().unwrap().draft.revision;
+                barrier.wait();
+                dashboard
+                    .save_scratchpad_draft(base, first)
+                    .unwrap()
+                    .outcome
+            });
+            let right = scope.spawn(|| {
+                let base = float.scratchpad().unwrap().draft.revision;
+                barrier.wait();
+                float.save_scratchpad_draft(base, second).unwrap().outcome
+            });
+            (left.join().unwrap(), right.join().unwrap())
+        });
+        let (winner, earlier_edit) = match (left, right) {
+            (SaveOutcome::Written, SaveOutcome::Recovered) => (first, second),
+            (SaveOutcome::Recovered, SaveOutcome::Written) => (second, first),
+            other => panic!("expected one write and one recovery, got {other:?}"),
+        };
+        let persisted = State::open(&path).unwrap().scratchpad().unwrap();
+        assert_eq!(persisted.draft.text, winner);
+        assert_eq!(persisted.entries.len(), 1);
+        assert_eq!(persisted.entries[0].kind, EntryKind::RecoveredDraft);
+        assert_eq!(persisted.entries[0].text, earlier_edit);
+        assert_eq!(dashboard.scratchpad().unwrap(), persisted);
+        assert_eq!(float.scratchpad().unwrap(), persisted);
+    }
+
+    #[test]
+    fn scratchpad_stale_capture_keeps_a_new_revision_with_identical_text() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rust-state.json");
+        let dashboard = State::open(&path).unwrap();
+        let float = State::open(&path).unwrap();
+        let original = "draft to capture\n";
+        let draft = dashboard
+            .save_scratchpad_draft(0, original)
+            .unwrap()
+            .snapshot
+            .draft;
+        let newer = float
+            .save_scratchpad_draft(draft.revision, "another draft")
+            .unwrap();
+        let restored = float
+            .save_scratchpad_draft(newer.snapshot.draft.revision, original)
+            .unwrap();
+        let (persisted, cleared) = dashboard
+            .capture_scratchpad(draft.revision, original)
+            .unwrap();
+        assert!(!cleared);
+        assert_eq!(persisted.draft, restored.snapshot.draft);
+        assert_eq!(persisted.entries[0].text, original);
+
+        let (persisted, cleared) = float
+            .capture_scratchpad(persisted.draft.revision, original)
+            .unwrap();
+        assert!(cleared);
+        assert!(persisted.draft.text.is_empty());
+        assert_eq!(persisted.entries.len(), 2);
+    }
+
+    #[test]
+    fn scratchpad_full_backlog_preserves_the_staged_draft() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("rust-state.json");
+        let state = State::open(&path).unwrap();
+        let draft = state
+            .save_scratchpad_draft(0, "keep this")
+            .unwrap()
+            .snapshot
+            .draft;
+        state
+            .update(|value| {
+                scratchpad_value(value)["entries"] = json!(
+                (0..MAX_SCRATCHPAD_ENTRIES)
+                    .map(|index| json!({"id": index.to_string(), "kind":"note", "text":"existing"}))
+                    .collect::<Vec<_>>()
+            );
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            state
+                .capture_scratchpad(draft.revision, "keep this")
+                .is_err()
+        );
+        let persisted = State::open(&path).unwrap().scratchpad().unwrap();
+        assert_eq!(persisted.draft, draft);
+        assert_eq!(persisted.entries.len(), MAX_SCRATCHPAD_ENTRIES);
+    }
+
     fn operation(id: &str, op: &str) -> Value {
         json!({"id":id,"environmentId":"env","threadId":"thread","op":op,"message":"submitted"})
     }

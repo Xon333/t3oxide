@@ -4,14 +4,17 @@
 | --- | --- |
 | Open keyboard help | `?` while browsing or reading, F8 in any view |
 | Find a conversation from the launcher | `/` |
+| Run a scratchpad pointer or stage a note | Ctrl+Enter or **Run** |
+| Open the backlog from the expanded Scratchpad | Cmd+B or **Backlog** |
+| Save the staged note to the local backlog | **Capture locally** |
 | Move between transcript cards | Left or Right when the transcript has focus |
 | Expand or fold a selected card | `e`, or Enter on a tool group |
 | Review the selected pending request | Enter or `r` |
 | Find actions | Ctrl+P or F1 |
 | Switch conversation | Ctrl+F or `/search` |
 | Search native content | Choose **Search T3** in Switch |
-| Browse hubs and projects | F3 or `/browse` |
-| Expand More pins, Needs you or Projects | Click the Browse row, or select it and press Enter |
+| Toggle Threads in a conversation | F3 or `/browse` |
+| Expand More pins, Needs you or Projects | Click the Threads row, or select it and press Enter |
 | Change the theme | Search **Theme** in Actions or use `/theme` |
 | Review requests across projects | F2 or `/needs-you` |
 | Review requests for this conversation | Ctrl+Y or `/requests` |
@@ -33,7 +36,7 @@ or keyword for more actions. Longer choice lists also filter as you type. Open *
 Choose **Apply selection** to save the change. Search for Recovery to inspect
 retained operations.
 
-In Rex, Browse, Details and Activity open as native floats where available.
+The Threads panel starts closed in a conversation. In Rex, Details and Activity open as native floats where available.
 Search for **Rex** in Actions to open the highlighted conversation in a tab,
 split or float. Rex focuses an existing writable pane for the same source.
 Close a native tab or pane through Rex. Drafts remain available when reopened.

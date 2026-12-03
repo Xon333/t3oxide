@@ -39,6 +39,124 @@ pub(crate) fn thread_key(profile: usize, thread: &str) -> String {
     format!("{profile}\0{thread}")
 }
 
+/// Enabled T3 task projected for display. Native scheduling stays on the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledTask {
+    pub id: String,
+    pub title: String,
+    pub project_id: String,
+    pub thread_id: Option<String>,
+    pub schedule_kind: String,
+    pub next_run_at: Option<OffsetDateTime>,
+    pub blocked: bool,
+}
+
+/// Show an instant in the client’s local time zone when its offset is available.
+pub(crate) fn local_schedule_time(at: OffsetDateTime) -> Option<OffsetDateTime> {
+    time::UtcOffset::local_offset_at(at)
+        .ok()
+        .and_then(|offset| at.checked_to_offset(offset))
+}
+
+/// The last read state for a profile's scheduled tasks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScheduledTaskStatus {
+    #[default]
+    Pending,
+    Ready,
+    Unsupported,
+    Unavailable,
+}
+
+/// Bounded task data for one verified environment. Unavailable feeds can retain stale rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScheduledTaskFeed {
+    pub status: ScheduledTaskStatus,
+    pub tasks: Vec<ScheduledTask>,
+    pub total_count: u32,
+    pub more: bool,
+}
+
+impl ScheduledTaskFeed {
+    pub(crate) fn parse(value: &Value) -> Result<Self> {
+        let rows = value["tasks"]
+            .as_array()
+            .context("Missing scheduled tasks")?;
+        ensure!(
+            rows.len() <= 100 && serde_json::to_vec(rows)?.len() <= 64 * 1024,
+            "Scheduled tasks exceed their bounds"
+        );
+        let more = value["more"]
+            .as_bool()
+            .context("Missing scheduled task completeness")?;
+        let total_count: u32 = value["totalCount"]
+            .as_u64()
+            .context("Missing enabled schedule count")?
+            .try_into()?;
+        ensure!(
+            total_count as usize >= rows.len() && more == (total_count as usize > rows.len()),
+            "Inconsistent enabled schedule count"
+        );
+        let mut ids = HashSet::new();
+        let mut tasks = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = string(row, "id");
+            let title = string(row, "title");
+            let project_id = string(row, "projectId");
+            let schedule_kind = string(row, "scheduleKind");
+            ensure!(
+                valid_id(&id)
+                    && !id.trim().is_empty()
+                    && valid_id(&project_id)
+                    && !project_id.trim().is_empty()
+                    && ids.insert(id.clone())
+                    && !title.trim().is_empty()
+                    && title.len() <= 512
+                    && !title.chars().any(char::is_control)
+                    && schedule_kind.len() <= 32
+                    && schedule_kind.starts_with(|c: char| c.is_ascii_lowercase())
+                    && schedule_kind
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
+                "Invalid or duplicate scheduled task fields"
+            );
+            let thread_id = match row.get("threadId") {
+                Some(Value::Null) => None,
+                Some(Value::String(id)) if valid_id(id) && !id.trim().is_empty() => {
+                    Some(id.clone())
+                }
+                _ => bail!("Invalid scheduled task thread identity"),
+            };
+            let next_run_at = match row.get("nextRunAt") {
+                Some(Value::Null) => None,
+                Some(Value::String(value)) if value.len() <= 64 => Some(
+                    OffsetDateTime::parse(value, &Rfc3339)
+                        .context("Invalid scheduled task next-run time")?,
+                ),
+                _ => bail!("Invalid scheduled task next-run time"),
+            };
+            let blocked = row["blocked"]
+                .as_bool()
+                .context("Missing scheduled task policy state")?;
+            tasks.push(ScheduledTask {
+                id,
+                title,
+                project_id,
+                thread_id,
+                schedule_kind,
+                next_run_at,
+                blocked,
+            });
+        }
+        Ok(Self {
+            status: ScheduledTaskStatus::Ready,
+            tasks,
+            total_count,
+            more,
+        })
+    }
+}
+
 /// Fleet's configured hub names, resolved against the native pin shelf.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct HubRouting {
@@ -113,7 +231,7 @@ impl HubRouting {
 
     /// Resolve the same project ID and pin title used by Fleet's hubPin lookup.
     pub fn hub_name(&self, thread: &Thread, profile_id: &str) -> Option<&str> {
-        if !thread.pinned() {
+        if !thread.shelf_pinned_at(OffsetDateTime::now_utc()) {
             return None;
         }
         self.hubs.values().find_map(|hub| {
@@ -204,6 +322,21 @@ impl Thread {
     pub fn pinned(&self) -> bool {
         self.native_pinned() || self.navigation_pinned()
     }
+    pub(crate) fn shelf_pinned_at(&self, now: OffsetDateTime) -> bool {
+        self.native_shelf_pin() && !self.archived_or_deleted() && !self.snoozed_at(now)
+    }
+    fn native_shelf_pin(&self) -> bool {
+        self.native_pinned()
+            && self.kind() != "subagent"
+            && !flag(&self.raw["lineage"], "sideChat")
+            && !flag(&self.raw, "delegatedUnderParent")
+            && !self.reviewed()
+    }
+    fn archived_or_deleted(&self) -> bool {
+        ["archivedAt", "deletedAt"]
+            .iter()
+            .any(|field| self.raw[*field].as_str().is_some_and(|at| !at.is_empty()))
+    }
     /// Native shelf membership and legacy navigation tags are independent.
     pub fn native_pinned(&self) -> bool {
         self.pin_field("pinnedAt").is_some()
@@ -215,13 +348,13 @@ impl Thread {
         self.inbox()[field].as_str().filter(|text| !text.is_empty())
     }
     fn pin_key(&self) -> Option<&str> {
-        if self.native_pinned() {
+        if self.native_shelf_pin() {
             self.pin_field("pinOrderKey")
         } else {
             None
         }
     }
-    /// Preserve T3 shelf order, then append compatibility navigation pins.
+    /// Preserve T3 shelf order.
     pub fn pin_order(&self, other: &Self) -> Ordering {
         // Ported from T3 Code's sortPinnedThreadsByOrderKey
         // (packages/client-runtime/src/state/threadSort.ts, MIT, see NOTICE).
@@ -230,7 +363,7 @@ impl Thread {
                 .as_str()
                 .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok())
         };
-        let native = other.native_pinned().cmp(&self.native_pinned());
+        let native = other.native_shelf_pin().cmp(&self.native_shelf_pin());
         native
             .then_with(|| match (self.pin_key(), other.pin_key()) {
                 (Some(left), Some(right)) => left.cmp(right),
@@ -251,24 +384,56 @@ impl Thread {
                     && self.inbox()["activeRunId"].as_str().is_some_and(valid_id)
             })
     }
+    fn nested_agent(&self) -> bool {
+        self.kind() == "subagent"
+            || flag(&self.raw, "delegated")
+            || flag(&self.raw, "delegatedUnderParent")
+            || flag(&self.raw["lineage"], "sideChat")
+    }
+    pub(crate) fn dashboard_working(&self) -> bool {
+        !self.nested_agent() && !self.archived_or_deleted() && !self.reviewed() && self.working()
+    }
     pub fn attention(&self) -> bool {
         self.inbox()["pendingRequestCount"].as_u64().unwrap_or(0) > 0
             || flag(self.inbox(), "pendingChildRequest")
             || flag(self.inbox(), "pendingReview")
             || self.status == "failed"
     }
+    pub(crate) fn owner_queue_allows(&self, approval: bool) -> bool {
+        !self.reviewed()
+            && !self.archived_or_deleted()
+            && !self.later()
+            && (!self.nested_agent()
+                || approval
+                    && matches!(
+                        self.status.as_str(),
+                        "preparing" | "starting" | "running" | "waiting"
+                    ))
+    }
     pub fn human_request(&self) -> Option<(&str, &str)> {
         let id = self.inbox()["pendingRequestId"]
             .as_str()
             .filter(|id| valid_id(id))?;
-        let kind = self.inbox()["pendingRequestType"].as_str()?;
-        matches!(kind, "approval" | "user_input").then_some((id, kind))
+        match self.inbox()["pendingRequestType"].as_str()? {
+            "user_input" => Some((id, "user_input")),
+            "approval" | "command" | "file-read" | "file-change" | "permission" => {
+                Some((id, "approval"))
+            }
+            _ => None,
+        }
     }
     /// The owner can act on a pending native request, child request or plan review.
     pub fn needs_you(&self) -> bool {
         self.action_label_at(OffsetDateTime::now_utc()).is_some()
     }
     pub(crate) fn action_label_at(&self, now: OffsetDateTime) -> Option<&'static str> {
+        if self.nested_agent()
+            || self.reviewed()
+            || self.archived_or_deleted()
+            || self.snoozed_at(now)
+        {
+            return None;
+        }
         let label = match self.human_request() {
             Some((_, "approval")) => "Approval",
             Some(_) => "Question",
@@ -372,9 +537,20 @@ impl Thread {
         ))
     }
     pub fn later(&self) -> bool {
-        OffsetDateTime::parse(&string(self.inbox(), "snoozedUntil"), &Rfc3339)
-            .is_ok_and(|date| date > OffsetDateTime::now_utc())
+        self.snoozed_at(OffsetDateTime::now_utc())
     }
+    fn snoozed_at(&self, now: OffsetDateTime) -> bool {
+        self.snooze_wake_at().is_some_and(|at| at > now)
+    }
+
+    /// The native wake time after applying any newer wake condition.
+    pub(crate) fn snooze_wake_at(&self) -> Option<OffsetDateTime> {
+        self.inbox()["effectiveSnoozeUntil"]
+            .as_str()
+            .or_else(|| self.inbox()["snoozedUntil"].as_str())
+            .and_then(|value| OffsetDateTime::parse(value, &Rfc3339).ok())
+    }
+
     pub fn lane(&self) -> &'static str {
         if self.inbox().is_null() {
             "Unknown"
@@ -393,12 +569,20 @@ impl Thread {
         }
     }
     pub fn matches_lane(&self, lane: &str) -> bool {
+        self.matches_lane_at(lane, OffsetDateTime::now_utc())
+    }
+    fn matches_lane_at(&self, lane: &str, now: OffsetDateTime) -> bool {
         match lane {
-            "Browse" => !self.reviewed() || self.pinned() || self.working() || self.needs_you(),
-            "Needs you" => self.needs_you(),
+            "Browse" => {
+                !self.reviewed()
+                    || self.shelf_pinned_at(now)
+                    || self.working()
+                    || self.action_label_at(now).is_some()
+            }
+            "Needs you" => self.action_label_at(now).is_some(),
             "Open" | "Unread / Completed" => !self.reviewed() && !self.running(),
             "Running" => self.running(),
-            "Pins" => self.pinned(),
+            "Pins" => self.shelf_pinned_at(now),
             "Settled" => self.reviewed(),
             "All" => true,
             "Unreviewed" => !self.reviewed(),
@@ -421,6 +605,7 @@ pub struct ThreadPage {
     pub more: bool,
     pub next_cursor: Option<u64>,
     pub observed_at: String,
+    pub next_snooze_wake_at: Option<OffsetDateTime>,
     pub search: bool,
     pub query: String,
     pub navigation_pins_only: bool,
@@ -455,6 +640,9 @@ impl ThreadPage {
             more: flag(&value, "more") || flag(&value, "searchIncomplete"),
             next_cursor: next,
             observed_at: string(&value, "observedAt"),
+            next_snooze_wake_at: value["nextSnoozeWakeAt"]
+                .as_str()
+                .and_then(|at| OffsetDateTime::parse(at, &Rfc3339).ok()),
             search: flag(&value, "serverSearch"),
             query: string(&value, "_clientQuery"),
             navigation_pins_only: flag(&value, "navigationPinsOnly"),
@@ -505,7 +693,7 @@ pub fn visible_threads_with_unread(
     let shelves: Vec<_> = threads
         .iter()
         .map(|t| {
-            if (browse || lane == "Pins") && t.pinned() {
+            if (browse || lane == "Pins") && t.shelf_pinned_at(now) {
                 0
             } else if browse && t.action_label_at(now).is_some() {
                 1
@@ -528,7 +716,7 @@ pub fn visible_threads_with_unread(
         .enumerate()
         .filter(|(_, t)| {
             profile.is_none_or(|p| p == t.profile)
-                && t.matches_lane(lane)
+                && t.matches_lane_at(lane, now)
                 && (kind == "all" || t.kind() == kind.trim_end_matches('s'))
                 && (q.is_empty()
                     || format!("{} {} {}", t.title, t.project, t.id)
@@ -655,7 +843,7 @@ pub const ACTIONS: &[Action] = &[
     Action {
         name: "views",
         label: "Conversation filters",
-        description: "Browse, unread, active, pinned and settled",
+        description: "Threads, unread, active, pinned and settled",
         key: "",
     },
     Action {
@@ -864,7 +1052,7 @@ pub const ACTIONS: &[Action] = &[
     },
     Action {
         name: "browse",
-        label: "Browse",
+        label: "Threads",
         description: "Open pinned hubs, requests and projects",
         key: "F3",
     },
@@ -1073,6 +1261,48 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_tasks_decode_nullable_times_and_require_native_metadata() {
+        let task = json!({
+            "id": "task", "title": "Review releases", "projectId": "project",
+            "threadId": "hub-thread", "scheduleKind": "fixed_time",
+            "nextRunAt": "2030-01-02T09:00:00.000Z", "blocked": false,
+        });
+        let page = json!({"tasks": [task.clone()], "totalCount": 3, "more": true});
+        let feed = ScheduledTaskFeed::parse(&page).unwrap();
+        assert_eq!(feed.status, ScheduledTaskStatus::Ready);
+        assert!(feed.more);
+        assert_eq!(feed.total_count, 3);
+        assert_eq!(feed.tasks[0].next_run_at.unwrap().hour(), 9);
+        assert_eq!(feed.tasks[0].thread_id.as_deref(), Some("hub-thread"));
+
+        let mut webhook = task.clone();
+        webhook["scheduleKind"] = json!("webhook");
+        webhook["nextRunAt"] = Value::Null;
+        webhook["threadId"] = Value::Null;
+        webhook["blocked"] = json!(true);
+        let feed =
+            ScheduledTaskFeed::parse(&json!({"tasks": [webhook], "totalCount": 1, "more": false}))
+                .unwrap();
+        assert!(feed.tasks[0].next_run_at.is_none());
+        assert!(feed.tasks[0].thread_id.is_none());
+        assert!(feed.tasks[0].blocked);
+
+        let mut missing = task.clone();
+        missing.as_object_mut().unwrap().remove("nextRunAt");
+        let mut invalid = task.clone();
+        invalid["nextRunAt"] = json!("2030-02-30T09:00:00Z");
+        for bad in [
+            json!({"tasks": [missing], "totalCount": 1, "more": false}),
+            json!({"tasks": [invalid], "totalCount": 1, "more": false}),
+            json!({"tasks": [task.clone(), task], "totalCount": 2, "more": false}),
+            json!({"tasks": []}),
+            json!({"tasks": vec![Value::Null; 101], "more": true}),
+        ] {
+            assert!(ScheduledTaskFeed::parse(&bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn hub_titles_bind_only_to_a_pinned_thread_in_the_configured_project() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("hub-routing.json");
@@ -1097,11 +1327,11 @@ mod tests {
         row.raw["inbox"]["pinnedAt"] = Value::Null;
         assert_eq!(hubs.hub_name(&row, "desk"), None);
         row.raw["inbox"]["navigationPinned"] = json!(true);
-        assert_eq!(hubs.hub_name(&row, "desk"), Some("Work"));
+        assert_eq!(hubs.hub_name(&row, "desk"), None);
     }
 
     #[test]
-    fn browse_keeps_native_pin_order_and_reaches_attention_under_collapsed_parents() {
+    fn browse_keeps_pin_order_and_keeps_child_questions_inside_the_thread() {
         let mut rows = vec![
             thread(0, "parent", None),
             thread(0, "legacy", Some("parent")),
@@ -1118,13 +1348,75 @@ mod tests {
         rows[5].raw["inbox"] = json!({"settled":true});
         assert_eq!(
             visible_threads(&rows, "", "Browse", "all", None, &HashSet::new()),
-            vec![(3, 0), (2, 0), (1, 0), (4, 0), (0, 0)]
+            vec![(3, 0), (2, 0), (0, 0)]
         );
-        rows[4].raw["inbox"]["pendingRequestType"] = json!("auth_refresh");
+        assert_eq!(rows[4].human_request(), Some(("q", "user_input")));
         assert_eq!(
             visible_threads(&rows, "", "Needs you", "all", None, &HashSet::new()),
             vec![]
         );
+        rows[0].raw["inbox"] = rows[4].raw["inbox"].clone();
+        assert_eq!(
+            visible_threads(&rows, "", "Needs you", "all", None, &HashSet::new()),
+            vec![(0, 0)]
+        );
+        rows[0].raw["inbox"]["pendingRequestId"] = json!("");
+        assert_eq!(
+            visible_threads(&rows, "", "Needs you", "all", None, &HashSet::new()),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn shelves_exclude_nested_and_snoozed_pins_but_keep_native_offers() {
+        let wake = "2099-12-03T13:00:00Z";
+        let wake_at = OffsetDateTime::parse(wake, &Rfc3339).unwrap();
+        let marker = json!({"pinnedAt":"2026-12-03T12:00:00Z"});
+        let mut rows = vec![
+            thread(0, "sleeping", None),
+            thread(0, "child", Some("listed")),
+            thread(0, "side-chat", None),
+            thread(0, "settled", None),
+            thread(0, "archived", None),
+            thread(0, "deleted", None),
+            thread(0, "listed", None),
+            thread(1, "listed", None),
+            thread(0, "legacy-only", None),
+        ];
+        for row in &mut rows {
+            row.raw["inbox"] = marker.clone();
+        }
+        rows[0].raw["inbox"] = json!({
+            "pinnedAt": marker["pinnedAt"], "snoozedUntil": wake, "effectiveSnoozeUntil": wake,
+            "pendingRequestId": "question", "pendingRequestType": "user_input", "activeRunId": "run",
+        });
+        rows[0].status = "running".into();
+        rows[2].raw["lineage"]["sideChat"] = json!(true);
+        rows[3].raw["inbox"]["settled"] = json!(true);
+        rows[4].raw["archivedAt"] = marker["pinnedAt"].clone();
+        rows[5].raw["deletedAt"] = marker["pinnedAt"].clone();
+        rows[8].raw["inbox"] = json!({"navigationPinned":true});
+        assert_eq!(
+            visible_threads(&rows, "", "Pins", "all", None, &HashSet::new()),
+            vec![(6, 0), (7, 0)]
+        );
+        assert_eq!(
+            rows[0].action_label_at(wake_at - time::Duration::seconds(1)),
+            None
+        );
+        assert!(!rows[0].shelf_pinned_at(wake_at - time::Duration::seconds(1)));
+        assert!(rows[0].shelf_pinned_at(wake_at));
+        assert_eq!(rows[0].human_request(), Some(("question", "user_input")));
+        assert_eq!(rows[0].action_label_at(wake_at), Some("Question"));
+        rows[0].raw["inbox"]["effectiveSnoozeUntil"] = json!("");
+        assert_eq!(
+            rows[0].action_label_at(wake_at - time::Duration::seconds(1)),
+            Some("Question")
+        );
+        rows[0].raw["inbox"]["settled"] = json!(true);
+        assert_eq!(rows[0].action_label_at(wake_at), None);
+        assert!(rows[0].human_request().is_some());
+        assert!(rows[8].navigation_pinned());
     }
 
     #[test]
@@ -1274,12 +1566,14 @@ mod tests {
         assert_eq!(visible(&rows), vec![(1, 0), (0, 0), (2, 0)]);
         rows[2].raw["inbox"]["navigationPinned"] = json!(true);
         assert_eq!(visible(&rows), vec![(1, 0), (0, 0), (2, 0)]);
-        assert_eq!(
-            visible_threads(&rows, "", "Pins", "all", None, &HashSet::new()),
-            vec![(2, 0)]
-        );
+        let pins =
+            |threads: &[Thread]| visible_threads(threads, "", "Pins", "all", None, &HashSet::new());
+        assert!(pins(&rows).is_empty());
+        rows[2].raw["inbox"]["pinnedAt"] = json!("2026-11-02T11:00:00Z");
+        assert_eq!(pins(&rows), vec![(2, 0)]);
         rows[2].raw["inbox"]["settled"] = json!(true);
         assert_eq!(visible(&rows), vec![(1, 0), (0, 0)]);
+        assert!(pins(&rows).is_empty());
     }
 
     #[test]

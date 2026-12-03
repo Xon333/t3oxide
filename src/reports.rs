@@ -1,14 +1,14 @@
 //! Source-qualified Markdown reports and bounded TermiFlow flowcharts (A4, B3).
 
+mod inline;
 mod table;
-mod thread_links;
 
 use crate::theme::surface_button;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use sha2::{Digest, Sha256};
 use slt::{Context, Style};
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::Arc,
 };
 use termiflow::{Config, FindingCode, FindingSeverity};
@@ -49,6 +49,14 @@ pub fn content_revision(content: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(content.as_bytes()))
 }
 
+/// Native source data used to resolve links in a report.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkContext {
+    pub(crate) environment: Arc<str>,
+    pub(crate) directory: Option<Arc<str>>,
+    pub(crate) web_urls: Arc<HashMap<String, url::Url>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CacheKey {
     source: String,
@@ -56,6 +64,7 @@ struct CacheKey {
     content: Arc<str>,
     geometry: Geometry,
     runtime: String,
+    links: LinkContext,
 }
 
 #[derive(Debug)]
@@ -131,8 +140,9 @@ impl Cache {
         revision: &str,
         markdown: &str,
         geometry: Geometry,
+        links: &LinkContext,
     ) {
-        let document = self.prepare(source, revision, markdown, geometry);
+        let document = self.prepare(source, revision, markdown, geometry, links);
         ctx.container().w(geometry.width.max(1)).gap(0).col(|ctx| {
             for part in &document.parts {
                 match part {
@@ -224,12 +234,14 @@ impl Cache {
         revision: &str,
         markdown: &str,
         geometry: Geometry,
+        links: &LinkContext,
     ) -> Arc<Document> {
         let runtime = RuntimeInputs::capture();
         if let Some(index) = self.entries.iter().position(|(key, _)| {
             key.source == source
                 && key.revision == revision
                 && key.geometry == geometry
+                && key.links == *links
                 && key.runtime == runtime.fingerprint
                 && key.content.as_ref() == markdown
         }) {
@@ -241,13 +253,14 @@ impl Cache {
             self.entries.push_back(entry);
             return document;
         }
-        let document = Arc::new(prepare_document(markdown, geometry, &runtime));
+        let document = Arc::new(prepare_document(markdown, geometry, &runtime, links));
         let key = CacheKey {
             source: source.into(),
             revision: revision.into(),
             content: Arc::from(markdown),
             geometry,
             runtime: runtime.fingerprint,
+            links: links.clone(),
         };
         self.entries.push_back((key, Arc::clone(&document)));
         while self.entries.len() > MAX_CACHE_ENTRIES {
@@ -261,21 +274,23 @@ impl Cache {
 /// tui-markdown supplies table layout.
 pub fn draw_markdown(ctx: &mut Context, markdown: &str, width: u32) {
     let width = width.max(1);
-    draw_markdown_blocks(ctx, &prepare_markdown(markdown, width), width);
+    draw_markdown_blocks(
+        ctx,
+        &prepare_markdown(markdown, width, &LinkContext::default()),
+        width,
+    );
 }
 
 #[derive(Debug)]
 enum MarkdownBlock {
-    Inline(String),
-    Heading(String),
+    Inline(inline::Flow),
+    Heading(inline::Flow),
     Quote(Vec<MarkdownBlock>),
     Code(Vec<String>),
     Table(table::Table),
 }
 
-fn prepare_markdown(markdown: &str, width: u32) -> Vec<MarkdownBlock> {
-    let source = thread_links::markdown(markdown);
-    let markdown = source.as_ref();
+fn prepare_markdown(markdown: &str, width: u32, links: &LinkContext) -> Vec<MarkdownBlock> {
     let mut blocks = Vec::new();
     let mut preceding = 0;
     let mut depth = 0usize;
@@ -304,8 +319,12 @@ fn prepare_markdown(markdown: &str, width: u32) -> Vec<MarkdownBlock> {
             Event::End(_) => {
                 depth = depth.saturating_sub(1);
                 if let Some((start, _, kind)) = block.take_if(|(_, level, _)| *level == depth) {
-                    if preceding < start {
-                        blocks.push(MarkdownBlock::Inline(markdown[preceding..start].into()));
+                    if !markdown[preceding..start].trim().is_empty() {
+                        blocks.push(MarkdownBlock::Inline(inline::Flow::prepare(
+                            &markdown[preceding..start],
+                            width,
+                            links,
+                        )));
                     }
                     let source = &markdown[start..range.end];
                     let block = match kind {
@@ -323,9 +342,11 @@ fn prepare_markdown(markdown: &str, width: u32) -> Vec<MarkdownBlock> {
                                     last = last.max(range.end);
                                 }
                             }
-                            MarkdownBlock::Heading(
-                                source.get(first..last).unwrap_or_default().into(),
-                            )
+                            MarkdownBlock::Heading(inline::Flow::prepare(
+                                source.get(first..last).unwrap_or_default(),
+                                width,
+                                links,
+                            ))
                         }
                         TagEnd::BlockQuote(_) => {
                             let text = source
@@ -339,9 +360,11 @@ fn prepare_markdown(markdown: &str, width: u32) -> Vec<MarkdownBlock> {
                                 })
                                 .collect::<Vec<_>>()
                                 .join("\n");
-                            MarkdownBlock::Quote(prepare_markdown(&text, width))
+                            MarkdownBlock::Quote(prepare_markdown(&text, width, links))
                         }
-                        TagEnd::Table => MarkdownBlock::Table(table::Table::prepare(source, width)),
+                        TagEnd::Table => {
+                            MarkdownBlock::Table(table::Table::prepare(source, width, links))
+                        }
                         _ => unreachable!("only bounded Markdown blocks are captured"),
                     };
                     blocks.push(block);
@@ -351,24 +374,31 @@ fn prepare_markdown(markdown: &str, width: u32) -> Vec<MarkdownBlock> {
             _ => {}
         }
     }
-    if preceding < markdown.len() {
-        blocks.push(MarkdownBlock::Inline(markdown[preceding..].into()));
+    if !markdown[preceding..].trim().is_empty() {
+        blocks.push(MarkdownBlock::Inline(inline::Flow::prepare(
+            &markdown[preceding..],
+            width,
+            links,
+        )));
     }
     blocks
 }
 
 fn draw_markdown_blocks(ctx: &mut Context, blocks: &[MarkdownBlock], width: u32) {
     ctx.container().w(width).gap(0).col(|ctx| {
-        for block in blocks {
+        for (i, block) in blocks.iter().enumerate() {
+            if i > 0 {
+                ctx.text(" ");
+            }
             match block {
                 MarkdownBlock::Inline(text) => {
-                    ctx.markdown(text);
+                    text.draw(ctx);
                 }
                 MarkdownBlock::Heading(text) => {
                     let mut theme = *ctx.theme();
                     theme.text = theme.primary;
                     ctx.container().w(width).gap(0).theme(theme).col(|ctx| {
-                        ctx.markdown(text);
+                        text.draw(ctx);
                     });
                 }
                 MarkdownBlock::Quote(blocks) => {
@@ -417,7 +447,12 @@ fn source_lines(source: &str, width: u32) -> Vec<String> {
     out
 }
 
-fn prepare_document(markdown: &str, geometry: Geometry, runtime: &RuntimeInputs) -> Document {
+fn prepare_document(
+    markdown: &str,
+    geometry: Geometry,
+    runtime: &RuntimeInputs,
+    links: &LinkContext,
+) -> Document {
     let mut parts = Vec::new();
     let mut preceding = 0;
     let mut fence: Option<(usize, String)> = None;
@@ -439,6 +474,7 @@ fn prepare_document(markdown: &str, geometry: Geometry, runtime: &RuntimeInputs)
                         parts.push(Part::Markdown(prepare_markdown(
                             &markdown[preceding..start],
                             geometry.width,
+                            links,
                         )));
                     }
                     let original = markdown[start..range.end].to_owned();
@@ -457,6 +493,7 @@ fn prepare_document(markdown: &str, geometry: Geometry, runtime: &RuntimeInputs)
         parts.push(Part::Markdown(prepare_markdown(
             &markdown[preceding..],
             geometry.width,
+            links,
         )));
     }
     Document { parts }
@@ -670,7 +707,13 @@ mod tests {
             width: 80,
             height: 8,
         };
-        let document = cache.prepare("original-source", "original-revision", markdown, geometry);
+        let document = cache.prepare(
+            "original-source",
+            "original-revision",
+            markdown,
+            geometry,
+            &LinkContext::default(),
+        );
         let expected_height = diagram(&document).expect("flowchart renders").height;
         assert!(
             expected_height > 18,
@@ -684,6 +727,7 @@ mod tests {
                     "original-revision",
                     markdown,
                     geometry,
+                    &LinkContext::default(),
                 );
             });
         };
@@ -732,6 +776,7 @@ mod tests {
                             width: 28,
                             height: 44,
                         },
+                        &LinkContext::default(),
                     );
                     ctx.container().w(30).col(|ctx| {
                         ctx.text("Adjacent Context");
@@ -838,6 +883,144 @@ mod tests {
     }
 
     #[test]
+    fn inline_formats_links_and_paragraphs_survive_reflow() {
+        let mut backend = TestBackend::new(54, 25);
+        let source = "**Watch**\n\n**14 [Adopt](https://example.test/1) &\nTrial**\n\n`C1`–`C14`\n\n| [A](t3-thread://v2/env/thread)cards | B |\n| --- | --- |\n| [file](</work/review notes.md>) | https://github.com/example/client/issues/12 |";
+        backend.render(|ctx| draw_markdown(ctx, source, 50));
+        for label in ["Watch", "14", "Adopt", "Trial"] {
+            backend.assert_styled_contains(label, |s| s.modifiers.contains(slt::Modifiers::BOLD));
+        }
+        backend.assert_contains("C1–C14");
+        backend.assert_contains("A cards");
+        backend.assert_not_contains("**");
+        backend.assert_not_contains("`");
+        let (_, watch) = backend.find_text("Watch").unwrap();
+        let (_, next) = backend.find_text("14 Adopt &").unwrap();
+        assert_eq!(next, watch + 2);
+        for (label, url) in [
+            ("A cards", "t3-thread://v2/env/thread"),
+            ("Adopt", "https://example.test/1"),
+            ("file", "file:///work/review%20notes.md"),
+            (
+                "https://github",
+                "https://github.com/example/client/issues/12",
+            ),
+        ] {
+            let (x, y) = backend.find_text(label).unwrap();
+            assert_eq!(backend.buffer().get(x, y).hyperlink.as_deref(), Some(url));
+        }
+    }
+
+    #[test]
+    fn native_autolinks_and_absolute_files_preserve_literal_code() {
+        let mut backend = TestBackend::new(68, 15);
+        let source = "Read t3-thread://v2/env/run:123 or <t3-thread://v2/env/next>.\n\nUse `t3-thread://v2/env/example`. Open `/work/report notes.md`. See https://example.com/doc_(v1)).";
+        backend.render(|ctx| draw_markdown(ctx, source, 64));
+        for (label, target) in [
+            ("run:123", Some("t3-thread://v2/env/run:123")),
+            ("env/next", Some("t3-thread://v2/env/next")),
+            ("env/example", None),
+            ("report notes", Some("file:///work/report%20notes.md")),
+            ("doc_(v1)", Some("https://example.com/doc_(v1)")),
+        ] {
+            let (x, y) = backend.find_text(label).unwrap();
+            assert_eq!(backend.buffer().get(x, y).hyperlink.as_deref(), target);
+        }
+    }
+
+    #[test]
+    fn link_targets_follow_source_changes_and_preserve_escaped_paths() {
+        let mut cache = Cache::default();
+        let mut backend = TestBackend::new(72, 24);
+        let source = r"## [Heading](./docs/review\(draft\).md)
+
+> [Quote](<./notes/space here.md>)
+
+| Thread | Evidence |
+| --- | --- |
+| [Review](t3-thread://v1/team/a%2Fb) | [File](../docs/caf%C3%A9%20%23100%25.md) |";
+        let initial = LinkContext::default();
+        let project = LinkContext {
+            environment: Arc::from("fixture-env"),
+            directory: Some(Arc::from("/fixture/project")),
+            ..LinkContext::default()
+        };
+        let worktree = LinkContext {
+            directory: Some(Arc::from("/fixture/worktree")),
+            ..project.clone()
+        };
+
+        for (context, heading, quote, thread, file) in [
+            (&initial, None, None, "t3-thread://v1/team/a%2Fb", None),
+            (
+                &project,
+                Some("file:///fixture/project/docs/review(draft).md"),
+                Some("file:///fixture/project/notes/space%20here.md"),
+                "t3-thread://v2/fixture-env/team/a%2Fb",
+                Some("file:///fixture/project/../docs/caf%C3%A9%20%23100%25.md"),
+            ),
+            (
+                &worktree,
+                Some("file:///fixture/worktree/docs/review(draft).md"),
+                Some("file:///fixture/worktree/notes/space%20here.md"),
+                "t3-thread://v2/fixture-env/team/a%2Fb",
+                Some("file:///fixture/worktree/../docs/caf%C3%A9%20%23100%25.md"),
+            ),
+        ] {
+            backend.render(|ctx| cache.draw(ctx, "source", "revision", source, GEOMETRY, context));
+            for (label, target) in [
+                ("Heading", heading),
+                ("Quote", quote),
+                ("Review", Some(thread)),
+                ("File", file),
+            ] {
+                let (x, y) = backend.find_text(label).unwrap();
+                assert_eq!(
+                    backend.buffer().get(x, y).hyperlink.as_deref(),
+                    target,
+                    "{label}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn an_explicit_thread_target_uses_the_targets_web_base() {
+        let context = LinkContext {
+            environment: Arc::from("source"),
+            web_urls: Arc::new(HashMap::from([
+                (
+                    "source".into(),
+                    url::Url::parse("https://source.example.test").unwrap(),
+                ),
+                (
+                    "peer".into(),
+                    url::Url::parse("https://peer.example.test/t3/").unwrap(),
+                ),
+            ])),
+            ..LinkContext::default()
+        };
+        let report = "[Peer](t3-thread://v2/peer/run/with%2Fliteral) [Legacy](t3-thread://v1/run:3) [Fallback](t3-thread://v2/native/run:4)";
+        let mut backend = TestBackend::new(72, 10);
+        let flow = inline::Flow::prepare(report, 72, &context);
+        backend.render(|ctx| flow.draw(ctx));
+        for (label, target) in [
+            (
+                "Peer",
+                "https://peer.example.test/t3/peer/run%2Fwith%252Fliteral",
+            ),
+            ("Legacy", "https://source.example.test/source/run:3"),
+            ("Fallback", "t3-thread://v2/native/run:4"),
+        ] {
+            let (x, y) = backend.find_text(label).unwrap();
+            assert_eq!(
+                backend.buffer().get(x, y).hyperlink.as_deref(),
+                Some(target)
+            );
+        }
+    }
+
+    #[test]
     fn narrow_markdown_keeps_the_full_url_target() {
         // Adapted from Codex OSS TUI wrapping.rs, Apache-2.0.
         let url = "https://example.test/a-very-long-path-with-many-segments-and-query?x=1&y=2";
@@ -910,6 +1093,7 @@ mod tests {
                             width: 28,
                             height: 32,
                         },
+                        &LinkContext::default(),
                     );
                     ctx.container().w(30).col(|ctx| {
                         ctx.text("Adjacent Context");
@@ -942,7 +1126,13 @@ mod tests {
     #[test]
     fn termiflow_unicode_labels_reach_slt_and_source_remains_available() {
         let mut cache = Cache::default();
-        let document = cache.prepare("env/thread/item", "native-revision", FLOWCHART, GEOMETRY);
+        let document = cache.prepare(
+            "env/thread/item",
+            "native-revision",
+            FLOWCHART,
+            GEOMETRY,
+            &LinkContext::default(),
+        );
         let rendered = diagram(&document).expect("actual TermiFlow flowchart renders");
         let text = rendered.lines.join("\n");
         assert!(text.contains("Complete source revision label"), "{text}");
@@ -956,6 +1146,7 @@ mod tests {
                     "native-revision",
                     FLOWCHART,
                     GEOMETRY,
+                    &LinkContext::default(),
                 )
             });
         }
@@ -969,6 +1160,7 @@ mod tests {
                 "native-revision",
                 FLOWCHART,
                 GEOMETRY,
+                &LinkContext::default(),
             );
         });
         backend.render(|ctx| {
@@ -978,6 +1170,7 @@ mod tests {
                 "native-revision",
                 FLOWCHART,
                 GEOMETRY,
+                &LinkContext::default(),
             )
         });
         backend.assert_contains("env/thread/item @ native-revision");
@@ -991,7 +1184,14 @@ mod tests {
         for modal in [false, true, false] {
             for _ in 0..2 {
                 backend.render(|ctx| {
-                    cache.draw(ctx, "source", "revision", FLOWCHART, GEOMETRY);
+                    cache.draw(
+                        ctx,
+                        "source",
+                        "revision",
+                        FLOWCHART,
+                        GEOMETRY,
+                        &LinkContext::default(),
+                    );
                     if modal {
                         ctx.modal(|ctx| {
                             ctx.container()
@@ -1020,18 +1220,43 @@ mod tests {
     #[test]
     fn cache_qualifies_source_revision_content_geometry_and_preserves_overflow() {
         let mut cache = Cache::default();
-        let first = cache.prepare("source", "revision", FLOWCHART, GEOMETRY);
-        let again = cache.prepare("source", "revision", FLOWCHART, GEOMETRY);
+        let first = cache.prepare(
+            "source",
+            "revision",
+            FLOWCHART,
+            GEOMETRY,
+            &LinkContext::default(),
+        );
+        let again = cache.prepare(
+            "source",
+            "revision",
+            FLOWCHART,
+            GEOMETRY,
+            &LinkContext::default(),
+        );
         assert!(Arc::ptr_eq(&first, &again));
         assert!(diagram(&first).is_ok());
         for changed in [
-            cache.prepare("other-source", "revision", FLOWCHART, GEOMETRY),
-            cache.prepare("source", "other-revision", FLOWCHART, GEOMETRY),
+            cache.prepare(
+                "other-source",
+                "revision",
+                FLOWCHART,
+                GEOMETRY,
+                &LinkContext::default(),
+            ),
+            cache.prepare(
+                "source",
+                "other-revision",
+                FLOWCHART,
+                GEOMETRY,
+                &LinkContext::default(),
+            ),
             cache.prepare(
                 "source",
                 "revision",
                 &FLOWCHART.replace("Before", "New content"),
                 GEOMETRY,
+                &LinkContext::default(),
             ),
         ] {
             assert!(!Arc::ptr_eq(&first, &changed));
@@ -1044,6 +1269,7 @@ mod tests {
                 width: 10,
                 ..GEOMETRY
             },
+            &LinkContext::default(),
         );
         assert!(!Arc::ptr_eq(&first, &narrow));
         assert!(diagram(&narrow).unwrap_err().contains("available"));
@@ -1052,7 +1278,13 @@ mod tests {
         );
         assert!(Arc::ptr_eq(
             &first,
-            &cache.prepare("source", "revision", FLOWCHART, GEOMETRY)
+            &cache.prepare(
+                "source",
+                "revision",
+                FLOWCHART,
+                GEOMETRY,
+                &LinkContext::default()
+            )
         ));
     }
 
@@ -1060,7 +1292,7 @@ mod tests {
     fn unsupported_diagram_and_ambient_overrides_keep_original_source() {
         let markdown = "```mermaid\nsequenceDiagram\n Alice->>Bob: Question\n```";
         let runtime = RuntimeInputs::capture();
-        let document = prepare_document(markdown, GEOMETRY, &runtime);
+        let document = prepare_document(markdown, GEOMETRY, &runtime, &LinkContext::default());
         assert!(
             diagram(&document)
                 .unwrap_err()
@@ -1073,7 +1305,12 @@ mod tests {
             fingerprint: runtime.fingerprint,
             overrides: vec!["TERMIFLOW_DEBUG_ROUTES"],
         };
-        let document = prepare_document(FLOWCHART, GEOMETRY, &blocked_runtime);
+        let document = prepare_document(
+            FLOWCHART,
+            GEOMETRY,
+            &blocked_runtime,
+            &LinkContext::default(),
+        );
         assert!(
             diagram(&document)
                 .unwrap_err()

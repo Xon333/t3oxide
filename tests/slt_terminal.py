@@ -131,9 +131,15 @@ def commands_pointer_and_copy(binary, directory):
     terminal = Terminal(binary, paths["config"], paths["state"], columns=86, rows=31)
     try:
         terminal.wait("Ready for review")
-        for label in ["Browse", "PROJECTS", "Actions", "Stop"]:
+        terminal.wait("F3 Threads")
+        assert "PROJECTS" not in terminal.text
+        terminal.send(F3)
+        for label in ["F3 Hide Threads", "PROJECTS", "F1 Actions", "Stop"]:
             terminal.wait(label)
-        for label, color in [("Actions", "brightcyan"), ("fixture-model", "brightmagenta"),
+        terminal.send(F3)
+        terminal.wait("F3 Threads")
+        assert "PROJECTS" not in terminal.text
+        for label, color in [("F1 Actions", "brightcyan"), ("fixture-model", "brightmagenta"),
                              ("medium", "brightblue"), ("Delivery · Auto", "brightblue"),
                              ("Stop", "brightred")]:
             terminal.wait(label)
@@ -141,10 +147,13 @@ def commands_pointer_and_copy(binary, directory):
             row, column = next((row, line.index(label)) for row, line in enumerate(terminal.lines)
                                if label in line)
             cells = terminal.screen.buffer[row]
-            assert cells[column].fg == color
+            caption = column
+            if label == "F1 Actions":
+                assert cells[column].fg == "white" and cells[column].bg == "default"
+                caption += len("F1 ")
+            assert cells[caption].fg == color, (label, cells[caption])
             for edge in (column - 1, column + len(label)):
                 assert cells[edge].data == " " and cells[edge].bg == "default"
-            assert cells[column - 2].bg == "default"
         row = composer_row(terminal)
         for y in range(row - 1, row + 2):
             assert all(terminal.screen.buffer[y][x].bg == "default"
@@ -153,12 +162,12 @@ def commands_pointer_and_copy(binary, directory):
         assert all(footer[x].bg == "default" for x in range(terminal.columns)), terminal.text
         row = next(row for row, line in enumerate(terminal.lines) if "Inspect Active implementation." in line)
         column = terminal.lines[row].index("Inspect Active implementation.")
-        assert terminal.screen.buffer[row][column].bg == "1f2227"
+        assert terminal.screen.buffer[row][column].bg == "default"
         assert terminal.screen.buffer[row][column - 2].data == "▎"
         assert terminal.screen.buffer[row][column - 2].fg == "brightcyan"
         assert terminal.screen.buffer[row][column - 3].bg == "default"
         right = column + len("Inspect Active implementation.")
-        assert terminal.screen.buffer[row][right].bg == "1f2227"
+        assert terminal.screen.buffer[row][right].bg == "default"
         assert terminal.screen.buffer[row][right + 1].bg == "default"
         click(terminal, " fixture-model ")
         terminal.wait("Reasoning: Medium")
@@ -216,7 +225,7 @@ def commands_pointer_and_copy(binary, directory):
         terminal.resize(80, 31)
         terminal.wait("Stop")
         terminal.resize(86, 31)
-        click(terminal, "Actions")
+        click(terminal, " F1 Actions ")
         terminal.send(b"command\r")
         terminal.wait("Continue")
         terminal.send(b"layout\r")
@@ -254,17 +263,18 @@ def commands_pointer_and_copy(binary, directory):
             "send chord and pointer modal Continue retain exact edit/save/tail ordering"]
 
 
-QUILL = "✒"
+PROMPT_GLYPH = "❯"
+F3 = b"\x1bOR"
 
 
 def composer_row(terminal):
-    terminal.wait(QUILL)
-    return next(row for row, line in enumerate(terminal.lines) if QUILL in line)
+    terminal.wait(PROMPT_GLYPH)
+    return next(row for row, line in enumerate(terminal.lines) if PROMPT_GLYPH in line)
 
 
 def click_composer(terminal):
     row = composer_row(terminal)
-    terminal.click(terminal.lines[row].index(QUILL) + 3, row + 1)
+    terminal.click(terminal.lines[row].index(PROMPT_GLYPH) + 3, row + 1)
 
 
 def click(terminal, label, last=False):
@@ -288,12 +298,14 @@ def run(binary, directory):
         assert not saved.get("pending")
         assert not native_payloads(paths)
         status_start = len(terminal.raw)
+        terminal.send(F3)
         click(terminal, "▸ PROJECTS")
         click(terminal, "Finished refactor")
         terminal.wait("Inspect Finished refactor")
         terminal.wait_bytes(b"\x1b]7501;state=done:", since=status_start)
         terminal.paste("independent conversation draft")
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-review")) == "independent conversation draft")
+        terminal.send(F3)
         click(terminal, "Active implementation")
         terminal.wait("second line▎")  # The painted caret confirms composer focus.
         # Enhanced Ctrl+Enter Press + Release: exactly one native send, no newline.
@@ -327,6 +339,7 @@ def run(binary, directory):
     resumed = Terminal(binary, paths["config"], paths["state"], thread="thread-review")
     try:
         resumed.wait("independent conversation draft")
+        assert "PROJECTS" not in resumed.text
         saved = json.loads(paths["state"].read_text())
         assert saved["drafts"][draft_key("fixture-env", "thread-a")] == "/help"
         assert json.loads(paths["native"].read_text())["effects"] == 1
@@ -393,11 +406,13 @@ def composer_and_transcript_reflow(binary, directory):
         terminal.send("X")
         edited = draft[:-1] + "X" + draft[-1]
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == edited)
+        terminal.send(F3)
         click(terminal, "▸ PROJECTS")
         click(terminal, "Finished refactor")
         terminal.wait("Inspect Finished refactor")
         terminal.paste("other source draft")
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-review")) == "other source draft")
+        terminal.send(F3)
         click(terminal, "Active implementation")
         terminal.wait("LASTROW ENX")
         start = len(terminal.raw)
@@ -409,7 +424,9 @@ def composer_and_transcript_reflow(binary, directory):
         terminal.wait("Keyboard help")
         completion_row = next(row for row, line in enumerate(terminal.lines) if "Keyboard help" in line)
         input_row = next(row for row, line in enumerate(terminal.lines) if "/help" in line and "Keyboard help" not in line)
-        assert completion_row < input_row, "completion belongs above the prompt text"
+        assert completion_row < input_row - 2, "completion belongs inside the popup"
+        assert terminal.lines[input_row - 1].startswith("╭"), terminal.text
+        assert terminal.lines[input_row - 2].startswith("╰"), terminal.text
         terminal.send(ESC)
         terminal.send(select_all + b"\x7f")
         wait_file(terminal, paths["state"], lambda value: not value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")))
@@ -457,6 +474,63 @@ def composer_and_transcript_reflow(binary, directory):
             "focused transcript PageUp survives real resize; composer/modal navigation retains exclusive key ownership"]
 
 
+def batch_004_thread_polish(binary, directory):
+    paths = fixture(directory / "thread-polish", stream=False)
+    terminal = Terminal(binary, paths["config"], paths["state"], columns=94, rows=28,
+                        environment={"TZ": "Asia/Kathmandu"})
+    try:
+        terminal.wait("You 17:45")
+        assert "12:00Z" not in terminal.text
+        terminal.wait("1 ⚒")
+        tool_row, tool_col = next((y, line.index("1 ⚒")) for y, line in enumerate(terminal.lines)
+                                 if "1 ⚒" in line)
+        tool = terminal.screen.buffer[tool_row][tool_col]
+        assert not tool.bold and tool.fg == "white"
+
+        terminal.wait("Delivery · Auto")
+        terminal.pump(0.25)
+        first_row = composer_row(terminal)
+        terminal.send("/")
+        assert composer_row(terminal) == first_row, terminal.text
+        choices = [(y, match.start(1)) for y, line in enumerate(terminal.lines[:first_row])
+                   if (match := re.search(r"(?:^|│)(?:▎ |  )(/[a-z])", line))]
+        assert len(choices) >= 2, terminal.text
+        first, second = (terminal.screen.buffer[y][x].fg for y, x in choices[:2])
+        assert (first, second) == ("brightwhite", "white"), terminal.text
+        terminal.send(DOWN)
+        first, second = (terminal.screen.buffer[y][x].fg for y, x in choices[:2])
+        assert (first, second) == ("white", "brightwhite"), terminal.text
+        terminal.send("help")
+        terminal.wait("Keyboard help")
+        click(terminal, "Keyboard help")
+        terminal.wait("Keyboard shortcuts")
+        terminal.send(ESC)
+        assert composer_row(terminal) == first_row
+        click_composer(terminal)
+        terminal.send(b"\x1b[F?")
+        terminal.wait("/help?")
+        assert "Keyboard shortcuts" not in terminal.text
+        terminal.send(b"\x1b[19~")
+        terminal.wait("Keyboard shortcuts")
+        terminal.send(b"\x1b[19~")
+        terminal.wait("/help?")
+        click(terminal, "Ready for review")
+        terminal.send("?")
+        terminal.wait("Keyboard shortcuts")
+        terminal.send(ESC)
+        assert any(" ? " in line for line in terminal.lines[first_row + 1:]), terminal.text
+        click(terminal, " ? ")
+        terminal.wait("Keyboard shortcuts")
+        terminal.send(ESC)
+        wait_file(terminal, paths["state"], lambda value:
+                  value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "/help?")
+        assert not native_payloads(paths)
+        assert terminal.close() == 0
+    finally:
+        terminal.close()
+    return ["local timestamp, quiet tool count, stable non-shifting slash completion, and contextual help shortcuts"]
+
+
 def answers(binary, directory):
     paths = fixture(directory / "answers", stream=False)
     terminal = Terminal(binary, paths["config"], paths["state"])
@@ -487,6 +561,60 @@ def answers(binary, directory):
     finally:
         terminal.close()
     return ["Needs you source selection loads real wording/support; edits autosave and explicit Submit acknowledges exactly one original native answer"]
+
+
+def question_card_and_modal(binary, directory):
+    paths = fixture(directory / "question-card", stream=False, persistInitialState=True)
+    bootstrap = Terminal(binary, paths["config"], paths["state"])
+    try:
+        bootstrap.wait("Ready for review")
+        assert bootstrap.close() == 0
+    finally:
+        bootstrap.close()
+    native = json.loads(paths["native"].read_text())
+    projection = native["projections"]["thread-question"]
+    request = next(item for item in projection["turnItems"] if item.get("requestId") == "request-question")
+    request.pop("prompt")
+    request["questions"][0]["options"][0]["description"] = "Continue"
+    projection["visibleTurnItems"].append({
+        "sourceThreadId": "thread-question", "sourceItemId": request["id"],
+        "visibility": "local", "position": 3, "item": request,
+    })
+    for row in projection["visibleTurnItems"]:
+        if row["item"]["type"] == "assistant_message":
+            row["item"]["text"] = ("X" * 68 + "\n\n") * 12
+    paths["native"].write_text(json.dumps(native))
+
+    terminal = Terminal(binary, paths["config"], paths["state"], thread="thread-question",
+                        columns=90, rows=34, theme="rex-native")
+    try:
+        terminal.wait("What should happen next?")
+        header = next(line for line in terminal.lines if "Request · Question" in line)
+        assert header.count("Review") == 1 and "▸" not in header and "Details" not in header
+        assert "Review this request in T3." not in terminal.text
+        terminal.pump(0.2)
+        click(terminal, "Review", last=True)
+        terminal.wait("Question 1 / 1")
+        terminal.wait("2.  Review")
+        assert terminal.text.count("Continue") == 1, terminal.text
+        assert "1.  Continue" in terminal.text
+        modal_top = next(y for y, line in enumerate(terminal.lines) if "Question 1 / 1" in line)
+        prompt_y, prompt_x = next((y, line.index("What should happen next?"))
+                                  for y, line in enumerate(terminal.lines)
+                                  if y > modal_top and "What should happen next?" in line)
+        prompt = terminal.screen.buffer[prompt_y][prompt_x]
+        blank = terminal.screen.buffer[prompt_y + 1][prompt_x]
+        assert prompt.bold and blank.data == " " and blank.bg == prompt.bg
+        assert blank.bg != terminal.screen.buffer[prompt_y][0].bg
+        assert "X" not in terminal.lines[prompt_y + 1][prompt_x:prompt_x + 20]
+        terminal.send(ESC)
+        terminal.wait("Request · Question")
+        assert not native_payloads(paths)
+        assert terminal.close() == 0
+    finally:
+        terminal.close()
+
+    return ["the live question card opens one opaque review form with native wording and deduplicated numbered options"]
 
 
 def concurrent_writable_processes(binary, directory):
@@ -538,7 +666,7 @@ def concurrent_writable_processes(binary, directory):
         first.wait("Stop")
         assert "Refreshing native conversation metadata" in first.text
         x, y = next((line.index("Stop") + 1, row + 1) for row, line in enumerate(first.lines)
-                    if line.rstrip().endswith("Stop"))
+                    if " Stop " in line)
         pause.unlink()
         deadline = time.monotonic() + 8
         while "Refreshing native conversation metadata" in first.text and time.monotonic() < deadline:
@@ -598,8 +726,23 @@ def prompt_recall(binary, directory):
 
 
 def browse_and_themes(binary, directory):
-    paths = fixture(directory / "browse-themes", stream=False, browseFixture=True)
+    paths = fixture(directory / "browse-themes", stream=False, browseFixture=True,
+                    persistInitialState=True)
     config, state = paths["config"], paths["state"]
+    bootstrap = Terminal(binary, config, state)
+    try:
+        bootstrap.wait("Ready for review")
+        assert bootstrap.close() == 0
+    finally:
+        bootstrap.close()
+    native = json.loads(paths["native"].read_text())
+    for i in range(1, 5):
+        native["projections"][f"a-{i}"]["thread"]["pinOrderKey"] = f"a{i:02}"
+    for i in range(5, 16):
+        thread = native["projections"]["a-4"]["thread"].copy()
+        thread.update(id=f"extra-pin-{i}", title=f"Ordinary pin {i:02}", pinOrderKey=f"a{i:02}")
+        native["projections"][thread["id"]] = {"thread": thread}
+    paths["native"].write_text(json.dumps(native))
     routing = config.with_name("hub-routing.json")
     custom = config.with_name("theme.json")
     private_json(routing, {
@@ -608,7 +751,7 @@ def browse_and_themes(binary, directory):
         "projects": {"fixture": {"id": "project-a", "environment": "fixture"}},
     })
     environment = {"T3OXIDE_HUB_ROUTING": str(routing)}
-    terminal = Terminal(binary, config, state, thread=None, columns=60, rows=22,
+    terminal = Terminal(binary, config, state, thread=None, columns=60, rows=32,
                         view="browse", environment=environment)
     try:
         terminal.wait("NEEDS YOU (2)")
@@ -616,7 +759,7 @@ def browse_and_themes(binary, directory):
         for index in range(1, 6):
             assert f"Hub {index}" in terminal.lines[1 + index], terminal.text
         assert "PINNED THREADS" in terminal.text and "Ordinary pin 1" in terminal.text
-        assert "Ordinary pin 4" not in terminal.text and "Failed fixture" not in terminal.text
+        assert "Ordinary pin 08" in terminal.text and "Failed fixture" not in terminal.text
         active = terminal.screen.buffer[2]
         assert active[0].data == "▎" and active[0].fg == "brightcyan"
         assert active[2].data == "◆" and active[6].bg == "default"
@@ -631,10 +774,17 @@ def browse_and_themes(binary, directory):
         assert terminal.screen.buffer[attention][4].fg == "brightbrown"
         assert terminal.screen.buffer[0][terminal.columns - 1].bg == "default"
 
-        click(terminal, "More pins (1)")
-        terminal.wait("Ordinary pin 4")
-        click(terminal, "More pins (1)")
-        terminal.wait("▸ More pins (1)")
+        click(terminal, "More pins (7)")
+        terminal.wait("Ordinary pin 09")
+        terminal.wait("Ordinary pin 12")
+        assert "Ordinary pin 13" not in terminal.text
+        click(terminal, "Next pins")
+        terminal.wait("Ordinary pin 15")
+        assert "Ordinary pin 09" not in terminal.text
+        terminal.send(ENTER)  # Focus moves to the remaining paging control.
+        terminal.wait("Ordinary pin 09")
+        click(terminal, "More pins (7)")
+        terminal.wait("▸ More pins (7)")
         click(terminal, "NEEDS YOU (2)")
         terminal.wait("Permission needed")
         terminal.wait("Question to answer")
@@ -689,7 +839,7 @@ def browse_and_themes(binary, directory):
     assert json.loads(state.read_text())["sltTheme"] == "custom"
     assert not native_payloads(paths)
     return [
-        "narrow Browse shows five hubs, two requests and one collapsed project group with 24 historical failures",
+        "narrow Browse shows five hubs, pages the remaining pins, and groups projects and requests",
         "theme picker applies presets and custom colors live, restores the preference and honors the terminal CLI override",
     ]
 
@@ -722,22 +872,52 @@ def launcher_and_native_card(binary, directory):
         terminal.wait("Active implementation")
         terminal.send(ENTER)
         terminal.wait("Ready for review")
-        terminal.wait("Expand")
+        terminal.wait("▸")
         assert "fixture tests passed" not in terminal.text
-        click(terminal, "Expand")
+        row = next(y for y, line in enumerate(terminal.lines) if "▸" in line)
+        click(terminal, "▸")
+        terminal.wait("▾")
+        assert "▾" in terminal.lines[row], terminal.text
+        # The card grows below its header. A short viewport may need to scroll
+        # to reach the result at the bottom of the expanded card.
+        if "fixture tests passed" not in terminal.text:
+            terminal.send(b"\x1b[<65;12;16M")
         terminal.wait("fixture tests passed")
+        row = next(y for y, line in enumerate(terminal.lines) if "▾" in line)
+        click(terminal, "▾")
+        terminal.wait("▸")
+        assert "▸" in terminal.lines[row], terminal.text
+        assert "fixture tests passed" not in terminal.text
         assert not native_payloads(paths)
         assert terminal.close() == 0
     finally:
         terminal.close()
-    return ["launcher reflows, keeps help through resize and opens a fuzzy match with expandable native tool output"]
+    return ["launcher retains help through resize and opens a tool card that expands and folds on the same row"]
 
 
 def thread_links_and_input(binary, directory):
-    paths = fixture(directory / "thread-link", stream=False, browseFixture=True)
+    pr = "https://github.com/example/client/pull/101"
+    issue = "https://github.com/example/client/issues/212"
+    report = (f"**Watch [t3#101]({pr})& Rex**\n\n"
+              f"| **Trial** | [t3#212]({issue})cards | `C1`–`C14` |\n\n"
+              "[fixture file](</work/report notes.md>)\n\n"
+              "[relative file](docs/report%20notes.md)\n\n"
+              "[Literal identity](t3-thread://v1/thread/with%2Fliteral)")
+    paths = fixture(directory / "thread-link", stream=False, browseFixture=True, reportMarkdown=report)
     terminal = Terminal(binary, paths["config"], paths["state"], columns=100, rows=40)
     try:
-        terminal.wait("12:00Z")
+        terminal.wait("Open fixture review")
+        terminal.wait("Watch t3#101 & Rex")
+        terminal.wait("t3#212 cards")
+        terminal.wait("C1–C14")
+        assert "**" not in terminal.text and "`C1`" not in terminal.text
+        for url, label in [
+            ("t3-thread://v2/fixture-env/thread-review", "Open fixture review"),
+            (pr, "t3#101"), (issue, "t3#212"), ("file:///work/report%20notes.md", "fixture file"),
+            ("file:///fixture/project/docs/report%20notes.md", "relative file"),
+            ("t3-thread://v2/fixture-env/thread/with%2Fliteral", "Literal identity"),
+        ]:
+            terminal.wait_bytes(b"\x1b]8;;" + url.encode() + b"\x1b\\" + label.encode() + b"\x1b]8;;\x1b\\")
         text = "café 行🙂 " * 120
         paste = "transcribed words\n" * 24
         burst = text.encode() + b"\x1b[200~" + paste.encode() + b"\x1b[201~tail"
@@ -755,7 +935,29 @@ def thread_links_and_input(binary, directory):
         assert terminal.close() == 0
     finally:
         terminal.close()
-    return ["rapid text, held printable keys and bracketed paste retain exact Unicode bytes across thread-link navigation"]
+    paths = fixture(directory / "thread-link-web", stream=False, browseFixture=True,
+                    reportMarkdown=report, extraThreadId="thread/with%2Fliteral")
+    config = json.loads(paths["config"].read_text())
+    config["environments"][0]["webURL"] = "https://t3.example.test/client/"
+    private_json(paths["config"], config)
+    terminal = Terminal(binary, paths["config"], paths["state"], columns=100, rows=40)
+    try:
+        for route, label in [
+            ("thread-review", "Open fixture review"),
+            ("thread%2Fwith%252Fliteral", "Literal identity"),
+        ]:
+            target = f"https://t3.example.test/client/fixture-env/{route}"
+            terminal.wait_bytes(b"\x1b]8;;" + target.encode() + b"\x1b\\" + label.encode() + b"\x1b]8;;\x1b\\")
+        click(terminal, "Literal identity")
+        terminal.wait("Inspect Identity fixture.")
+        assert not native_payloads(paths)
+        assert terminal.close() == 0
+    finally:
+        terminal.close()
+    return [
+        "rapid text, held printable keys and bracketed paste retain exact Unicode bytes across thread-link navigation",
+        "thread links emit exact native fallback or configured web preview bytes and click opens the literal native identity",
+    ]
 
 
 def external_editor_handoff(binary, directory):
@@ -800,7 +1002,9 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="t3oxide-slt-pty-") as directory:
         checks = run(args.binary.resolve(), Path(directory))
+        checks.extend(batch_004_thread_polish(args.binary.resolve(), Path(directory)))
         checks.extend(answers(args.binary.resolve(), Path(directory)))
+        checks.extend(question_card_and_modal(args.binary.resolve(), Path(directory)))
         checks.extend(composer_and_transcript_reflow(args.binary.resolve(), Path(directory)))
         checks.extend(ordered_sends(args.binary.resolve(), Path(directory)))
         checks.extend(commands_pointer_and_copy(args.binary.resolve(), Path(directory)))

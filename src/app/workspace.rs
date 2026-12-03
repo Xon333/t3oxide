@@ -744,7 +744,11 @@ impl App {
             let env = &self.environments[thread.profile];
             let source = json!({"profileId": env.id, "environmentId": env.environment_id, "projectId": thread.project_id});
             let mut choice = Choice::new(
-                format!("{} / {}", env.label, thread.project),
+                format!(
+                    "{} / {}",
+                    self.environment_badge(thread.profile),
+                    thread.project
+                ),
                 thread.project_id.clone(),
                 Intent::Workspace(WorkspaceAction::Scope(Some(source.clone()))),
             );

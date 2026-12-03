@@ -193,14 +193,14 @@ impl Context {
     pub fn button(&mut self, label: impl Into<String>) -> Button<'_> {
         let colors = self.widget_theme.button;
         // Non-generic body (#491): one copy instead of one per label type.
-        self.button_begin(label.into(), colors)
+        self.button_begin(label.into(), colors, None)
     }
 
     /// Render a clickable button with custom widget colors.
     #[deprecated(since = "0.26.0", note = "use `ui.button(label).colors(&colors)`")]
     #[must_use = "a button's only output is its Response: check `.clicked` or chain `.on_click(ui, ..)`"]
     pub fn button_colored(&mut self, label: impl Into<String>, colors: &WidgetColors) -> Response {
-        self.button_begin(label.into(), *colors).show()
+        self.button_begin(label.into(), *colors, None).show()
     }
 
     /// Render a styled button variant.
@@ -213,7 +213,27 @@ impl Context {
         self.button(label).variant(variant).show()
     }
 
-    fn button_begin(&mut self, label: String, colors: WidgetColors) -> Button<'_> {
+    /// Draw a transparent action with an optional muted shortcut. Both share one hit target.
+    pub fn inline_button(&mut self, shortcut: &str, label: &str, color: Color) -> Response {
+        let caption = if shortcut.is_empty() {
+            label.to_owned()
+        } else {
+            format!("{shortcut} {label}")
+        };
+        self.button_begin(
+            caption,
+            self.widget_theme.button,
+            Some((shortcut.len(), color)),
+        )
+        .show()
+    }
+
+    fn button_begin(
+        &mut self,
+        label: String,
+        colors: WidgetColors,
+        inline: Option<(usize, Color)>,
+    ) -> Button<'_> {
         let focused = self.register_focusable();
         let mut a11y = self.a11y_begin(focused);
         let (_interaction_id, mut response) = self.begin_widget_interaction(focused);
@@ -234,7 +254,11 @@ impl Context {
                 border: look.border,
                 border_sides: BorderSides::all(),
                 border_style: look.border_style,
-                bg_color: look.bg_color,
+                bg_color: if inline.is_some() {
+                    None
+                } else {
+                    look.bg_color
+                },
                 padding: Padding::default(),
                 margin: Margin::default(),
                 constraints: Constraints::default(),
@@ -242,9 +266,29 @@ impl Context {
                 grow: 0,
                 group_name: None,
             }));
-        let mut label_text = String::with_capacity(label.len() + 4);
-        frame_label(&mut label_text, &label, look.bracketed);
-        self.styled(label_text, look.label_style);
+        if let Some((hint_len, color)) = inline {
+            let (hint, caption) = label.split_at(hint_len);
+            let mut style = Style::new().fg(color);
+            if focused {
+                style = style.bold();
+            }
+            if response.hovered {
+                style = style.underline();
+            }
+            if hint.is_empty() {
+                self.styled(format!(" {caption} "), style);
+            } else {
+                self.styled(
+                    format!(" {hint}"),
+                    Style::new().fg(self.theme.text_dim).dim(),
+                );
+                self.styled(format!("{caption} "), style);
+            }
+        } else {
+            let mut label_text = String::with_capacity(label.len() + 4);
+            frame_label(&mut label_text, &label, look.bracketed);
+            self.styled(label_text, look.label_style);
+        }
         self.commands.push(Command::EndContainer);
         self.rollback.last_text_idx = None;
         if let Some(begin) = a11y {

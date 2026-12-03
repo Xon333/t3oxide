@@ -76,6 +76,8 @@ test('view workspace is the exact launch binding or root; malformed paths are ne
   for(const path of ['x'.repeat(4097),'漢'.repeat(1366),'bad\u001bpath','',{}]) {
     s.projection.thread.worktreePath=path;assert.equal(Object.hasOwn(view(s,'thread-a'),'workspace'),false);
   }
+  delete s.projection.thread.worktreePath;
+  assert.equal(Object.hasOwn(view(s,'thread-a'),'workspace'),false);
 });
 test('probe advertises launch selection additively with the native writable command capability',async()=>{
   const server=new T3({environmentId:'env-a',allowWrites:true},()=>{});

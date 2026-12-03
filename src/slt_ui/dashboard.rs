@@ -3,13 +3,23 @@
 use super::{
     Action, Context, KeyCode, KeyModifiers, SurfaceState, choice_row_content, control, ui,
 };
+use crate::domain::local_schedule_time;
+use time::{Date, OffsetDateTime};
 use unicode_width::UnicodeWidthStr;
 
 const WIDE: u32 = 76;
 const MAX_WIDTH: u32 = 112;
 const GUTTER: u32 = 3;
 const PREVIEW_ROWS: usize = 3;
+const PIN_PAGE: usize = 6;
+const MERGED_PREVIEW: usize = 6;
 const FOCUS: &str = "launcher-dashboard";
+const FOOTER: [(&str, &str, &str); 4] = [
+    ("/ Find", "Find", "switch"),
+    ("? Help", "?", "help"),
+    ("F1 Actions", "Actions", "palette"),
+    ("F3 Threads", "Threads", "browse"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
@@ -17,6 +27,13 @@ enum Section {
     Pins,
     Active,
     Attention,
+    Reviews,
+    AuthoredOpen,
+    Failures,
+    Merged,
+    Schedules,
+    PullRequests,
+    Snoozed,
 }
 
 impl Section {
@@ -28,6 +45,25 @@ impl Section {
             Self::Pins => "Pins",
             Self::Active => "Active agents",
             Self::Attention => "Needs you",
+            Self::PullRequests => "Pull requests",
+            Self::Reviews => "Awaiting review",
+            Self::AuthoredOpen => "Open PRs",
+            Self::Failures => "CI failures",
+            Self::Merged => "Recently merged",
+            Self::Schedules => "Schedules ON",
+            Self::Snoozed => "Snoozed",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Hubs => "◆",
+            Self::Pins => "◇",
+            Self::Active => "◉",
+            Self::Attention => "!",
+            Self::PullRequests => "↳",
+            Self::Schedules => "◷",
+            _ => "·",
         }
     }
 
@@ -37,6 +73,13 @@ impl Section {
             Self::Pins => "pins",
             Self::Active => "agents",
             Self::Attention => "actions",
+            Self::PullRequests
+            | Self::Reviews
+            | Self::AuthoredOpen
+            | Self::Failures
+            | Self::Merged => "PRs",
+            Self::Schedules => "schedules",
+            Self::Snoozed => "snoozed threads",
         }
     }
 }
@@ -48,7 +91,10 @@ type Target = (Section, Option<String>);
 #[derive(Debug, Default)]
 pub(super) struct State {
     selected: Option<Target>,
-    expanded: [bool; 4],
+    expanded: [bool; Section::Schedules as usize + 1],
+    pin_page: usize,
+    merged_open: bool,
+    snoozed_open: bool,
     top: usize,
     painted: Vec<(usize, usize, Target)>,
     geometry: Option<(u32, u32)>,
@@ -56,16 +102,39 @@ pub(super) struct State {
 
 impl SurfaceState {
     pub(crate) fn launcher_target(&self) -> Option<&str> {
-        self.dashboard.selected.as_ref()?.1.as_deref()
+        let (section, key) = self.dashboard.selected.as_ref()?;
+        (Section::ALL.contains(section) || *section == Section::Snoozed)
+            .then_some(key.as_deref())
+            .flatten()
+            .filter(|key| !matches!(*key, "previous" | "next"))
     }
 }
 
 #[derive(Clone, Copy)]
 enum Content<'a> {
     Heading,
-    Empty(&'static str),
+    Bottom,
+    Empty(&'a str),
+    Queue(&'a ui::QueueRow),
+    Week {
+        start: Date,
+        counts: [usize; 7],
+    },
+    Snoozed {
+        count: usize,
+        open: bool,
+    },
+    Page(bool),
+    Drawer {
+        count: usize,
+        total: u64,
+        open: bool,
+    },
     Thread(&'a ui::ThreadView),
-    Overflow { hidden: usize, expanded: bool },
+    Overflow {
+        hidden: usize,
+        expanded: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -79,9 +148,16 @@ type Line<'a> = [Option<Entry<'a>>; 2];
 impl Entry<'_> {
     fn target(&self) -> Option<(Section, Option<&str>)> {
         match self.content {
-            Content::Heading | Content::Empty(_) => None,
+            Content::Heading | Content::Bottom | Content::Empty(_) | Content::Week { .. } => None,
             Content::Thread(row) => Some((self.section, Some(&row.key))),
-            Content::Overflow { .. } => Some((self.section, None)),
+            Content::Page(forward) => Some((
+                self.section,
+                Some(if forward { "next" } else { "previous" }),
+            )),
+            Content::Queue(row) => Some((self.section, Some(&row.key))),
+            Content::Drawer { .. } | Content::Snoozed { .. } | Content::Overflow { .. } => {
+                Some((self.section, None))
+            }
         }
     }
 
@@ -96,13 +172,18 @@ fn section_entries<'a>(
     rows: &[&'a ui::ThreadView],
     expanded: bool,
     keep: Option<&str>,
+    pin_page: usize,
 ) -> Vec<Entry<'a>> {
     if rows.is_empty() {
         return Vec::new();
     }
     let entry = |content| Entry { section, content };
     let mut entries = vec![entry(Content::Heading)];
-    let preview = rows.len().min(PREVIEW_ROWS);
+    let preview = rows.len().min(match section {
+        Section::Pins => super::PIN_PREVIEW,
+        Section::Hubs if rows.len() == PREVIEW_ROWS + 1 => rows.len(),
+        _ => PREVIEW_ROWS,
+    });
     let retained = keep.and_then(|key| rows[preview..].iter().find(|row| row.key == key));
     let hidden = rows.len() - preview;
     entries.extend(rows[..preview].iter().enumerate().map(|(index, row)| {
@@ -116,14 +197,56 @@ fn section_entries<'a>(
     if hidden > 0 {
         entries.push(entry(Content::Overflow { hidden, expanded }));
         if expanded {
-            entries.extend(
-                rows[preview..]
-                    .iter()
-                    .map(|row| entry(Content::Thread(row))),
-            );
+            let remaining = &rows[preview..];
+            let visible = if section == Section::Pins {
+                let page = pin_page.min((remaining.len() - 1) / PIN_PAGE);
+                if page > 0 {
+                    entries.push(entry(Content::Page(false)));
+                }
+                let start = page * PIN_PAGE;
+                &remaining[start..(start + PIN_PAGE).min(remaining.len())]
+            } else {
+                remaining
+            };
+            entries.extend(visible.iter().map(|row| entry(Content::Thread(row))));
+            if section == Section::Pins && (pin_page + 1) * PIN_PAGE < remaining.len() {
+                entries.push(entry(Content::Page(true)));
+            }
         }
     }
     entries
+}
+
+fn panel_heading(entry: Entry<'_>) -> bool {
+    matches!(entry.content, Content::Heading)
+        && !matches!(
+            entry.section,
+            Section::Reviews | Section::AuthoredOpen | Section::Failures
+        )
+}
+
+/// Closing rules occupy real layout rows so hit testing and scrolling use the same geometry.
+fn frame_column(entries: Vec<Entry<'_>>) -> Vec<Entry<'_>> {
+    let mut framed = Vec::new();
+    let mut panel = None;
+    for entry in entries {
+        if panel_heading(entry)
+            && let Some(section) = panel.replace(entry.section)
+        {
+            framed.push(Entry {
+                section,
+                content: Content::Bottom,
+            });
+        }
+        framed.push(entry);
+    }
+    if let Some(section) = panel {
+        framed.push(Entry {
+            section,
+            content: Content::Bottom,
+        });
+    }
+    framed
 }
 
 fn layout<'a>(
@@ -131,11 +254,18 @@ fn layout<'a>(
     wide: bool,
     state: &State,
     empty_queue: &'static str,
+    queue: &'a ui::DashboardQueue,
+    snoozed: &[&'a ui::ThreadView],
+    now: OffsetDateTime,
 ) -> Vec<Line<'a>> {
     let selected = state.selected.as_ref().and_then(|(section, key)| {
         let key = key.as_deref()?;
         let preferred = *section as usize;
-        let contains = |index: usize| groups[index].iter().any(|row| row.key == key);
+        let contains = |index: usize| {
+            groups
+                .get(index)
+                .is_some_and(|group| group.iter().any(|row| row.key == key))
+        };
         let index = if contains(preferred) {
             preferred
         } else {
@@ -148,7 +278,13 @@ fn layout<'a>(
         let keep = selected
             .filter(|(selected_index, _)| *selected_index == index)
             .map(|(_, key)| key);
-        section_entries(section, &groups[index], state.expanded[index], keep)
+        section_entries(
+            section,
+            &groups[index],
+            state.expanded[index],
+            keep,
+            state.pin_page,
+        )
     });
     if attention.is_empty() {
         attention.extend(
@@ -157,6 +293,88 @@ fn layout<'a>(
                 content,
             }),
         );
+    }
+    if !queue.reviews.is_empty()
+        || !queue.authored_open.is_empty()
+        || !queue.failures.is_empty()
+        || queue.authored_open_count.is_some()
+        || queue.merged_total.is_some()
+        || !queue.github_status.is_empty()
+        || queue.review_count.is_some()
+    {
+        attention.push(Entry {
+            section: Section::PullRequests,
+            content: Content::Heading,
+        });
+        append_queue(
+            &mut attention,
+            Section::Reviews,
+            queue.reviews.iter(),
+            state,
+        );
+        append_queue(
+            &mut attention,
+            Section::AuthoredOpen,
+            queue.authored_open.iter(),
+            state,
+        );
+        if queue.authored_open_count == Some(0) {
+            attention.push(Entry {
+                section: Section::AuthoredOpen,
+                content: Content::Empty("Open PRs (0)"),
+            });
+        }
+        // Preserve the failure search when a failing PR lies outside the authored page.
+        let other_failures = queue
+            .failures
+            .iter()
+            .filter(|row| !queue.authored_open.iter().any(|open| open.key == row.key));
+        append_queue(&mut attention, Section::Failures, other_failures, state);
+        if let Some(total) = queue.merged_total {
+            let section = Section::Merged;
+            attention.push(Entry {
+                section,
+                content: Content::Drawer {
+                    count: queue.merged.len().min(MERGED_PREVIEW),
+                    total,
+                    open: state.merged_open,
+                },
+            });
+            if state.merged_open {
+                attention.extend(queue.merged.iter().take(MERGED_PREVIEW).map(|row| Entry {
+                    section,
+                    content: Content::Queue(row),
+                }));
+            }
+        }
+        if !queue.github_status.is_empty() {
+            attention.push(Entry {
+                section: Section::PullRequests,
+                content: Content::Empty(&queue.github_status),
+            });
+        }
+    }
+    append_schedules(&mut attention, queue, state, now);
+    if snoozed.is_empty() {
+        attention.push(Entry {
+            section: Section::Snoozed,
+            content: Content::Empty("Snoozed (0)"),
+        });
+    } else {
+        let section = Section::Snoozed;
+        attention.push(Entry {
+            section,
+            content: Content::Snoozed {
+                count: snoozed.len(),
+                open: state.snoozed_open,
+            },
+        });
+        if state.snoozed_open {
+            attention.extend(snoozed.iter().map(|row| Entry {
+                section,
+                content: Content::Thread(row),
+            }));
+        }
     }
     let mut left = Vec::new();
     for section in [hubs, pins, active] {
@@ -168,14 +386,11 @@ fn layout<'a>(
         }
     }
     if wide {
+        let left = frame_column(left.into_iter().flatten().collect());
+        let attention = frame_column(attention);
         let count = left.len().max(attention.len());
         (0..count)
-            .map(|index| {
-                [
-                    left.get(index).copied().flatten(),
-                    attention.get(index).copied(),
-                ]
-            })
+            .map(|index| [left.get(index).copied(), attention.get(index).copied()])
             .collect()
     } else {
         if !left.is_empty() {
@@ -186,6 +401,117 @@ fn layout<'a>(
     }
 }
 
+fn append_queue<'a>(
+    entries: &mut Vec<Entry<'a>>,
+    section: Section,
+    rows: impl Iterator<Item = &'a ui::QueueRow>,
+    state: &State,
+) {
+    let rows: Vec<_> = rows.collect();
+    if rows.is_empty() {
+        return;
+    }
+    entries.push(Entry {
+        section,
+        content: Content::Heading,
+    });
+    let expanded = state.expanded[section as usize];
+    let preview = rows.len().min(PREVIEW_ROWS);
+    let queue_row = |row| Entry {
+        section,
+        content: Content::Queue(row),
+    };
+    entries.extend(rows[..preview].iter().copied().map(queue_row));
+    if rows.len() > preview {
+        entries.push(Entry {
+            section,
+            content: Content::Overflow {
+                hidden: rows.len() - preview,
+                expanded,
+            },
+        });
+        if expanded {
+            entries.extend(rows[preview..].iter().copied().map(queue_row));
+        }
+    }
+}
+
+fn schedule_density(
+    upcoming: &[&ui::ScheduleRow],
+    today: Date,
+    local_date: impl Fn(OffsetDateTime) -> Date,
+) -> [usize; 7] {
+    let mut counts = [0; 7];
+    for at in upcoming.iter().filter_map(|row| row.next_run_at) {
+        let day = (local_date(at) - today).whole_days();
+        if (0..7).contains(&day) {
+            counts[day as usize] += 1;
+        }
+    }
+    counts
+}
+
+fn append_schedules<'a>(
+    entries: &mut Vec<Entry<'a>>,
+    queue: &'a ui::DashboardQueue,
+    state: &State,
+    now: OffsetDateTime,
+) {
+    if queue.schedules.is_empty()
+        && queue.schedules_status.is_empty()
+        && queue.schedule_count.is_none()
+    {
+        return;
+    }
+    let entry = |content| Entry {
+        section: Section::Schedules,
+        content,
+    };
+    let (upcoming, other): (Vec<_>, Vec<_>) = queue
+        .schedules
+        .iter()
+        .partition(|task| task.next_run_at.is_some_and(|at| at >= now));
+    let today = local_schedule_time(now).unwrap_or(now).date();
+    let counts = schedule_density(&upcoming, today, |at| {
+        local_schedule_time(at).unwrap_or(at).date()
+    });
+    entries.push(entry(Content::Heading));
+    entries.push(entry(Content::Week {
+        start: today,
+        counts,
+    }));
+    let preview = upcoming.len().min(PREVIEW_ROWS);
+    let queue_row = |task: &'a ui::ScheduleRow| entry(Content::Queue(&task.row));
+    entries.extend(upcoming[..preview].iter().copied().map(queue_row));
+    let hidden = upcoming.len() - preview + other.len();
+    if hidden > 0 {
+        let expanded = state.expanded[Section::Schedules as usize];
+        entries.push(entry(Content::Overflow { hidden, expanded }));
+        if expanded {
+            entries.extend(
+                upcoming[preview..]
+                    .iter()
+                    .copied()
+                    .chain(other)
+                    .map(queue_row),
+            );
+        }
+    }
+    if !queue.schedules_status.is_empty() {
+        entries.push(entry(Content::Empty(&queue.schedules_status)));
+    }
+}
+
+fn snooze_countdown(remaining: time::Duration) -> String {
+    let minutes = remaining.whole_minutes();
+    match minutes {
+        0 => "<1m".into(),
+        1..60 => format!("{minutes}m"),
+        60..1440 => format!("{}h", (minutes + 59) / 60),
+        _ => format!("{}d", (minutes + 1439) / 1440),
+    }
+}
+
 /// Draw the launcher and emit the same source and command intents as Browse.
 pub(super) fn draw(
     ctx: &mut Context,
@@ -193,6 +519,8 @@ pub(super) fn draw(
     state: &mut SurfaceState,
     actions: &mut Vec<Action>,
 ) {
+    let queue = &state.queue;
+    let scratchpad = &mut state.scratchpad;
     let state = &mut state.dashboard;
     let (width, height) = (ctx.width(), ctx.height());
     let inset = if width >= 40 { 2 } else { 0 };
@@ -204,20 +532,30 @@ pub(super) fn draw(
         content_width
     };
     let right_width = content_width.saturating_sub(left_width + GUTTER);
-    let footer_rows = if width < 32 && height >= 4 { 2 } else { 1 };
+    let footer_rows = if content_width < footer_width() && height >= 4 {
+        2
+    } else {
+        1
+    };
     let header_rows = if height >= 8 {
         3
     } else {
         2.min(height.saturating_sub(footer_rows))
     };
     let notice = !view.notice.is_empty() && height >= 10;
-    let page = height.saturating_sub(header_rows + footer_rows + u32::from(notice)) as usize;
+    let page = height.saturating_sub(
+        header_rows + footer_rows + super::scratchpad::MINI_HEIGHT + u32::from(notice),
+    ) as usize;
     let geometry = (width, height);
     let resized = state.geometry != Some(geometry);
 
     let mut groups = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let now = OffsetDateTime::now_utc();
+    let mut snoozed = Vec::new();
     for row in view.rows.iter() {
-        if row.hub {
+        if row.snooze_wake_at.is_some_and(|at| at > now) {
+            snoozed.push(row);
+        } else if row.hub {
             groups[Section::Hubs as usize].push(row);
         } else if row.pinned {
             groups[Section::Pins as usize].push(row);
@@ -232,11 +570,15 @@ pub(super) fn draw(
     let empty_queue = if view.loading {
         "Checking for actions…"
     } else if view.browse_incomplete {
-        "No loaded actions waiting"
+        "No loaded native requests"
     } else {
-        "No actions waiting"
+        "No native requests"
     };
-    let lines = layout(&groups, wide, state, empty_queue);
+    snoozed.sort_by_key(|row| (row.snooze_wake_at, row.key.as_str()));
+    if state.snoozed_open && !snoozed.is_empty() {
+        ctx.request_frame_after(std::time::Duration::from_secs(60));
+    }
+    let lines = layout(&groups, wide, state, empty_queue, queue, &snoozed, now);
     let choices: Vec<_> = lines
         .iter()
         .enumerate()
@@ -274,7 +616,9 @@ pub(super) fn draw(
         let focused = ctx.register_focusable_named(FOCUS);
         ctx.register_focusable();
         let mut consumed = Vec::new();
-        for (index, key) in ctx.key_presses_when(!ctx.is_disabled()) {
+        for (index, key) in
+            ctx.key_presses_when(!ctx.is_disabled() && !scratchpad.editor_focused(ctx))
+        {
             let plain = key.modifiers == KeyModifiers::NONE;
             match key.code {
                 KeyCode::Char('/') if plain => actions.push(Action::Command("switch".into())),
@@ -366,14 +710,7 @@ pub(super) fn draw(
         let selected_entry = choices.get(selected).map(|(_, _, entry)| *entry);
         let mut clicked = None;
         let mut painted = Vec::new();
-        header(
-            ctx,
-            view,
-            header_rows,
-            content_width,
-            groups[Section::Active as usize].len(),
-            groups[Section::Attention as usize].len(),
-        );
+        header(ctx, view, header_rows, content_width, &groups, queue);
         if page > 0 {
             ctx.container().h(page as u32).w(content_width).col(|ctx| {
                 for (y, line) in lines.iter().skip(state.top).take(page).enumerate() {
@@ -394,7 +731,8 @@ pub(super) fn draw(
                                     && entry.target().is_some()
                                     && selected_entry
                                         .is_some_and(|item| item.target() == entry.target());
-                                let pressed = draw_entry(ctx, *entry, cell_width, selected);
+                                let pressed =
+                                    draw_panel_row(ctx, *entry, cell_width, selected, wide, now);
                                 if let Some(target) = entry.owned_target() {
                                     let hit = (y, column, target);
                                     if pressed
@@ -413,7 +751,12 @@ pub(super) fn draw(
         if notice {
             ctx.text(&view.notice).dim().w(content_width).truncate();
         }
-        footer(ctx, footer_rows, actions);
+        actions.extend(
+            super::scratchpad::draw_mini(ctx, scratchpad, content_width)
+                .into_iter()
+                .map(Action::Scratchpad),
+        );
+        footer(ctx, content_width, footer_rows, actions);
         state.painted = painted;
         state.geometry = Some(geometry);
         state.selected = clicked
@@ -421,9 +764,37 @@ pub(super) fn draw(
             .and_then(|entry| entry.owned_target());
         if let Some(entry) = clicked.or(activated) {
             match entry.content {
-                Content::Heading | Content::Empty(_) => {}
+                Content::Heading | Content::Bottom | Content::Empty(_) | Content::Week { .. } => {}
                 Content::Thread(row) => actions.push(Action::OpenSource(row.source.clone())),
+                Content::Queue(row) => {
+                    actions.push(Action::QueueDetail(row.title.clone(), row.detail.clone()))
+                }
+                Content::Snoozed { .. } => {
+                    state.snoozed_open = !state.snoozed_open;
+                    ctx.request_frame();
+                }
+                Content::Drawer { .. } => {
+                    state.merged_open = !state.merged_open;
+                    ctx.request_frame();
+                }
+                Content::Page(forward) => {
+                    state.pin_page = if forward {
+                        state.pin_page.saturating_add(1)
+                    } else {
+                        state.pin_page.saturating_sub(1)
+                    };
+                    // Move to the first pin on the new page. This also keeps it visible in a short pane.
+                    if let Some(first) = groups[Section::Pins as usize]
+                        .get(super::PIN_PREVIEW + state.pin_page * PIN_PAGE)
+                    {
+                        state.selected = Some((Section::Pins, Some(first.key.clone())));
+                    }
+                    ctx.request_frame();
+                }
                 Content::Overflow { .. } => {
+                    if entry.section == Section::Pins {
+                        state.pin_page = 0;
+                    }
                     let expanded = &mut state.expanded[entry.section as usize];
                     *expanded = !*expanded;
                     ctx.request_frame();
@@ -437,37 +808,100 @@ pub(super) fn draw(
     });
 }
 
-fn header(ctx: &mut Context, view: &ui::View, rows: u32, width: u32, active: usize, needs: usize) {
+fn header(
+    ctx: &mut Context,
+    view: &ui::View,
+    rows: u32,
+    width: u32,
+    groups: &[Vec<&ui::ThreadView>; 4],
+    queue: &ui::DashboardQueue,
+) {
     if rows == 0 {
         return;
     }
     let theme = *ctx.theme();
     let total = view.environments.len();
-    let online = view
-        .environments
-        .iter()
-        .filter(|(_, online)| *online)
-        .count();
+    let online = view.environments.iter().filter(|env| env.online).count();
     ctx.container().w(width).h(1).gap(1).row(|ctx| {
-        ctx.text("t3oxide · Launcher")
-            .bold()
-            .fg(theme.primary)
-            .grow(1)
-            .truncate();
-        if width >= 22 {
-            ctx.text(format!("{online}/{total} online")).dim();
+        ctx.text(if width >= 32 {
+            "▰ t3oxide / Launcher"
+        } else {
+            "Launcher"
+        })
+        .bold()
+        .fg(theme.primary)
+        .grow(1)
+        .truncate();
+        let connection = if total == 0 {
+            "No environments".into()
+        } else {
+            format!("{online}/{total} online")
+        };
+        if width as usize >= connection.width() + 10 {
+            ctx.text(&connection).fg(if online == 0 {
+                theme.text_dim
+            } else if online == total {
+                theme.success
+            } else {
+                theme.warning
+            });
         }
     });
     if rows >= 2 {
-        let scope = if view.browse_incomplete {
-            "Loaded · "
-        } else {
-            ""
-        };
-        ctx.text(format!("{scope}{active} active · {needs} waiting"))
-            .dim()
-            .w(width)
-            .truncate();
+        let active = groups[Section::Active as usize].len();
+        let requests = groups[Section::Attention as usize].len();
+        let count = |n: Option<u64>| n.map_or_else(|| "–".into(), |n| n.to_string());
+        let reviews = count(queue.review_count);
+        let schedules = count(queue.schedule_count.map(|n| n as u64));
+        let metrics = [
+            (
+                format!("{active} running"),
+                format!("{active} run"),
+                active > 0,
+                theme.success,
+            ),
+            (
+                format!("Needs you {requests}"),
+                format!("{requests} act"),
+                requests > 0,
+                theme.warning,
+            ),
+            (
+                format!("PRs waiting {reviews}"),
+                format!("{reviews} PR"),
+                queue.review_count.unwrap_or(0) > 0,
+                theme.success,
+            ),
+            (
+                format!("Schedules ON {schedules}"),
+                format!("{schedules} ON"),
+                queue.schedule_count.unwrap_or(0) > 0,
+                theme.secondary,
+            ),
+        ];
+        let full_width = metrics
+            .iter()
+            .map(|(label, ..)| label.width())
+            .sum::<usize>()
+            + 9;
+        ctx.container().w(width).h(1).row(|ctx| {
+            for (index, (full, short, active, color)) in metrics.into_iter().enumerate() {
+                if index > 0 {
+                    ctx.text(" · ").fg(theme.text_dim).dim();
+                }
+                let label = if full_width <= width as usize {
+                    full
+                } else {
+                    short
+                };
+                let text = ctx.text(label).truncate();
+                if active {
+                    text.fg(color);
+                } else {
+                    text.fg(theme.text_dim).dim();
+                }
+            }
+        });
     }
     if rows >= 3 {
         ctx.container().w(width).h(1).gap(2).row(|ctx| {
@@ -475,18 +909,20 @@ fn header(ctx: &mut Context, view: &ui::View, rows: u32, width: u32, active: usi
             if view.environments.is_empty() {
                 ctx.text("No environments").dim().truncate();
             }
-            for (index, (label, online)) in view.environments.iter().enumerate() {
+            for (index, env) in view.environments.iter().enumerate() {
                 let others = view.environments.len() - index - 1;
                 let suffix_reserve = if others > 0 { 4 } else { 0 };
                 if remaining <= suffix_reserve + 2 {
                     ctx.text(format!("+{}", others + 1)).dim().truncate();
                     break;
                 }
-                let status = if *online { "●" } else { "○" };
-                let label = super::elide(label, remaining - suffix_reserve - 2);
-                let text = format!("{status} {label}");
+                let status = if env.online { "●" } else { "○" };
+                let text = super::elide(
+                    &format!("{status} {} {}", env.badge, env.label),
+                    remaining - suffix_reserve,
+                );
                 let cells = text.width();
-                ctx.text(text).w(cells as u32).fg(if *online {
+                ctx.text(text).w(cells as u32).fg(if env.online {
                     theme.success
                 } else {
                     theme.text_dim
@@ -497,16 +933,157 @@ fn header(ctx: &mut Context, view: &ui::View, rows: u32, width: u32, active: usi
     }
 }
 
-fn draw_entry(ctx: &mut Context, entry: Entry<'_>, width: u32, selected: bool) -> bool {
+fn draw_panel_row(
+    ctx: &mut Context,
+    entry: Entry<'_>,
+    width: u32,
+    selected: bool,
+    framed: bool,
+    now: OffsetDateTime,
+) -> bool {
+    if !framed {
+        return draw_entry(ctx, entry, width, selected, now);
+    }
+    let border = ctx.theme().border;
+    if matches!(entry.content, Content::Bottom) {
+        ctx.text(format!(
+            "╰{}╯",
+            "─".repeat(width.saturating_sub(2) as usize)
+        ))
+        .fg(border)
+        .w(width);
+        return false;
+    }
+    let heading = panel_heading(entry);
+    let mut pressed = false;
+    ctx.container().w(width).h(1).row(|ctx| {
+        ctx.text(if heading { "╭─ " } else { "│  " }).fg(border);
+        pressed = draw_entry(ctx, entry, width.saturating_sub(5), selected, now);
+        ctx.text(if heading { "─╮" } else { " │" }).fg(border);
+    });
+    pressed
+}
+
+fn draw_entry(
+    ctx: &mut Context,
+    entry: Entry<'_>,
+    width: u32,
+    selected: bool,
+    now: OffsetDateTime,
+) -> bool {
     let theme = *ctx.theme();
     match entry.content {
+        Content::Bottom => false,
         Content::Heading => {
-            ctx.text(entry.section.title()).w(width).bold().truncate();
+            let section = entry.section;
+            let title = section.title();
+            if matches!(
+                section,
+                Section::Reviews | Section::AuthoredOpen | Section::Failures
+            ) {
+                ctx.text(format!("  {title}"))
+                    .w(width)
+                    .fg(if section == Section::AuthoredOpen {
+                        theme.success
+                    } else {
+                        theme.secondary
+                    })
+                    .truncate();
+                return false;
+            }
+            ctx.container().w(width).h(1).gap(1).row(|ctx| {
+                ctx.text(section.icon()).fg(match section {
+                    Section::Active => theme.success,
+                    Section::Attention => theme.warning,
+                    _ => theme.primary,
+                });
+                ctx.text(title).bold().truncate().grow(1);
+                let rule = width.saturating_sub(title.width() as u32 + 3);
+                if rule > 0 {
+                    ctx.text("─".repeat(rule as usize)).fg(theme.border);
+                }
+            });
             false
+        }
+        Content::Week { start, counts } => {
+            let days = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+            let weekday = start.weekday().number_days_from_monday() as usize;
+            // On narrow terminals, reserve room for all seven days before adding density dots.
+            let (letters, dots, gap) = if width >= 41 {
+                (2, 3, 1)
+            } else if width >= 27 {
+                (2, 1, 1)
+            } else {
+                (1, 1, 0)
+            };
+            ctx.container().w(width).h(1).gap(gap).row(|ctx| {
+                for (index, count) in counts.into_iter().enumerate() {
+                    let day = days[(weekday + index) % days.len()];
+                    ctx.container().h(1).row(|ctx| {
+                        ctx.text(&day[..letters]).fg(theme.text_dim);
+                        if count == 0 {
+                            ctx.text("·").fg(theme.text_dim).dim();
+                        } else {
+                            ctx.text("●".repeat(count.min(dots))).fg(theme.secondary);
+                        }
+                    });
+                }
+            });
+            false
+        }
+        Content::Snoozed { count, open } => {
+            let arrow = if open { "▾" } else { "▸" };
+            super::choice_row(
+                ctx,
+                "launcher:snoozed:drawer",
+                &format!("{arrow} Snoozed ({count})"),
+                width,
+                selected,
+            )
         }
         Content::Empty(message) => {
             ctx.text(message).w(width).dim().truncate();
             false
+        }
+        Content::Queue(row) => choice_row_content(
+            ctx,
+            &format!("queue:{}:{}", entry.section.title(), row.key),
+            width,
+            selected,
+            |ctx| {
+                if let Some(pr) = &row.pr {
+                    draw_pr_row(ctx, entry.section, pr, &row.title, width);
+                    return;
+                }
+                ctx.text(&row.title).grow(1).truncate();
+                if width >= 24 {
+                    ctx.text(super::elide(&row.meta, (width / 2) as usize))
+                        .dim()
+                        .truncate();
+                }
+            },
+        ),
+        Content::Drawer { count, total, open } => {
+            let arrow = if open { "▾" } else { "▸" };
+            let count = if count as u64 == total {
+                count.to_string()
+            } else {
+                format!("{count} of {total}")
+            };
+            choice_row_content(ctx, "queue:merged", width, selected, |ctx| {
+                ctx.text(format!("{arrow} ")).fg(slt::Color::LightMagenta);
+                ctx.text(format!("Recently merged ({count})"))
+                    .grow(1)
+                    .truncate();
+            })
+        }
+        Content::Page(forward) => {
+            let label = if forward {
+                "Next pins ›"
+            } else {
+                "‹ Previous pins"
+            };
+            super::choice_row(ctx, label, label, width, selected)
         }
         Content::Overflow { hidden, expanded } => {
             let name = entry.section.noun();
@@ -523,6 +1100,9 @@ fn draw_entry(ctx: &mut Context, entry: Entry<'_>, width: u32, selected: bool) -
         Content::Thread(row) => {
             let id = format!("launcher:{}:{}", entry.section.noun(), row.key);
             choice_row_content(ctx, &id, width, selected, |ctx| {
+                if entry.section == Section::Active && width >= 8 {
+                    ctx.text("◉ ").fg(theme.success);
+                }
                 ctx.text(&row.title).grow(1).truncate().fg(if selected {
                     theme.selected_fg
                 } else {
@@ -534,27 +1114,107 @@ fn draw_entry(ctx: &mut Context, entry: Entry<'_>, width: u32, selected: bool) -
                         .w(label.width() as u32 + 2)
                         .fg(theme.warning);
                 }
-                if row.host_badge && width >= 20 {
-                    let label = super::elide(&row.source.environment_label, (width / 5) as usize);
-                    ctx.text(format!("  {label}"))
+                if entry.section == Section::Snoozed
+                    && width >= 12
+                    && let Some(at) = row.snooze_wake_at
+                {
+                    ctx.text(format!("  {}", snooze_countdown(at - now)))
+                        .fg(theme.secondary);
+                }
+                let active = entry.section == Section::Active;
+                if active && width >= 16 && row.subagent_count > 0 {
+                    let badge = format!("  ↳ {}", row.subagent_count);
+                    ctx.text(&badge).w(badge.width() as u32).dim().truncate();
+                }
+                if (active
+                    || row.host_badge
+                    || matches!(entry.section, Section::Hubs | Section::Snoozed))
+                    && width >= 16
+                    && !row.source.environment_badge.is_empty()
+                {
+                    let label = &row.source.environment_badge;
+                    ctx.text(format!(" {label} "))
                         .w(label.width() as u32 + 2)
-                        .dim();
+                        .fg(if active {
+                            theme.secondary
+                        } else {
+                            theme.text_dim
+                        })
+                        .bg(theme.surface);
                 }
             })
         }
     }
 }
 
-fn footer(ctx: &mut Context, rows: u32, actions: &mut Vec<Action>) {
-    let controls = [
-        ("/ Find", "switch"),
-        ("?", "help"),
-        ("Actions", "palette"),
-        ("Browse", "browse"),
-    ];
-    for row in controls.chunks(if rows == 2 { 2 } else { controls.len() }) {
-        ctx.container().gap(1).row(|ctx| {
-            for &(label, command) in row {
+fn draw_pr_row(
+    ctx: &mut Context,
+    section: Section,
+    pr: &ui::PullRequestRow,
+    title: &str,
+    width: u32,
+) {
+    use crate::github_queue::CiStatus;
+
+    let theme = *ctx.theme();
+    let marker_color = match section {
+        Section::Reviews | Section::AuthoredOpen | Section::Failures => theme.success,
+        Section::Merged => slt::Color::LightMagenta,
+        _ => theme.secondary,
+    };
+    ctx.text("● ").w(2).fg(marker_color);
+    let (ci, color) = match pr.ci {
+        Some(CiStatus::Passed) => ("✓ ", theme.success),
+        Some(CiStatus::Failed) => ("× ", theme.error),
+        Some(CiStatus::Pending) => ("◷ ", theme.warning),
+        Some(CiStatus::NoChecks) => ("– ", theme.text_dim),
+        Some(CiStatus::Unknown) => ("? ", theme.text_dim),
+        None => ("  ", theme.text_dim),
+    };
+    ctx.text(ci).w(2).fg(color);
+    let number = format!("#{}", pr.number);
+    let number_width = (number.width() as u32 + 1).max(7);
+    ctx.text(number)
+        .w(number_width)
+        .fg(theme.secondary)
+        .truncate();
+    if width >= 24 {
+        let repo_width = width.saturating_sub(number_width + 7).min(width / 3);
+        ctx.text(super::elide(
+            &pr.repository,
+            repo_width.saturating_sub(1) as usize,
+        ))
+        .w(repo_width)
+        .fg(theme.text_dim)
+        .truncate();
+    }
+    ctx.text(title).grow(1).truncate();
+}
+
+fn footer_width() -> u32 {
+    (FOOTER
+        .iter()
+        .map(|(label, _, _)| super::surface_button_width(label))
+        .sum::<usize>()
+        + FOOTER.len()
+        - 1) as u32
+}
+
+fn footer(ctx: &mut Context, width: u32, rows: u32, actions: &mut Vec<Action>) {
+    for row in FOOTER.chunks(if rows == 2 { 2 } else { FOOTER.len() }) {
+        let full_width = row
+            .iter()
+            .map(|(label, _, _)| super::surface_button_width(label))
+            .sum::<usize>()
+            + row.len()
+            - 1;
+        ctx.container().w(width).h(1).gap(1).row(|ctx| {
+            for &(full, compact, command) in row {
+                let label = if full_width <= width as usize {
+                    full
+                } else {
+                    compact
+                };
                 if control(ctx, label) {
                     actions.push(Action::Command(command.to_owned()));
                 }
@@ -575,6 +1235,12 @@ mod tests {
             source: ui::Source {
                 environment: environment.into(),
                 environment_label: environment.into(),
+                environment_badge: if environment == "Remote" {
+                    "☁"
+                } else {
+                    "▣"
+                }
+                .into(),
                 thread: id.into(),
                 ..Default::default()
             },
@@ -589,9 +1255,45 @@ mod tests {
     }
 
     #[test]
+    fn active_agent_shows_its_direct_subagent_count() {
+        let view = ui::View {
+            rows: vec![
+                ui::ThreadView {
+                    working: true,
+                    subagent_count: 7,
+                    ..thread("Desk", "root", "Active parent")
+                },
+                ui::ThreadView {
+                    working: true,
+                    ..thread("Desk", "solo", "Active without children")
+                },
+            ]
+            .into(),
+            ..Default::default()
+        };
+        let mut state = SurfaceState::new();
+        let mut backend = TestBackend::new(100, 24);
+        settle(&mut backend, &view, &mut state);
+        backend.assert_contains("Active parent");
+        backend.assert_contains("↳ 7");
+        backend.assert_not_contains("↳ 0");
+    }
+
+    #[test]
     fn launcher_uses_two_columns_and_only_shows_project_threads_with_a_role() {
         let view = ui::View {
-            environments: vec![("Desk".into(), true), ("Remote".into(), false)],
+            environments: vec![
+                ui::EnvironmentStatus {
+                    label: "Desk".into(),
+                    badge: "▣".into(),
+                    online: true,
+                },
+                ui::EnvironmentStatus {
+                    label: "Remote".into(),
+                    badge: "☁".into(),
+                    online: false,
+                },
+            ],
             rows: vec![
                 ui::ThreadView {
                     hub: true,
@@ -621,16 +1323,16 @@ mod tests {
         let mut state = SurfaceState::new();
         let mut backend = TestBackend::new(100, 24);
         settle(&mut backend, &view, &mut state);
-        backend.assert_contains("1 active · 1 waiting");
+        backend.assert_contains("1 running · Needs you 1 · PRs waiting – · Schedules ON –");
         backend.assert_contains("1/2 online");
-        backend.assert_contains("Desk");
-        backend.assert_contains("Remote");
+        backend.assert_contains("● ▣ Desk");
+        backend.assert_contains("○ ☁ Remote");
         let (hub_x, hub_y) = backend.find_text("Build hub").expect("visible hub");
         let (pin_x, pin_y) = backend.find_text("Release notes").expect("visible pin");
         let (agent_x, agent_y) = backend.find_text("Compile").expect("visible active agent");
         let (request_x, request_y) = backend.find_text("Publish").expect("visible request");
         assert!(
-            pin_x == hub_x && agent_x == hub_x && hub_y < pin_y && pin_y < agent_y,
+            pin_x == hub_x && agent_x == hub_x + 2 && hub_y < pin_y && pin_y < agent_y,
             "hub, pin and active agent stack on the left"
         );
         assert!(
@@ -638,6 +1340,18 @@ mod tests {
             "queue starts at the top of the right column"
         );
         backend.assert_contains("Approval");
+        let theme = backend.buffer();
+        assert_eq!(theme.get(agent_x - 2, agent_y).symbol, "◉");
+        let (env_x, env_y) = backend.find_text("Remote").expect("environment legend");
+        assert!(env_y < agent_y);
+        assert!(env_x > 0);
+        let agent_badge: String = (agent_x..50)
+            .map(|x| theme.get(x, agent_y).symbol.as_str())
+            .collect();
+        assert!(
+            agent_badge.contains("☁") && !agent_badge.contains("Remote"),
+            "active row carries its own environment label"
+        );
         assert!(backend.find_text("Old request").is_none());
         assert!(backend.find_text("Ordinary thread").is_none());
 
@@ -663,12 +1377,303 @@ mod tests {
         let (agent_x, agent_y) = backend.find_text("Compile").expect("visible active agent");
         let (request_x, request_y) = backend.find_text("Publish").expect("visible request");
         assert!(
-            agent_x == request_x && request_y > agent_y,
+            agent_x == request_x + 2 && request_y > agent_y,
             "stacked activity"
         );
         backend.assert_contains("/ Find");
         backend.assert_contains("Actions");
-        backend.assert_contains("Browse");
+        backend.assert_contains("Threads");
+    }
+
+    #[test]
+    fn recent_merges_stay_in_pull_requests_on_wide_and_compact_launchers() {
+        let queue_row = |title: &str| ui::QueueRow {
+            key: title.into(),
+            title: title.into(),
+            meta: "fixture".into(),
+            detail: title.into(),
+            pr: None,
+        };
+        let view = ui::View::default();
+        for width in [40, 100] {
+            let mut state = SurfaceState::new();
+            state.queue = ui::DashboardQueue {
+                reviews: vec![queue_row("Review queue item")],
+                authored_open: vec![queue_row("My open PR")],
+                merged: vec![queue_row("Merged item")],
+                schedules: vec![ui::ScheduleRow {
+                    row: queue_row("Nightly check"),
+                    next_run_at: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
+                }],
+                review_count: Some(1),
+                merged_total: Some(5),
+                schedule_count: Some(1),
+                ..Default::default()
+            };
+            let mut backend = TestBackend::new(width, 18);
+            settle(&mut backend, &view, &mut state);
+            let (_, needs_y) = backend
+                .find_text("Needs you")
+                .expect("native request panel");
+            let (_, pr_y) = backend.find_text("Pull requests").expect("PR panel");
+            let (_, review_y) = backend
+                .find_text("Review queue item")
+                .expect("review request");
+            let (x, merge_y) = backend
+                .find_text("Recently merged (1 of 5)")
+                .expect("merged drawer");
+            assert_eq!(
+                backend.buffer().get(x - 2, merge_y).style.fg,
+                Some(slt::Color::LightMagenta)
+            );
+            let (_, schedule_y) = backend.find_text("Schedules ON ─").expect("schedule panel");
+            assert!(
+                needs_y < pr_y && pr_y < review_y && review_y < merge_y && merge_y < schedule_y
+            );
+            backend.assert_not_contains("Merged item");
+            backend.run_with_events(EventBuilder::new().click(x, merge_y).build(), |ctx| {
+                draw(ctx, &view, &mut state, &mut Vec::new());
+            });
+            settle(&mut backend, &view, &mut state);
+            let (_, item_y) = backend.find_text("Merged item").expect("opened drawer");
+            let (_, schedule_y) = backend
+                .find_text("Schedules ON ─")
+                .expect("separate schedule panel");
+            assert!(item_y < schedule_y);
+        }
+    }
+
+    #[test]
+    fn open_prs_have_aligned_identity_and_ci_with_no_waiting_reviews() {
+        use crate::github_queue::CiStatus;
+
+        let pr = |number, title: &str, ci| {
+            let key = format!("https://github.com/acme/app/pull/{number}");
+            ui::QueueRow {
+                detail: key.clone(),
+                key,
+                title: title.into(),
+                meta: format!("acme/app#{number}"),
+                pr: Some(ui::PullRequestRow {
+                    number,
+                    repository: "acme/app".into(),
+                    ci: Some(ci),
+                }),
+            }
+        };
+        let view = ui::View::default();
+        for width in [40, 100] {
+            let mut state = SurfaceState::new();
+            state.queue = ui::DashboardQueue {
+                authored_open: vec![
+                    pr(8, "Fix bug", CiStatus::Failed),
+                    pr(123, "Read docs", CiStatus::Passed),
+                ],
+                review_count: Some(0),
+                authored_open_count: Some(2),
+                ..Default::default()
+            };
+            let mut backend = TestBackend::new(width, 18);
+            settle(&mut backend, &view, &mut state);
+            let (x, y) = backend.find_text("#8").expect("short PR number");
+            let (next_x, next_y) = backend.find_text("#123").expect("long PR number");
+            assert_eq!(x, next_x);
+            let (title_x, title_y) = backend.find_text("Fix bug").expect("first PR title");
+            let (next_title_x, _) = backend.find_text("Read docs").expect("second PR title");
+            assert_eq!(title_x, next_title_x);
+            let buffer = backend.buffer();
+            assert_eq!(buffer.get(x - 4, y).symbol, "●");
+            assert_eq!(
+                buffer.get(x - 4, y).style.fg,
+                Some(slt::RunConfig::default().theme.success)
+            );
+            assert_eq!(buffer.get(x - 2, y).symbol, "×");
+            assert_eq!(buffer.get(next_x - 2, next_y).symbol, "✓");
+            backend.assert_contains("acme/app");
+
+            let mut actions = Vec::new();
+            backend.run_with_events(EventBuilder::new().click(title_x, title_y).build(), |ctx| {
+                draw(ctx, &view, &mut state, &mut actions);
+            });
+            assert!(matches!(
+                actions.as_slice(),
+                [Action::QueueDetail(title, detail)]
+                    if title == "Fix bug" && detail == "https://github.com/acme/app/pull/8"
+            ));
+        }
+    }
+
+    #[test]
+    fn expanded_merges_show_at_most_six_rows() {
+        let state = State {
+            merged_open: true,
+            ..Default::default()
+        };
+        let queue = ui::DashboardQueue {
+            merged: (1..=7)
+                .map(|number| ui::QueueRow {
+                    key: format!("https://github.com/acme/app/pull/{number}"),
+                    title: format!("Merged PR {number}"),
+                    meta: String::new(),
+                    detail: String::new(),
+                    pr: Some(ui::PullRequestRow {
+                        number,
+                        repository: "acme/app".into(),
+                        ci: None,
+                    }),
+                })
+                .collect(),
+            merged_total: Some(7),
+            ..Default::default()
+        };
+        for wide in [false, true] {
+            let rows = layout(
+                &Default::default(),
+                wide,
+                &state,
+                "Empty",
+                &queue,
+                &[],
+                OffsetDateTime::UNIX_EPOCH,
+            );
+            let visible: Vec<_> = rows
+                .iter()
+                .flatten()
+                .flatten()
+                .filter_map(|entry| match (entry.section, entry.content) {
+                    (Section::Merged, Content::Queue(row)) => Some(row.key.as_str()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(visible.len(), 6);
+            assert_eq!(visible[5], "https://github.com/acme/app/pull/6");
+        }
+    }
+
+    fn schedule(title: &str, next_run_at: Option<OffsetDateTime>) -> ui::ScheduleRow {
+        ui::ScheduleRow {
+            next_run_at,
+            row: ui::QueueRow {
+                key: title.into(),
+                title: title.into(),
+                meta: String::new(),
+                detail: title.into(),
+                pr: None,
+            },
+        }
+    }
+
+    #[test]
+    fn schedule_strip_counts_local_days_across_midnight_and_a_dst_change() {
+        let parse =
+            |at| OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).unwrap();
+        let change = parse("2026-03-29T01:00:00Z");
+        let local_date = |at: OffsetDateTime| {
+            let offset = time::UtcOffset::from_hms(if at < change { 1 } else { 2 }, 0, 0).unwrap();
+            at.to_offset(offset).date()
+        };
+        let now = parse("2026-03-28T22:30:00Z");
+        let queue = ui::DashboardQueue {
+            schedules: [
+                ("Already ran", Some("2026-03-28T22:00:00Z")),
+                ("Today", Some("2026-03-28T22:45:00Z")),
+                ("Before change", Some("2026-03-28T23:30:00Z")),
+                ("After change", Some("2026-03-29T21:30:00Z")),
+                ("Monday", Some("2026-03-29T22:15:00Z")),
+                ("Last day", Some("2026-04-03T21:59:00Z")),
+                ("Outside window", Some("2026-04-03T22:00:00Z")),
+                ("Blocked", None),
+            ]
+            .into_iter()
+            .map(|(title, at)| schedule(title, at.map(parse)))
+            .collect(),
+            ..Default::default()
+        };
+        let upcoming: Vec<_> = queue
+            .schedules
+            .iter()
+            .filter(|row| row.next_run_at.is_some_and(|at| at >= now))
+            .collect();
+        assert_eq!(
+            schedule_density(&upcoming, local_date(now), local_date),
+            [1, 2, 1, 0, 0, 0, 1]
+        );
+
+        let mut state = State::default();
+        let titles = |state: &State| {
+            let mut entries = Vec::new();
+            append_schedules(&mut entries, &queue, state, now);
+            entries
+                .into_iter()
+                .filter_map(|entry| match entry.content {
+                    Content::Queue(row) => Some(row.title.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(titles(&state), ["Today", "Before change", "After change"]);
+        state.expanded[Section::Schedules as usize] = true;
+        assert_eq!(
+            titles(&state),
+            [
+                "Today",
+                "Before change",
+                "After change",
+                "Monday",
+                "Last day",
+                "Outside window",
+                "Already ran",
+                "Blocked"
+            ]
+        );
+    }
+
+    #[test]
+    fn snoozed_drawer_hides_sleeping_pins_and_opens_the_exact_source() {
+        let now = OffsetDateTime::now_utc();
+        let wake = now + time::Duration::seconds(2_730);
+        let sleeper = ui::ThreadView {
+            snooze_wake_at: Some(wake),
+            pinned: true,
+            ..thread("Remote", "same", "Sleeping pin")
+        };
+        let ready = ui::ThreadView {
+            pinned: true,
+            ..thread("Desk", "same", "Ready pin")
+        };
+        let view = ui::View {
+            rows: vec![sleeper.clone(), ready].into(),
+            ..Default::default()
+        };
+        let mut state = SurfaceState::new();
+        state.queue.schedules = vec![schedule("Upcoming run", Some(wake))];
+        let mut backend = TestBackend::new(100, 24);
+        settle(&mut backend, &view, &mut state);
+        backend.assert_contains("Ready pin");
+        backend.assert_not_contains("Sleeping pin");
+        let (x, y) = backend
+            .find_text("▸ Snoozed (1)")
+            .expect("collapsed drawer");
+        let (_, schedule_y) = backend.find_text("Upcoming run").expect("schedule row");
+        assert_eq!(y, schedule_y + 1);
+        backend.run_with_events(EventBuilder::new().click(x, y).build(), |ctx| {
+            draw(ctx, &view, &mut state, &mut Vec::new());
+        });
+        settle(&mut backend, &view, &mut state);
+        backend.assert_contains("▾ Snoozed (1)");
+        backend.assert_contains("45m");
+        let (thread_x, thread_y) = backend.find_text("Sleeping pin").expect("snoozed row");
+        assert!(thread_x > backend.find_text("Ready pin").unwrap().0);
+        let mut actions = Vec::new();
+        backend.run_with_events(
+            EventBuilder::new().click(thread_x, thread_y).build(),
+            |ctx| {
+                draw(ctx, &view, &mut state, &mut actions);
+            },
+        );
+        assert!(
+            matches!(actions.as_slice(), [Action::OpenSource(source)] if source == &sleeper.source)
+        );
     }
 
     #[test]
@@ -734,9 +1739,9 @@ mod tests {
         let mut state = SurfaceState::new();
         let mut backend = TestBackend::new(40, 12);
         settle(&mut backend, &view, &mut state);
-        backend.assert_contains("6 more pins");
-        backend.assert_contains("Loaded · 0 active · 0 waiting");
-        backend.assert_contains("No loaded actions waiting");
+        backend.assert_contains("Pin 0");
+        backend.assert_contains("0 run · 0 act · – PR · – ON");
+        // Below the folded pin shelf the queue remains reachable by scrolling.
         assert!(backend.find_text("Pin 8").is_none());
 
         let mut actions = Vec::new();

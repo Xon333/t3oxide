@@ -18,6 +18,18 @@ function fixture() {
   return {server,projection,calls,action};
 }
 
+test('a pending question on a completed subagent stays source-bound', () => {
+  const {server, projection, action} = fixture();
+  try {
+    projection.thread.lineage = {relationshipToParent:'subagent',parentThreadId:'coordinator'};
+    projection.thread.status = 'completed';
+    const [offer] = requests(projection);
+    assert.equal(offer.hiddenFromOwnerQueue, true);
+    assert.equal(offer.revision, action.revision);
+    assert.equal(offer.supported, true);
+  } finally {server.close();}
+});
+
 test('changed question wording or choice value rejects the original revision without dispatch',async()=>{
   for (const change of [
     p=>p.turnItems[0].questions[0].question='Changed wording',

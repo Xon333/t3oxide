@@ -1,6 +1,7 @@
 //! One event-driven client workspace. Background reads never acquire mutation
 //! authority; every write is journaled before it reaches the adapter.
 mod actions;
+mod dashboard;
 #[cfg(test)]
 mod lifecycle_tests;
 mod native;
@@ -15,7 +16,10 @@ mod workspace;
 use crate::{
     cli::Args,
     config::Environment,
-    domain::{self, Thread, ThreadPage, array, flag, plain, string},
+    domain::{
+        self, ScheduledTaskFeed, ScheduledTaskStatus, Thread, ThreadPage, array, flag, plain,
+        string,
+    },
     operation::Mutation,
     projection::Projection,
     rex::{self, PaneView},
@@ -37,6 +41,54 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+
+fn live_pin_parents(environments: &[Environment], candidates: &Value) -> Vec<(String, String)> {
+    let Some(candidates) = candidates.as_array().filter(|refs| {
+        refs.len() <= 200 && serde_json::to_vec(refs).is_ok_and(|bytes| bytes.len() <= 16 * 1024)
+    }) else {
+        return Vec::new();
+    };
+    let mut live = Vec::new();
+    for environment in environments {
+        let refs: HashSet<_> = candidates
+            .iter()
+            .filter_map(|value| {
+                let [id, thread] = value.as_array()?.as_slice() else {
+                    return None;
+                };
+                let thread = thread.as_str()?;
+                (id == &environment.environment_id && domain::valid_id(thread)).then_some(thread)
+            })
+            .collect();
+        if refs.is_empty() {
+            continue;
+        }
+        let lookup: Vec<_> = refs
+            .iter()
+            .map(|&id| (&environment.environment_id, id))
+            .collect();
+        let Ok(connection) = Connection::start(environment.clone()) else {
+            continue;
+        };
+        let Ok(hello) = connection.hello() else {
+            continue;
+        };
+        if !flag(&hello["features"], "linkedPinParents") {
+            continue;
+        }
+        let Ok(value) = connection.request("list", json!({"pinParentLookup": lookup}), None) else {
+            continue;
+        };
+        // Only accept exact identities requested from this verified environment.
+        for id in refs {
+            let pair = (&environment.environment_id, id);
+            if array(&value, "livePinParents").contains(&json!(pair)) {
+                live.push((environment.environment_id.clone(), id.to_owned()));
+            }
+        }
+    }
+    live
+}
 
 pub(super) type Job = Box<dyn FnOnce() + Send + 'static>;
 pub(super) struct Pool {
@@ -69,6 +121,10 @@ pub(super) enum Background {
         append: bool,
         result: Result<Value, String>,
     },
+    ScheduledTasks {
+        profile: usize,
+        result: Result<ScheduledTaskFeed, ScheduledTaskStatus>,
+    },
     Opened {
         generation: u64,
         connection: Result<(Connection, Value), String>,
@@ -95,6 +151,7 @@ pub(super) enum Background {
     },
     RexOpened(Result<(), String>),
     TerminalClosed,
+    GithubReady,
     Saved {
         key: ThreadIdentity,
         version: u64,
@@ -209,6 +266,7 @@ impl Choice {
 #[derive(Clone, Debug)]
 pub(super) enum DialogKind {
     Menu,
+    Question,
     Palette,
     Switcher,
     Text(InputTarget),
@@ -287,6 +345,9 @@ pub(super) struct Host {
     refresh_loaded: bool,
     projects: Vec<Value>,
     projects_more: bool,
+    schedule: ScheduledTaskFeed,
+    schedule_requested_at: Option<Instant>,
+    schedule_loading: bool,
 }
 pub(super) type DraftCache = Arc<Mutex<HashMap<ThreadIdentity, (u64, String)>>>;
 
@@ -336,7 +397,8 @@ pub struct App {
     pub(super) follow: bool,
     transcript_layout: ui::TranscriptLayout,
     transcript_messages: Arc<[ui::MessageView]>,
-    transcript_revision: Option<(u64, u64)>,
+    transcript_revision: Option<(u64, u64, Option<Arc<str>>)>,
+    report_web_urls: Arc<HashMap<String, url::Url>>,
     pub(super) tx: Sender<Background>,
     pub(super) rx: Receiver<Background>,
     pub(super) pool: Pool,
@@ -348,6 +410,7 @@ pub struct App {
     pub(super) form_save_at: Option<Instant>,
     pub(super) draft_error: String,
     pub(super) draft_lease: Option<Arc<StateLease>>,
+    scratchpad: crate::scratchpad::Session,
     rex_pool: Pool,
     hubs: domain::HubRouting,
     companion_started: bool,
@@ -381,6 +444,13 @@ impl App {
         let (tx, rx) = bounded(128);
         let hosts = (0..environments.len()).map(|_| Host::default()).collect();
         let workspace = workspace::WorkspaceState::new(&snapshot, &environments);
+        let report_web_urls = environments
+            .iter()
+            .filter_map(|environment| {
+                let url = crate::config::parse_web_url(environment.web_url.as_deref()?).ok()?;
+                Some((environment.environment_id.clone(), url))
+            })
+            .collect::<HashMap<_, _>>();
         let host_workers = environments.len().clamp(1, 8);
         let hubs = domain::HubRouting::load(&args.config)?;
         Ok(Self {
@@ -424,6 +494,7 @@ impl App {
             transcript_layout: ui::TranscriptLayout::default(),
             transcript_messages: Arc::default(),
             transcript_revision: None,
+            report_web_urls: Arc::new(report_web_urls),
             tx,
             rx,
             pool: Pool::new(2, 16),
@@ -437,6 +508,7 @@ impl App {
             draft_lease: None,
             rex_pool: Pool::new(1, 4),
             hubs,
+            scratchpad: Default::default(),
             companion_started: false,
             recents: VecDeque::new(),
             return_positions: HashMap::new(),
@@ -682,7 +754,7 @@ impl App {
         let pins = self.lane == "Pins";
         for profile in 0..self.environments.len() {
             let (search, query) = self.metadata_query(profile);
-            let browse_priority = !search && matches!(self.lane.as_str(), "Browse" | "Pins");
+            let browse_priority = pins || !search && self.lane == "Browse";
             if self.scope.is_none_or(|scope| scope == profile)
                 && (self.hosts[profile].page.navigation_pins_only != pins
                     || self.hosts[profile].page.browse_priority != browse_priority
@@ -727,6 +799,14 @@ impl App {
                 } else {
                     self.filter.clone()
                 };
+                if !append
+                    && !search
+                    && self.lane == "Browse"
+                    && query.is_empty()
+                    && !self.hosts[profile].schedule_loading
+                {
+                    self.hosts[profile].schedule_requested_at = None;
+                }
                 self.refresh_profile(profile, append, native_search, query, false)?;
             }
         }
@@ -746,7 +826,17 @@ impl App {
         refresh_loaded: bool,
     ) -> Result<()> {
         let navigation_pins_only = self.lane == "Pins";
-        let browse_priority = !search && matches!(self.lane.as_str(), "Browse" | "Pins");
+        let browse_priority = navigation_pins_only || !search && self.lane == "Browse";
+        let pin_environments = if browse_priority {
+            self.environments
+                .iter()
+                .enumerate()
+                .filter(|(index, env)| *index != profile && env.enabled)
+                .map(|(_, env)| env.clone())
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         let refresh_loaded = refresh_loaded && !navigation_pins_only;
         let include_thread = self
             .active
@@ -766,7 +856,7 @@ impl App {
                     && host.page.query == query
                     && host.page.navigation_pins_only == navigation_pins_only
                     && host.page.browse_priority == browse_priority,
-                "Browse scope changed. Refresh before loading more conversations."
+                "Thread scope changed. Refresh before loading more conversations."
             );
         }
         let cursor = if append {
@@ -788,22 +878,100 @@ impl App {
             json!([])
         };
         let tx = self.tx.clone();
+        let load_schedule = browse_priority
+            && !navigation_pins_only
+            && !append
+            && !refresh_loaded
+            && query.is_empty()
+            && self.active.is_none()
+            && !host.schedule_loading
+            && host
+                .schedule_requested_at
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(45));
         host.request = Some((append, search, query.clone(), refresh_loaded));
-        let task=self.metadata_pool.submit(move||{
-            let result=(||->Result<Value>{let c=Connection::start(env)?;let result=(||{
-                c.hello()?;
-                let mut value=c.request("list",json!({"query":if search{query.clone()}else{String::new()},"serverSearch":search,"limit":200,"cursor":cursor,"lifecycle":"all","grouped":false,"includeChildren":true,"navigationPinsOnly":navigation_pins_only,"browsePriority":browse_priority,"dashboardPriority":browse_priority && !navigation_pins_only,"browseHubs":hubs,"includeThreadId":include_thread}),None)?;
-                value["_clientQuery"]=json!(if search{query}else{String::new()});
-                value["_clientBrowsePriority"]=json!(browse_priority);Ok(value)
-            })();c.close();result})();
-            let _=tx.send(Background::Page{profile,generation,append,result:result.map_err(|e|e.to_string())});
+        let task = self.metadata_pool.submit(move || {
+            let connection = Connection::start(env).and_then(|connection| {
+                let hello = connection.hello()?;
+                Ok((connection, hello))
+            });
+            let result = connection.as_ref().map_err(ToString::to_string).and_then(|(c, hello)| {
+                let query = if search { query.as_str() } else { "" };
+                let mut fields = json!({
+                    "query": query, "serverSearch": search, "limit": 200, "cursor": cursor,
+                    "lifecycle": "all", "grouped": false, "includeChildren": true,
+                    "navigationPinsOnly": navigation_pins_only, "browsePriority": browse_priority,
+                    "dashboardPriority": browse_priority && !navigation_pins_only,
+                    "browseHubs": hubs, "includeThreadId": include_thread,
+                    "resolvePinParents": !pin_environments.is_empty() && flag(&hello["features"], "linkedPinParents"),
+                });
+                let mut value = c.request("list", fields.clone(), None).map_err(|error| error.to_string())?;
+                let mut last_batch = 0;
+                while let Some(candidates) = value.get("pinParents") {
+                    let batch = value["pinParentBatch"].as_u64().unwrap_or_default();
+                    if batch <= last_batch {
+                        return Err("Invalid pin parent scan response".to_owned());
+                    }
+                    last_batch = batch;
+                    fields["pinParentBatch"] = json!(batch);
+                    fields["livePinParents"] = json!(live_pin_parents(&pin_environments, candidates));
+                    value = c.request("list", fields.clone(), None).map_err(|error| error.to_string())?;
+                }
+                value["_clientQuery"] = json!(query);
+                value["_clientBrowsePriority"] = json!(browse_priority);
+                Ok(value)
+            });
+            let _ = tx.send(Background::Page {
+                profile,
+                generation,
+                append,
+                result,
+            });
+            if load_schedule {
+                let result = match &connection {
+                    Ok((c, hello)) => native::read_scheduled_tasks(c, hello),
+                    Err(_) => Err(ScheduledTaskStatus::Unavailable),
+                };
+                let _ = tx.send(Background::ScheduledTasks { profile, result });
+            }
         });
         if let Err(e) = task {
             host.loading = false;
             host.error = e.to_string();
             return Err(e);
         }
+        if load_schedule {
+            host.schedule_loading = true;
+            host.schedule_requested_at = Some(Instant::now());
+        }
         Ok(())
+    }
+
+    fn snooze_wake_delay(&mut self, now: time::OffsetDateTime) -> Result<Option<Duration>> {
+        if !matches!(self.lane.as_str(), "Browse" | "Pins" | "Needs you") {
+            return Ok(None);
+        }
+        let mut next = None;
+        let mut woke = false;
+        for profile in 0..self.hosts.len() {
+            let host = &mut self.hosts[profile];
+            if host.loading || self.scope.is_some_and(|selected| selected != profile) {
+                continue;
+            }
+            if let Some(at) = host.page.next_snooze_wake_at {
+                if at <= now {
+                    host.page.next_snooze_wake_at = None;
+                    let (search, query) = self.metadata_query(profile);
+                    self.refresh_profile(profile, false, search, query, false)?;
+                    woke = true;
+                } else {
+                    next = Some(next.map_or(at, |current: time::OffsetDateTime| current.min(at)));
+                }
+            }
+        }
+        if woke {
+            self.rebuild();
+        }
+        Ok(next.and_then(|at| (at - now).try_into().ok()))
     }
 
     pub(super) fn rebuild(&mut self) {
@@ -919,13 +1087,15 @@ impl App {
                     title: title.to_owned(),
                     source: self.row_source(thread),
                     status: thread.status.clone(),
-                    pinned: thread.pinned(),
+                    pinned: thread.shelf_pinned_at(now),
+                    snooze_wake_at: thread.snooze_wake_at().filter(|at| *at > now),
                     hub,
                     host_badge: titles.get(title) == Some(&None),
                     project_host_badge: projects.get(thread.project.as_str()) == Some(&None),
                     needs_you: action.is_some(),
                     action_label: action.unwrap_or_default().into(),
-                    working: available && thread.working(),
+                    working: available && thread.dashboard_working(),
+                    subagent_count: thread.child_count().unwrap_or_default(),
                     section: section.into(),
                 }
             })
@@ -1080,6 +1250,7 @@ impl App {
         match event {
             Background::RexOpened(result) => result.map_err(anyhow::Error::msg)?,
             Background::TerminalClosed => self.quit = true,
+            Background::GithubReady => {}
             Background::Saved {
                 key,
                 version,
@@ -1093,6 +1264,20 @@ impl App {
                             self.error(e);
                         }
                     }
+                }
+            }
+            Background::ScheduledTasks { profile, result } => {
+                let host = &mut self.hosts[profile];
+                host.schedule_loading = false;
+                match result {
+                    Ok(feed) => host.schedule = feed,
+                    Err(ScheduledTaskStatus::Unsupported) => {
+                        host.schedule = ScheduledTaskFeed {
+                            status: ScheduledTaskStatus::Unsupported,
+                            ..ScheduledTaskFeed::default()
+                        };
+                    }
+                    Err(status) => host.schedule.status = status,
                 }
             }
             Background::Page {
@@ -1221,6 +1406,7 @@ impl App {
                                 }
                             }
                             host.page.observed_at = page.observed_at;
+                            host.page.next_snooze_wake_at = page.next_snooze_wake_at;
                             if host.page.threads.len() > 1600 {
                                 host.page.threads.truncate(1600);
                                 host.windowed = true;
@@ -1239,6 +1425,7 @@ impl App {
                             host.page.more = page.more;
                             host.page.next_cursor = page.next_cursor;
                             host.page.observed_at = page.observed_at;
+                            host.page.next_snooze_wake_at = page.next_snooze_wake_at;
                             if host.page.threads.len() > 1600 {
                                 host.page.threads.drain(..host.page.threads.len() - 1600);
                                 host.windowed = true;
@@ -1684,6 +1871,7 @@ impl App {
                     DialogKind::Text(InputTarget::Question | InputTarget::LaunchMessage)
                 ),
                 footer: d.footer.clone(),
+                question: matches!(d.kind, DialogKind::Question),
                 action_stamp: identity.finish(),
             }
         })
@@ -1766,11 +1954,11 @@ impl App {
                 .environments
                 .iter()
                 .zip(&self.hosts)
-                .map(|(env, host)| {
-                    (
-                        env.label.clone(),
-                        host.error.is_empty() && !host.page.observed_at.is_empty(),
-                    )
+                .enumerate()
+                .map(|(profile, (env, host))| ui::EnvironmentStatus {
+                    label: env.label.clone(),
+                    badge: self.environment_badge(profile),
+                    online: host.error.is_empty() && !host.page.observed_at.is_empty(),
                 })
                 .collect(),
             selected,
@@ -1797,6 +1985,7 @@ fn lifecycle_key(projection: &Projection) -> Option<Value> {
             .collect::<Vec<_>>(),
         s.metadata["navigationPinned"],
         s.metadata["pinnedAt"],
-        s.metadata["pinOrderKey"]
+        s.metadata["pinOrderKey"],
+        s.metadata["snoozedUntil"]
     ]))
 }

@@ -213,13 +213,15 @@ test('only live native-managed child requests change the parent Working membersh
   const parent={id:'parent',projectId:'project-a',title:'Parent',updatedAt:stamp,status:'running',latestRunId:'run-parent',
     lineage:{relationshipToParent:null,parentThreadId:null,rootThreadId:'parent'}};
   const child={...parent,id:'child',title:'Child',latestRunId:'run-child',creationSource:'orchestrator',
-    lineage:{relationshipToParent:'subagent',parentThreadId:'parent',rootThreadId:'parent'},pendingRuntimeRequest:{id:'request',kind:'approval'}};
+    lineage:{relationshipToParent:'subagent',parentThreadId:'parent',rootThreadId:'parent'},pendingRuntimeRequest:{id:'request',kind:'command'}};
   function classify(changes={}) {return threadList({projects:[{id:'project-a'}],threads:[parent,{...child,...changes}]},'',{activeOnly:true}).threads.find(t=>t.id==='parent').inbox}
   assert.equal(classify().working,false);assert.equal(classify().pendingChildRequest,true);
   for(const change of [{status:'completed'},{activityRunStatus:null},{activityRunStatus:'idle'},{creationSource:'provider'}]) {
     assert.equal(classify(change).working,true);assert.equal(classify(change).pendingChildRequest,false);
   }
-  assert.equal(classify({pendingRuntimeRequest:{id:'request',kind:'user_input'}}).pendingChildRequest,true);
+  const question = classify({pendingRuntimeRequest:{id:'request',kind:'user_input'}});
+  assert.equal(question.pendingChildRequest,false);
+  assert.equal(question.working,true);
 });
 
 test('navigation presents qualified work and attention consistently without historical idle spinners',()=>{

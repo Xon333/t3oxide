@@ -16,12 +16,13 @@ pub(super) struct CardState {
     previous_groups: Vec<String>,
     last_position: Option<ReadingPosition>,
     restore: Option<(String, Anchor)>,
+    min_content_height: u32,
 }
 
 #[derive(Clone, Copy, Debug)]
 enum Anchor {
     Line(usize),
-    RevealCard,
+    CardRow { inner: usize, viewport_row: usize },
 }
 
 #[derive(Debug)]
@@ -69,11 +70,47 @@ impl Row<'_> {
         format!("{}.review", self.group)
     }
 
+    fn is_reviewable_question(&self) -> bool {
+        self.message.card.as_ref().is_some_and(|card| {
+            card.kind == ui::CardKind::Request
+                && card.title == "Question"
+                && card.request_id.is_some()
+        })
+    }
+
+    fn header_offset(&self) -> usize {
+        usize::from(self.turn_gap)
+            + usize::from(
+                self.message
+                    .card
+                    .as_ref()
+                    .is_some_and(|card| card.kind == ui::CardKind::Request),
+            )
+    }
+
+    fn summary_link(&self) -> Option<&str> {
+        let summary = self.message.card.as_ref()?.summary.trim();
+        if !(summary.starts_with("https://") || summary.starts_with("http://"))
+            || summary.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return None;
+        }
+        Some(summary)
+    }
+
     fn can_toggle(&self) -> bool {
-        !self.tools.is_empty()
-            || self.message.card.is_some()
-                && !is_tool(self.message)
-                && !self.message.text.is_empty()
+        if !self.tools.is_empty() {
+            return true;
+        }
+        if self.message.card.is_none() || is_tool(self.message) || self.is_reviewable_question() {
+            return false;
+        }
+        let link = self.summary_link();
+        self.message
+            .text
+            .lines()
+            .map(str::trim)
+            .any(|line| !line.is_empty() && line != "…" && Some(line) != link)
     }
 }
 
@@ -198,6 +235,7 @@ pub(super) fn draw_transcript(
         return;
     }
     if state.controller_scroll != Some((view.transcript_scroll, view.follow)) {
+        state.cards.min_content_height = 0;
         state.transcript.offset = if view.follow {
             usize::MAX
         } else {
@@ -255,6 +293,7 @@ pub(super) fn draw_transcript(
     }
     if state.transcript_jump.is_some() || view.follow {
         state.cards.restore = None;
+        state.cards.min_content_height = 0;
     }
 
     let group = format!("t3oxide.transcript:{}", state.active_key);
@@ -281,11 +320,10 @@ pub(super) fn draw_transcript(
         let (_, start, height) = items.as_ref()?.iter().find(|(id, _, _)| id == key)?;
         Some(match anchor {
             Anchor::Line(inner) => start.saturating_add(inner.min(height.saturating_sub(1))),
-            Anchor::RevealCard => {
-                let visible = state.transcript.viewport_height() as usize;
-                let minimum = start.saturating_add(*height).saturating_sub(visible);
-                state.transcript.offset.clamp(minimum.min(*start), *start)
-            }
+            Anchor::CardRow {
+                inner,
+                viewport_row,
+            } => start.saturating_add(inner).saturating_sub(viewport_row),
         })
     });
 
@@ -317,6 +355,10 @@ pub(super) fn draw_transcript(
     } else {
         state.pending_transcript_down.take()
     };
+    if wheel.is_some() {
+        state.cards.min_content_height = 0;
+    }
+    state.transcript.anchor = state.cards.restore.is_none();
     state.transcript.follow_focus = false;
     state.transcript.stick_to_bottom = view.follow && state.transcript_jump.is_none();
     ctx.group(&group).grow(1).col(|ctx| {
@@ -344,6 +386,7 @@ pub(super) fn draw_transcript(
                 _ => unreachable!("filtered transcript navigation key"),
             }
             keyboard_scrolled = true;
+            state.cards.min_content_height = 0;
             keyboard_down = matches!(code, KeyCode::Down | KeyCode::PageDown);
             state.transcript.stick_to_bottom = false;
             ctx.consume_event(index);
@@ -356,7 +399,6 @@ pub(super) fn draw_transcript(
             && state.transcript_jump.is_none()
             && state.cards.restore.is_none()
             && !ctx.is_disabled()
-            && !view.loading
             && !keyboard_scrolled
             && wheel.is_none()
         {
@@ -381,8 +423,9 @@ pub(super) fn draw_transcript(
         {
             let top = state.transcript.offset;
             let visible = state.transcript.viewport_height() as usize;
-            let header = start + usize::from(row.turn_gap);
+            let header = start + row.header_offset();
             if header < top || header >= top.saturating_add(visible) {
+                state.cards.min_content_height = 0;
                 state.transcript.set_offset(header);
                 viewport = viewport.scroll_offset(state.transcript.offset as u32);
                 keyboard_scrolled = true;
@@ -410,36 +453,41 @@ pub(super) fn draw_transcript(
             viewport
         };
         viewport.col(|ctx| {
-            for row in &rows {
-                if may_skip
-                    && let Some(viewport) = measured
-                    && let Some(rect) = ctx.measured_layout_rect(&row.group)
-                {
-                    let top = rect.y.saturating_sub(viewport.y + 1) as usize;
-                    if top.saturating_add(rect.height as usize) <= head || top >= tail {
-                        ctx.group(&row.group).h(rect.height).col(|_| {});
-                        continue;
-                    }
-                }
-                ctx.group(&row.group).col(|ctx| {
-                    if row.turn_gap {
-                        ctx.text(" ");
-                    }
-                    if let Some(card) = &row.message.card {
-                        let selected = state.cards.selected.as_ref() == Some(&row.message.key);
-                        draw_card(ctx, row, card, geometry, selected);
-                    } else {
-                        draw_message(
-                            ctx,
-                            row.message,
-                            row.starts_turn,
-                            state,
-                            geometry,
-                            pane_inner_width,
-                        );
+            ctx.container()
+                .min_h(state.cards.min_content_height)
+                .col(|ctx| {
+                    for row in &rows {
+                        if may_skip
+                            && let Some(viewport) = measured
+                            && let Some(rect) = ctx.measured_layout_rect(&row.group)
+                        {
+                            let top = rect.y.saturating_sub(viewport.y + 1) as usize;
+                            if top.saturating_add(rect.height as usize) <= head || top >= tail {
+                                ctx.group(&row.group).h(rect.height).col(|_| {});
+                                continue;
+                            }
+                        }
+                        ctx.group(&row.group).col(|ctx| {
+                            if row.turn_gap {
+                                ctx.text(" ");
+                            }
+                            if let Some(card) = &row.message.card {
+                                let selected =
+                                    state.cards.selected.as_ref() == Some(&row.message.key);
+                                draw_card(ctx, row, card, geometry, selected);
+                            } else {
+                                draw_message(
+                                    ctx,
+                                    row.message,
+                                    row.starts_turn,
+                                    state,
+                                    geometry,
+                                    pane_inner_width,
+                                );
+                            }
+                        });
                     }
                 });
-            }
         });
     });
 
@@ -478,13 +526,22 @@ pub(super) fn draw_transcript(
                         for tool in row.tools {
                             state.cards.expanded.remove(&tool.key);
                         }
-                        state.cards.restore =
-                            state.cards.last_position.as_ref().map(|position| {
-                                (position.key.clone(), Anchor::Line(position.inner))
-                            });
                     } else {
                         state.cards.expanded.insert(row.message.key.clone());
-                        state.cards.restore = Some((row.message.key.clone(), Anchor::RevealCard));
+                    }
+                    if let Some(start) = layout.item_offset(&row.message.key) {
+                        let inner = row.header_offset();
+                        let viewport_row = (start + inner).saturating_sub(top);
+                        state.cards.restore = Some((
+                            row.message.key.clone(),
+                            Anchor::CardRow {
+                                inner,
+                                viewport_row,
+                            },
+                        ));
+                        // Keep the offset available when a fold removes rows at the end.
+                        state.cards.min_content_height =
+                            (top as u32).saturating_add(state.transcript.viewport_height());
                     }
                     follow = false;
                 }
@@ -548,7 +605,10 @@ fn card_input_for_frame<'a, 'b>(
     let mouse = ctx.events().find_map(|event| match event {
         slt::Event::Mouse(mouse)
             if mouse.kind == slt::MouseKind::Down(slt::MouseButton::Left)
-                && mouse.modifiers == KeyModifiers::NONE =>
+                && mouse.modifiers == KeyModifiers::NONE
+                && !ctx
+                    .measured_rect(super::COMPLETION_PANEL)
+                    .is_some_and(|rect| rect.contains(mouse.x, mouse.y)) =>
         {
             Some((mouse.x, mouse.y))
         }
@@ -659,9 +719,7 @@ fn draw_card(
         ui::CardKind::Diff => "Diff",
     };
     let mut title = if !row.tools.is_empty() {
-        let count = row.tools.len();
-        let noun = if count == 1 { "event" } else { "events" };
-        format!("{count} tool {noun}")
+        format!("{} ⚒", row.tools.len())
     } else {
         kind.to_owned()
     };
@@ -704,13 +762,14 @@ fn draw_card(
                 header = header.content_bg(theme.selected_bg);
             }
             header.row(|ctx| {
-                ctx.text(title).bold().truncate().grow(1);
+                let heading = ctx.text(title).truncate().grow(1);
+                if collapsed_tools {
+                    heading.fg(theme.text_dim).dim();
+                } else {
+                    heading.bold();
+                }
                 if row.can_toggle() {
-                    let label = match (!row.tools.is_empty(), row.expanded) {
-                        (_, true) => "Fold",
-                        (true, false) => "Expand",
-                        (false, false) => "Details",
-                    };
+                    let label = if row.expanded { "▾" } else { "▸" };
                     ctx.group(&row.toggle_group()).row(|ctx| {
                         ctx.text(label).fg(theme.primary).truncate();
                     });
@@ -728,13 +787,23 @@ fn draw_card(
                     .truncate();
             }
             if !collapsed_tools && !row.expanded && !card.summary.is_empty() {
-                ctx.text(&card.summary).dim().w(inner_width).truncate();
+                let summary = if let Some(url) = row.summary_link() {
+                    ctx.link(super::elide(url, inner_width as usize), url)
+                } else {
+                    ctx.text(&card.summary)
+                }
+                .w(inner_width);
+                if row.is_reviewable_question() {
+                    summary.fg(theme.text).wrap();
+                } else {
+                    summary.dim().truncate();
+                }
             }
             if row.expanded && !row.message.text.is_empty() {
                 ctx.text(row.message.text.as_ref()).w(inner_width).wrap();
             }
             if row.message.truncated && (row.tools.is_empty() || row.expanded) {
-                ctx.text("Excerpt").dim();
+                ctx.text("…").dim();
             }
         });
 }
@@ -789,11 +858,16 @@ pub(super) fn draw_message(
             });
         }
         let revision = message_revision(message);
-        state
-            .reports
-            .draw(ctx, &message.key, &revision, &message.text, geometry);
+        state.reports.draw(
+            ctx,
+            &message.key,
+            &revision,
+            &message.text,
+            geometry,
+            &message.links,
+        );
         if message.truncated {
-            ctx.text("Excerpt").dim();
+            ctx.text("…").dim();
         }
         if message.streaming {
             ctx.spinner(&state.spinner);
@@ -921,7 +995,7 @@ mod tests {
             card("second", ui::CardKind::Tool, "source", "run", None),
         ]);
         transcript.backend.assert_contains("Cards · Enter/e");
-        transcript.backend.assert_contains("2 tool events");
+        transcript.backend.assert_contains("2 ⚒");
         transcript.backend.assert_contains("first short summary");
         transcript.backend.assert_not_contains("second full body");
         assert_eq!(
@@ -947,12 +1021,66 @@ mod tests {
 
         let (x, y) = transcript
             .backend
-            .find_text("Fold")
+            .find_text("▾")
             .expect("visible fold control");
         transcript.frame(EventBuilder::new().click(x, y).build(), false);
         transcript.settle();
-        transcript.backend.assert_contains("2 tool events");
+        transcript.backend.assert_contains("2 ⚒");
         transcript.backend.assert_not_contains("second full body");
+    }
+
+    #[test]
+    fn expand_and_fold_keep_the_clicked_header_on_its_viewport_row() {
+        let messages = (0..5).map(|index| ui::MessageView {
+            key: format!("agent-{index}"),
+            role: "Agent".into(),
+            text: "One\nTwo\nThree\nFour".into(),
+            ..ui::MessageView::default()
+        });
+        let mut detail = card("detail", ui::CardKind::Delegate, "source", "run", None);
+        detail.text = "One\n".repeat(12).into();
+        let mut transcript = Transcript::new(messages.chain([detail]).collect());
+        transcript.view.transcript_scroll = transcript.layout().max;
+        transcript.settle();
+
+        let (x, y) = transcript.backend.find_text("▸").expect("visible expand");
+        transcript.frame(EventBuilder::new().click(x, y).build(), false);
+        transcript.settle();
+        let (x, fold_y) = transcript.backend.find_text("▾").expect("visible fold");
+        assert_eq!(fold_y, y, "expansion keeps the header under the pointer");
+
+        // Follow the expanded card down, then fold while its header is still visible.
+        transcript.view.transcript_scroll = transcript.layout().max;
+        transcript.settle();
+        let (_, fold_y) = transcript.backend.find_text("▾").expect("header near top");
+        transcript.frame(EventBuilder::new().click(x, fold_y).build(), false);
+        transcript.settle();
+        let (_, expand_y) = transcript.backend.find_text("▸").expect("visible expand");
+        assert_eq!(
+            expand_y, fold_y,
+            "folding preserves the row even at the end"
+        );
+    }
+
+    #[test]
+    fn live_question_card_shows_its_prompt_and_only_the_review_action() {
+        let mut question = card(
+            "question",
+            ui::CardKind::Request,
+            "source",
+            "run",
+            Some("req"),
+        );
+        let card = question.card.as_mut().expect("question card");
+        card.title = "Question".into();
+        card.summary = "Run the TinyCast checks?".into();
+        let transcript = Transcript::new(vec![question]);
+        transcript
+            .backend
+            .assert_contains("Run the TinyCast checks?");
+        transcript.backend.assert_contains("Review");
+        transcript.backend.assert_not_contains("▸");
+        transcript.backend.assert_not_contains("Details");
     }
 
     #[test]
@@ -1068,6 +1196,7 @@ mod tests {
             .find_text("Review")
             .expect("visible review control");
         let click = || EventBuilder::new().click(x, y).build();
+        transcript.view.loading = true; // An unrelated profile is refreshing its catalog.
         assert!(
             transcript.frame(click(), true).is_empty(),
             "overlay owns click"

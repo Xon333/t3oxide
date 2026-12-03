@@ -1,7 +1,7 @@
 // Bounded thread navigation, derived only from T3's authoritative lineage.
-import { childRunLive, clip, identifier, isActiveRunStatus, LIMIT, navigationPinned, requireThat, shellRuntime } from './core.mjs';
+import { childRunLive, effectiveSnoozeUntil, clip, identifier, isActiveRunStatus, LIMIT, navigationPinned, requireThat, shellRuntime } from './core.mjs';
 import { lineage, providerIdentity } from './models.mjs';
-import { inboxMetadata, meaningfulActivity } from './native.mjs';
+import { inboxMetadata, meaningfulActivity, safePath } from './native.mjs';
 
 export function threadType(thread) {
   const l = lineage(thread.lineage);
@@ -11,16 +11,19 @@ export function threadType(thread) {
   return l.parentThreadId === null ? 'main' : 'unknown';
 }
 
-function humanRequest(request) {
-  return typeof request?.id === 'string' && request.id.length > 0 &&
-    (request.kind === 'approval' || request.kind === 'user_input');
+function humanRequestKind(request) {
+  if (typeof request?.id !== 'string' || request.id.length === 0) return null;
+  if (request.kind === 'user_input') return 'user_input';
+  return ['approval', 'command', 'file-read', 'file-change', 'permission'].includes(request.kind) ? 'approval' : null;
 }
 
-function childRequestParents(threads) {
+function childRequestParents(threads, now) {
   const byID=new Map(threads.map(t=>[t.id,t])), pending=new Set();
   for (const t of threads) {
-    if (threadType(t)!=='subagent' || !humanRequest(t.pendingRuntimeRequest) ||
-        t.creationSource==='provider' || !childRunLive(t)) continue;
+    // The coordinator owns child questions. Only approvals need the human.
+    if (threadType(t)!=='subagent' || humanRequestKind(t.pendingRuntimeRequest) !== 'approval' ||
+        t.creationSource==='provider' || !childRunLive(t) || t.settledOverride === 'settled' ||
+        effectiveSnoozeUntil(t, false, now)) continue;
     const seen=new Set([t.id]); let parent=lineage(t.lineage)?.parentThreadId;
     while(parent && !seen.has(parent) && !pending.has(parent)) {
       seen.add(parent); pending.add(parent);
@@ -31,20 +34,66 @@ function childRequestParents(threads) {
 }
 
 const nativePinned = thread => typeof thread.pinnedAt === 'string' && thread.pinnedAt.length > 0;
-const pinned = thread => nativePinned(thread) || navigationPinned(thread);
-const pinKey = thread => nativePinned(thread) && typeof thread.pinOrderKey === 'string'
-  ? thread.pinOrderKey : '';
+const nativeShelfPin = thread => nativePinned(thread) && thread.settledOverride !== 'settled' &&
+  thread.lineage?.relationshipToParent !== 'subagent' && thread.lineage?.sideChat !== true;
+const live = thread => !thread.deletedAt && !thread.archivedAt;
+const PIN_PARENT_BYTES = 16 * 1024;
+const PIN_PARENT_LIMIT = LIMIT.threads;
+const parentKey = (environmentId, threadId) => JSON.stringify([environmentId, threadId]);
 
+export function pinParentRefs(value) {
+  requireThat(Array.isArray(value) && value.length <= PIN_PARENT_LIMIT &&
+    Buffer.byteLength(JSON.stringify(value)) <= PIN_PARENT_BYTES, 'Invalid pin parent references.');
+  return value.map(ref => {
+    requireThat(Array.isArray(ref) && ref.length === 2, 'Invalid pin parent reference.');
+    return [identifier(ref[0], 'parent environment'), identifier(ref[1], 'parent thread')];
+  });
+}
+
+function delegatedParent(thread) {
+  if (!thread.delegatedFrom) return null;
+  const {environmentId, threadId} = thread.delegatedFrom;
+  try { return [identifier(environmentId), identifier(threadId)]; }
+  catch { return null; }
+}
+
+export function linkedPinParents(shell, environmentId) {
+  const seen = new Set(), batches = [];
+  let batch = [], bytes = 2;
+  for (const thread of shell.threads) {
+    if (!live(thread) || !nativeShelfPin(thread)) continue;
+    const ref = delegatedParent(thread);
+    if (!ref || ref[0] === environmentId) continue;
+    const key = parentKey(...ref);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const size = Buffer.byteLength(key) + 1;
+    if (batch.length === PIN_PARENT_LIMIT || bytes + size > PIN_PARENT_BYTES) {
+      batches.push(batch);
+      batch = [];
+      bytes = 2;
+    }
+    batch.push(ref);
+    bytes += size;
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+export function livePinParents(shell, refs, environmentId) {
+  requireThat(Array.isArray(shell?.threads), 'Unsupported T3 shell.', 'incompatible');
+  const ids = new Set(shell.threads.filter(live).map(thread => thread.id));
+  return refs.filter(([environment, id]) => environment === environmentId && ids.has(id));
+}
 // T3 Code's sortPinnedThreadsByOrderKey (MIT, see NOTICE) provides shelf order.
 function comparePins(left, right) {
-  const native = Number(nativePinned(right)) - Number(nativePinned(left));
-  const leftKey = pinKey(left), rightKey = pinKey(right);
-  if (native !== 0) return native;
-  if (leftKey && rightKey) {
+  const leftKey = left.pinOrderKey, rightKey = right.pinOrderKey;
+  if (typeof leftKey === 'string' && typeof rightKey === 'string') {
     if (leftKey === rightKey) return left.id.localeCompare(right.id);
     return leftKey < rightKey ? -1 : 1;
   }
-  if (leftKey || rightKey) return leftKey ? -1 : 1;
+  if (typeof leftKey === 'string') return -1;
+  if (typeof rightKey === 'string') return 1;
   return (Date.parse(right.createdAt) || 0) - (Date.parse(left.createdAt) || 0) || left.id.localeCompare(right.id);
 }
 
@@ -57,7 +106,23 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
   expanded.forEach(id => identifier(id));
   const open = new Set(expanded);
   const projects = new Map(shell.projects.map(p => [p.id, p.title]));
-  const pendingChildRequests=childRequestParents(shell.threads.filter(t=>!t.deletedAt && !t.archivedAt));
+  const liveThreads = shell.threads.filter(live);
+  const localIds = new Set(liveThreads.map(t => t.id));
+  const linkedParents = new Set((options.livePinParents ?? []).map(ref => parentKey(...ref)));
+  const underParent = t => {
+    const ref = delegatedParent(t);
+    return ref && (ref[0] === options.localEnvironmentId
+      ? localIds.has(ref[1]) : linkedParents.has(parentKey(...ref)));
+  };
+  const shelfPin = t => nativeShelfPin(t) && !underParent(t);
+  const now = Date.now();
+  const pendingChildRequests = childRequestParents(liveThreads, now);
+  const snoozes = new Map();
+  const snoozeFor = t => {
+    if (!snoozes.has(t)) snoozes.set(t, effectiveSnoozeUntil(t, pendingChildRequests.has(t.id), now));
+    return snoozes.get(t);
+  };
+  const pinned = t => shelfPin(t) && !snoozeFor(t);
   const q = String(query).trim().toLocaleLowerCase().slice(0, 200);
   const activeOnly = options.activeOnly === true;
   const scoped = activeOnly || options.lifecycle !== undefined;
@@ -70,9 +135,9 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
   const rootLimit = scoped ? Number.MAX_SAFE_INTEGER : LIMIT.threads;
   const rowLimit = scoped ? Number.MAX_SAFE_INTEGER : LIMIT.threads;
   const working = t => isActiveRunStatus(t.activityRunStatus ?? t.status) || shellRuntime(t).backgroundHolding;
-  const available = shell.threads.filter(t => !t.deletedAt && !t.archivedAt && (!scoped || options.navigationPinsOnly===true ||
+  const available = liveThreads.filter(t => !scoped || options.navigationPinsOnly===true ||
     lifecycle === 'all' || lifecycle === 'active' && t.settledOverride !== 'settled' ||
-    ['completed','failed'].includes(lifecycle) && (t.activityRunStatus ?? t.status) === lifecycle));
+    ['completed','failed'].includes(lifecycle) && (t.activityRunStatus ?? t.status) === lifecycle);
   // Count working children without loading them into the default navigation
   // tree. Only an explicit expansion/type selection/search admits those rows.
   const childCounts = new Map();
@@ -114,11 +179,13 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     return activity.get(t);
   };
   const dashboard = browse && options.dashboardPriority === true && !options.navigationPinsOnly;
-  const cutoff = Date.now() - 14 * 24 * 60 * 60 * 1000;
+  const cutoff = now - 14 * 24 * 60 * 60 * 1000;
   const browseRank = t => {
     if (!priority.has(t)) {
       const runtime = shellRuntime(t, pendingChildRequests.has(t.id));
-      const action = runtime.pendingReview || pendingChildRequests.has(t.id) || humanRequest(t.pendingRuntimeRequest);
+      const nested = threadType(t) === 'subagent' || delegatedParent(t) !== null || t.lineage?.sideChat === true;
+      const action = !nested && t.settledOverride !== 'settled' && !snoozeFor(t) &&
+        (runtime.pendingReview || pendingChildRequests.has(t.id) || humanRequestKind(t.pendingRuntimeRequest) !== null);
       const isPin = pinned(t);
       let rank;
       if (isPin && hubTitles.get(t.projectId)?.has(t.title)) {
@@ -127,9 +194,10 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
         const at = Date.parse(activityFor(t).at || t.updatedAt);
         const running = Boolean(t.activeRunId) && ['preparing', 'starting', 'running'].includes(runtime.status);
         if (action && (running || !Number.isFinite(at) || at >= cutoff)) rank = 1;
-        else if (runtime.working) rank = 2;
+        else if (!nested && runtime.working) rank = 2;
         else if (isPin) rank = 3;
-        else rank = 4;
+        else if (t.settledOverride !== 'settled' && snoozeFor(t)) rank = 4;
+        else rank = 5;
       } else {
         rank = isPin ? 1 : action ? 2 : t.settledOverride !== 'settled' ? 3 : 4;
       }
@@ -148,8 +216,19 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
   // Filter rows before pagination without losing the lineage used for counts.
   const matches = eligible.filter(t => (matchIds === null || matchIds.has(t.id)) &&
     (!options.threadId || t.id===options.threadId) &&
-    (options.navigationPinsOnly!==true || (browse ? pinned(t) : navigationPinned(t))) &&
+    (options.navigationPinsOnly!==true || (browse ? pinned(t) : navigationPinned(t) && !snoozeFor(t))) &&
     matchesType(t) && (!q || `${t.title} ${projects.get(t.projectId) ?? ''}`.toLocaleLowerCase().includes(q)));
+  // A sleeping row may be absent from the returned page. Wake clients at its
+  // deadline so it can compete for the first page again.
+  let nextSnoozeWakeAt = null;
+  let nextWake = Infinity;
+  const includeSnoozeWake = browse || options.includeChildren === true;
+  if (includeSnoozeWake) for (const t of available) {
+    if (options.navigationPinsOnly === true && !(browse ? shelfPin(t) : navigationPinned(t))) continue;
+    const wake = snoozeFor(t);
+    const at = Date.parse(wake);
+    if (at < nextWake) { nextWake = at; nextSnoozeWakeAt = wake; }
+  }
   const found = new Set(matches.map(t => t.id));
   const grouped = options.grouped === true && filter === 'all';
   const included = new Set(grouped ? matches.sort(order).map(t => t.id) : found);
@@ -215,11 +294,14 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     const runtime = shellRuntime(t,pendingChildRequests.has(t.id));
     const {status,...state} = runtime;
     const inbox = inboxMetadata(t,{...state,pendingChildRequest:pendingChildRequests.has(t.id),
+      effectiveSnoozeUntil:snoozeFor(t),
       nativeStatus:clip(t.status,64).text,activityStatus:clip(t.activityRunStatus,64).text}, activityFor(t));
     const instanceId = t.providerInstanceId == null && t.modelSelection?.instanceId == null ? '' : identifier(t.providerInstanceId ?? t.modelSelection.instanceId,'provider instance');
     const row = { id: t.id, title: clip(t.title,512).text,
       ...(typeof t.createdAt==='string' ? {createdAt:clip(t.createdAt,64).text} : {}),
       ...(typeof t.updatedAt==='string' ? {updatedAt:clip(t.updatedAt,64).text} : {}),
+      ...(delegatedParent(t) ? {delegated:true} : {}),
+      ...(underParent(t) ? {delegatedUnderParent:true} : {}),
       ...(inbox ? {inbox} : {}),
       ...(t.projectId == null ? {} : { projectId: identifier(t.projectId, 'project id') }),
       project: clip(projects.get(t.projectId) ?? '',256).text,
@@ -249,7 +331,16 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     if (inventory.length >= 200 || inventoryBytes + cost > 48*1024) break;
     inventory.push(item); inventoryBytes += cost;
   }
-  return { observedAt: new Date().toISOString(), more, threads: rows, navigationPinsOnly:options.navigationPinsOnly===true,
+  // Paths are optional so they cannot reduce navigation coverage.
+  for (const [index, item] of inventory.entries()) {
+    const root = activeProjects[index].workspaceRoot;
+    if (!safePath(root)) continue;
+    const cost = Buffer.byteLength(JSON.stringify({workspaceRoot:root})) - 1;
+    if (inventoryBytes + cost > 48*1024) continue;
+    item.workspaceRoot = root; inventoryBytes += cost;
+  }
+  return { observedAt: new Date(now).toISOString(), more, threads: rows, navigationPinsOnly:options.navigationPinsOnly===true,
+    ...(includeSnoozeWake ? {nextSnoozeWakeAt} : {}),
     projects:inventory, projectsMore:inventory.length < activeProjects.length,
     ...(scoped ? {lifecycle, cursor, limit: requestedLimit, nextCursor: cursor + rows.length < nodes.length ? cursor + rows.length : null} : {}),
     typeFilter: filter, grouped, matched: matches.length };
@@ -257,8 +348,8 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
 
 // Reuse the complete row projection, not a partial inbox overlay. Exact target
 // filtering happens before pagination; family counts still use the whole shell.
-export function threadSummary(shell, threadId, providerIdentities) {
-  const page = threadList(shell, '', {threadId,providerIdentities,lifecycle:'all',includeChildren:true,limit:1});
+export function threadSummary(shell, threadId, providerIdentities, pinContext) {
+  const page = threadList(shell, '', {threadId,providerIdentities,...pinContext,lifecycle:'all',includeChildren:true,limit:1});
   requireThat(page.threads.length===1 && page.threads[0].id===threadId,
     'Affected thread metadata is unavailable.', 'unavailable');
   return {row:page.threads[0],observedAt:page.observedAt};

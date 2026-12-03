@@ -86,9 +86,10 @@ pub(super) fn draw_help(ctx: &mut Context, help: &mut Help, composer: bool) {
                     .max_h(height.saturating_sub(4).max(1))
                     .col(|ctx| {
                         for (keys, action) in [
+                            ("? / F8", "Help (F8 while typing)"),
                             ("F1 / Ctrl+P", "Actions"),
                             ("Ctrl+F", "Switch conversations"),
-                            ("F2 / F3", "Needs you / Browse"),
+                            ("F2 / F3", "Needs you / Threads"),
                             ("F4 / F5", "Details / Activity"),
                             ("Ctrl+R", "Refresh"),
                             ("Ctrl+S", "Stop"),
@@ -296,8 +297,19 @@ pub(super) fn draw_modal(
     let body_height = height.saturating_sub(reserved + guide_rows).max(1);
     let mut activation = None;
     ctx.modal(|ctx| {
-        let background = ctx.theme().bg;
+        let theme = if modal.question {
+            crate::theme::floating_card_theme(*ctx.theme())
+        } else {
+            *ctx.theme()
+        };
+        let background = if modal.question {
+            theme.surface
+        } else {
+            theme.bg
+        };
         ctx.group("t3oxide.modal")
+            .theme(theme)
+            .fg(theme.text)
             .bg(background)
             .w(width)
             .max_h(height)
@@ -397,7 +409,13 @@ pub(super) fn draw_modal(
                     .max_h(body_height)
                     .col(|ctx| {
                         if !searchable && !modal.description.is_empty() {
-                            ctx.text(&modal.description).wrap().dim();
+                            let prompt = ctx.text(&modal.description).wrap();
+                            if modal.question {
+                                prompt.fg(theme.surface_text).bold();
+                                ctx.container().h(1).col(|_| {});
+                            } else {
+                                prompt.dim();
+                            }
                         }
                         if !modal.detail.is_empty() {
                             reports::draw_markdown(ctx, &modal.detail, width.saturating_sub(4));
@@ -438,7 +456,13 @@ pub(super) fn draw_modal(
                                 activation.get_or_insert(Action::ModalChoice(index));
                             }
                             if !searchable && selected && !item.description.is_empty() {
-                                ctx.text(&item.description).dim().truncate();
+                                if modal.question {
+                                    ctx.container().pl(2).col(|ctx| {
+                                        ctx.text(&item.description).dim().wrap();
+                                    });
+                                } else {
+                                    ctx.text(&item.description).dim().truncate();
+                                }
                             }
                         }
                         if searchable && indices.is_empty() {

@@ -28,7 +28,7 @@ Rex options:
   --session LABEL     session label (default: t3oxide)
   --client ID         show the session on this connected Rex client
   --placement NAME    tab, split or float (default: tab)
-  --view NAME         conversation, browse, details or activity
+  --view NAME         conversation, browse, details, activity or scratchpad
   --title TITLE       human-readable title for a new tab or pane
 
 Read-only commands (never submit mutations):
@@ -57,7 +57,7 @@ Options:
   --activity-cursor C activity: opaque earlier page cursor
   --version / --help
 
-F1 Actions · F3 Browse · F4 Details · F5 Activity
+F1 Actions · F3 Threads · F4 Details · F5 Activity
 Enter opens the selected conversation or inserts a newline in the prompt.
 Ctrl+] send · Ctrl+S Stop + queue hold · Ctrl+Y requests · Ctrl+Q exit.
 Drafts survive exit. Accepted native work continues.
@@ -193,6 +193,11 @@ impl Args {
         ensure!(
             words.is_empty() || result.command == "threads",
             "unexpected positional arguments"
+        );
+        ensure!(
+            result.rex_view != PaneView::Scratchpad
+                || (result.env.is_empty() && result.thread.is_empty()),
+            "scratchpad uses the shared workspace state; omit --env and --thread"
         );
         result.query = words.join(" ");
         ensure!(

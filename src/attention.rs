@@ -70,6 +70,9 @@ pub fn project_queue(threads: &[Thread]) -> Vec<ProjectQueue> {
         let Some((request_id, kind)) = thread.human_request() else {
             continue;
         };
+        if !thread.owner_queue_allows(kind == "approval") {
+            continue;
+        }
         let group = groups
             .entry((thread.profile, thread.project_id.clone()))
             .or_insert_with(|| ProjectQueue {
