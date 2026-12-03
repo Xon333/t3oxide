@@ -120,7 +120,15 @@ pub(super) fn draw_help(ctx: &mut Context, help: &mut Help, composer: bool) {
                             }
                         }
                     });
-                ctx.text("↑↓ Scroll · Esc or F8 close").dim().truncate();
+                let footer = if help.scroll.max_offset() > 0 {
+                    "↑↓ scroll · Esc or F8 close"
+                } else {
+                    "Esc or F8 close"
+                };
+                if ctx.measured_layout_rect("t3oxide.help").is_none() {
+                    ctx.request_frame();
+                }
+                ctx.text(footer).dim().truncate();
             });
     });
 }
@@ -294,6 +302,11 @@ pub(super) fn draw_modal(
     } else {
         0
     };
+    // A long detail title must stay readable after the launcher shortens it.
+    let title_in_body = !has_editor
+        && modal.items.is_empty()
+        && !modal.detail.is_empty()
+        && modal.title.width() > width.saturating_sub(7) as usize;
     let body_height = height.saturating_sub(reserved + guide_rows).max(1);
     let mut activation = None;
     ctx.modal(|ctx| {
@@ -317,7 +330,12 @@ pub(super) fn draw_modal(
             .px(1)
             .col(|ctx| {
                 ctx.row(|ctx| {
-                    ctx.text(&modal.title).bold().truncate().grow(1);
+                    let title = if title_in_body {
+                        "Details"
+                    } else {
+                        &modal.title
+                    };
+                    ctx.text(title).bold().truncate().grow(1);
                     if control(ctx, "×") && ready {
                         actions.push(Action::CloseModal);
                     }
@@ -408,6 +426,9 @@ pub(super) fn draw_modal(
                 ctx.scrollable(&mut state.modal_scroll)
                     .max_h(body_height)
                     .col(|ctx| {
+                        if title_in_body {
+                            ctx.text(&modal.title).bold().wrap();
+                        }
                         if !searchable && !modal.description.is_empty() {
                             let prompt = ctx.text(&modal.description).wrap();
                             if modal.question {
@@ -482,7 +503,20 @@ pub(super) fn draw_modal(
                 if modal.editor && !searchable && control(ctx, "Continue") && ready {
                     activation.get_or_insert(Action::ModalSubmit);
                 }
-                if !modal.footer.is_empty() {
+                if let Some(close_hint) = modal.footer.strip_prefix("↑↓ scroll · ") {
+                    let measured = !layout_changed
+                        && !resuming
+                        && ctx.measured_layout_rect("t3oxide.modal").is_some();
+                    if !measured {
+                        ctx.request_frame();
+                    }
+                    let footer = if measured && state.modal_scroll.max_offset() > 0 {
+                        &modal.footer
+                    } else {
+                        close_hint
+                    };
+                    ctx.text(footer).dim().truncate();
+                } else if !modal.footer.is_empty() {
                     ctx.text(&modal.footer).dim().truncate();
                 }
             });
@@ -648,4 +682,65 @@ fn modal_editor_keys(
         ctx.consume_event(index);
     }
     activate
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Help, SurfaceState, draw_help, draw_modal, ui};
+    use slt::{EventBuilder, KeyCode, TestBackend};
+
+    #[test]
+    fn detail_scroll_hint_tracks_wrapped_content_in_wide_and_compact_terminals() {
+        let mut wide = TestBackend::new(80, 24);
+        let mut compact = TestBackend::new(40, 12);
+        let mut state = SurfaceState::new();
+        let modal = ui::Modal {
+            title: "Pull request with a title that wraps here".into(),
+            detail: "Read the migration guide before applying these changes. ".repeat(9)
+                + "\n\nEnd of detail",
+            footer: "↑↓ scroll · Esc close".into(),
+            ..Default::default()
+        };
+        let mut draw = |ctx: &mut slt::Context| {
+            draw_modal(ctx, &modal, &mut String::new(), &mut state, &mut Vec::new());
+        };
+
+        wide.render(&mut draw);
+        wide.render(&mut draw);
+        wide.assert_contains("Esc close");
+        wide.assert_not_contains("↑↓ scroll");
+        wide.assert_contains("End of detail");
+
+        compact.render(&mut draw);
+        compact.render(&mut draw);
+        compact.assert_contains("wraps here");
+        compact.assert_contains("↑↓ scroll · Esc close");
+        compact.assert_not_contains("End of detail");
+
+        compact.run_with_events(
+            EventBuilder::new().key_code(KeyCode::End).build(),
+            &mut draw,
+        );
+        compact.assert_contains("End of detail");
+    }
+
+    #[test]
+    fn help_scroll_hint_only_appears_when_shortcuts_overflow() {
+        let mut backend = TestBackend::new(60, 18);
+        let mut help = Help::default();
+        help.open();
+
+        for _ in 0..2 {
+            backend.render(|ctx| draw_help(ctx, &mut help, false));
+        }
+        backend.assert_contains("Esc or F8 close");
+        backend.assert_not_contains("↑↓ scroll");
+
+        let mut compact = TestBackend::new(60, 10);
+        help.open();
+        for _ in 0..2 {
+            compact.render(|ctx| draw_help(ctx, &mut help, false));
+        }
+        compact.assert_contains("↑↓ scroll · Esc or F8 close");
+    }
 }

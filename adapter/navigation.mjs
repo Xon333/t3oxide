@@ -34,8 +34,10 @@ function childRequestParents(threads, now) {
 }
 
 const nativePinned = thread => typeof thread.pinnedAt === 'string' && thread.pinnedAt.length > 0;
+const nestedLineage = thread => thread.lineage?.relationshipToParent === 'subagent' ||
+  thread.lineage?.sideChat === true || thread.lineage?.workflowStep === true;
 const nativeShelfPin = thread => nativePinned(thread) && thread.settledOverride !== 'settled' &&
-  thread.lineage?.relationshipToParent !== 'subagent' && thread.lineage?.sideChat !== true;
+  !nestedLineage(thread);
 const live = thread => !thread.deletedAt && !thread.archivedAt;
 const PIN_PARENT_BYTES = 16 * 1024;
 const PIN_PARENT_LIMIT = LIMIT.threads;
@@ -183,7 +185,7 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
   const browseRank = t => {
     if (!priority.has(t)) {
       const runtime = shellRuntime(t, pendingChildRequests.has(t.id));
-      const nested = threadType(t) === 'subagent' || delegatedParent(t) !== null || t.lineage?.sideChat === true;
+      const nested = nestedLineage(t) || delegatedParent(t) !== null;
       const action = !nested && t.settledOverride !== 'settled' && !snoozeFor(t) &&
         (runtime.pendingReview || pendingChildRequests.has(t.id) || humanRequestKind(t.pendingRuntimeRequest) !== null);
       const isPin = pinned(t);

@@ -1,3 +1,24 @@
+# WEEK, pull requests and Threads
+
+The macOS ARM64 release passed 234 Rust tests, 287 Node tests and five Python
+tests. Formatting, strict Clippy and rustdoc passed. The loopback fixture
+passed all 12 Stop, approval and question crash-recovery cases.
+
+All 31 SLT PTY checks and the Slice 2 PTY suite passed. Terminal fixtures
+checked the seven local day columns, schedule details, snooze selection,
+repository and PR number, CI marks, modal overflow, Scratchpad artwork,
+backlog counts and F3 project visibility.
+
+With two connected read-only profiles, the Launcher showed single-run times
+and multi-run counts. A snoozed conversation opened in a second Rex tab.
+PR details showed the title once and the close hint when the content fit.
+The empty Scratchpad showed the horizon and a zero backlog count.
+
+The original shard rows carried the native workflow-step flag even though
+their parent thread field was empty. With the matching companion on both
+hosts, the expanded F3 project lists showed zero shard rows. The live checks
+used isolated client state and host journals.
+
 # Launcher queues and transcript controls
 
 The ARM64 release passed 227 Rust tests, 287 Node tests and five Python tests.

@@ -57,3 +57,14 @@ A closed client detaches from native work. Only an explicit Stop can request
 interruption. Recovery retains the original operation ID and exact payload.
 Inspect the payload or reconcile the operation before issuing a replacement.
 The Stop lane stays available independently. [State and recovery](state-recovery.md)
+
+## From Codex CLI to t3oxide
+
+| In Codex CLI | In t3oxide |
+| --- | --- |
+| `/resume` picks a saved Codex session | Press Ctrl+F to switch T3 conversations. |
+| `/model` changes the model | Open **Model** in Actions to choose the model and effort. |
+| `/diff` shows working tree changes | Expand a transcript diff card to read changes reported by T3. For the working tree, run `leaf diff` in the checkout. |
+| `/review` starts a Codex review | Select a PR row for its GitHub link. To inspect its code and checks in another terminal, run `leaf pr <PR-URL>`. |
+
+[Codex CLI slash commands](https://developers.openai.com/codex/cli/slash-commands/)

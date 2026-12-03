@@ -206,6 +206,8 @@ test('active shelves match listed native pins before pagination and wake snoozed
     pendingRuntimeRequest: { id: 'existing-question', kind: 'user_input', createdAt: stamp } };
   const data = { projects: shell.projects, threads: [
     ...Array.from({ length: 205 }, (_, i) => ({ ...thread(`child-${i}`, 'Child', 'subagent'), ...marker })),
+    { ...thread('step', 'Workflow child'), ...marker,
+      lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: 'step', workflowStep: true } },
     { ...thread('side-chat', 'Side chat'), ...marker, lineage: { ...shell.threads[3].lineage, sideChat: true } },
     { ...thread('archived', 'Archived'), ...marker, archivedAt: stamp },
     { ...thread('deleted', 'Deleted'), ...marker, deletedAt: stamp },
@@ -231,6 +233,7 @@ test('active shelves match listed native pins before pagination and wake snoozed
   assert.deepEqual(rows.slice(0, 3).map(row => row.id), ['early', 'listed', 'parent']);
   assert.equal(rows.find(row => row.id === 'early').inbox.effectiveSnoozeUntil, '');
   assert.equal(rows.find(row => row.id === 'parent').inbox.pendingChildRequest, false);
+  assert.equal(threadList(data, '', { ...browse, threadId: 'step' }).threads[0].lineage.workflowStep, true);
   const asleep = threadList(data, '', { ...browse, threadId: 'asleep' }).threads[0];
   assert.equal(asleep.inbox.effectiveSnoozeUntil, wake);
   assert.equal(asleep.inbox.pendingRequestId, 'existing-question');

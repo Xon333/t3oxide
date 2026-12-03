@@ -51,7 +51,8 @@ export function lineage(value) {
     const rootThreadId = value.rootThreadId == null ? null : identifier(value.rootThreadId);
     // A missing parent must not turn a known subagent into a main conversation.
     return { relationshipToParent, parentThreadId, rootThreadId,
-      ...(value.sideChat === true ? {sideChat:true} : {}) };
+      ...(value.sideChat === true ? {sideChat:true} : {}),
+      ...(value.workflowStep === true ? {workflowStep:true} : {}) };
   } catch { return null; }
 }
 

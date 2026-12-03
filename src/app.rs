@@ -1080,13 +1080,16 @@ impl App {
                 } else {
                     "Completed"
                 };
-                let available = self.hosts[thread.profile].error.is_empty();
+                let available = self.hosts[thread.profile].error.is_empty()
+                    && !flag(&thread.raw, "_metadataStale");
+                let browse_project = thread.browse_project_at(now);
                 let action = thread.action_label_at(now).filter(|_| available);
                 ui::ThreadView {
                     key,
                     title: title.to_owned(),
                     source: self.row_source(thread),
-                    status: thread.status.clone(),
+                    hide_from_browse_projects: !browse_project && self.kind != "subagents",
+                    failed: available && thread.status == "failed",
                     pinned: thread.shelf_pinned_at(now),
                     snooze_wake_at: thread.snooze_wake_at().filter(|at| *at > now),
                     hub,
@@ -1094,7 +1097,7 @@ impl App {
                     project_host_badge: projects.get(thread.project.as_str()) == Some(&None),
                     needs_you: action.is_some(),
                     action_label: action.unwrap_or_default().into(),
-                    working: available && thread.dashboard_working(),
+                    working: available && browse_project && thread.working(),
                     subagent_count: thread.child_count().unwrap_or_default(),
                     section: section.into(),
                 }
