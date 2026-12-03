@@ -110,6 +110,7 @@ impl App {
         self.preserve_workspace_position()?;
         self.dialog = None;
         match intent {
+            Intent::Leaf(action) => self.leaf_action(action)?,
             Intent::Workspace(action) => self.workspace_dispatch(action)?,
             Intent::Command(command) => self.command(&command)?,
             Intent::Theme(choice) => {
@@ -606,6 +607,7 @@ impl App {
                 let target = (a.profile, a.thread.clone());
                 self.open(target.0, target.1)?;
             }
+            "leaf-returns" => self.leaf_returns()?,
             "recall" => self.recall_menu()?,
             "edit" => {
                 ensure!(self.active.is_some(), "Open a conversation first");

@@ -2,6 +2,7 @@
 //! authority; every write is journaled before it reaches the adapter.
 mod actions;
 mod dashboard;
+mod leaf;
 #[cfg(test)]
 mod lifecycle_tests;
 mod native;
@@ -150,6 +151,7 @@ pub(super) enum Background {
         result: Result<Value, String>,
     },
     RexOpened(Result<(), String>),
+    LeafWaiting(ThreadIdentity, std::path::PathBuf, rex::LeafWait),
     TerminalClosed,
     GithubReady,
     Saved {
@@ -171,6 +173,7 @@ pub(super) enum ReadKind {
     Models(ModelScope),
     ModelOption(ModelScope, String),
     Review,
+    ReviewItem(leaf::Source),
     Activity,
     Inspect,
     Preview,
@@ -202,6 +205,7 @@ pub(super) enum InputTarget {
 }
 #[derive(Clone, Debug)]
 pub(super) enum Intent {
+    Leaf(leaf::ReviewAction),
     Workspace(workspace::WorkspaceAction),
     Command(String),
     Lane(String),
@@ -412,6 +416,10 @@ pub struct App {
     pub(super) draft_error: String,
     pub(super) draft_lease: Option<Arc<StateLease>>,
     scratchpad: crate::scratchpad::Session,
+    leaf: Option<std::path::PathBuf>,
+    leaf_watch: Vec<(ThreadIdentity, std::path::PathBuf, Option<rex::LeafWait>)>,
+    next_leaf_check: Instant,
+    foreground_leaf: Option<rex::LeafCommand>,
     rex_pool: Pool,
     hubs: domain::HubRouting,
     companion_started: bool,
@@ -516,6 +524,10 @@ impl App {
             read_connection: None,
             read_cancel: None,
             clipboard_request: None,
+            leaf: rex::leaf_executable(),
+            leaf_watch: Vec::new(),
+            next_leaf_check: Instant::now(),
+            foreground_leaf: None,
             pending_external_edit: false,
             pending_attention: None,
             receipt: None,
@@ -530,6 +542,22 @@ impl App {
 
     pub(super) fn is_read_only_pane(&self) -> bool {
         self.args.rex_view != PaneView::Conversation
+    }
+
+    fn wait_foreground(
+        &mut self,
+        child: &mut std::process::Child,
+    ) -> Result<std::process::ExitStatus> {
+        loop {
+            if let Some(status) = child.try_wait()? {
+                return Ok(status);
+            }
+            if let Ok(event) = self.rx.recv_timeout(Duration::from_millis(50))
+                && let Err(e) = self.handle(event)
+            {
+                self.error(e);
+            }
+        }
     }
 
     fn external_editor(&mut self) -> Result<()> {
@@ -561,16 +589,7 @@ impl App {
             .arg(&path)
             .spawn()
             .context("Could not start external editor")?;
-        let status = loop {
-            if let Some(status) = child.try_wait()? {
-                break status;
-            }
-            if let Ok(event) = self.rx.recv_timeout(Duration::from_millis(50))
-                && let Err(e) = self.handle(event)
-            {
-                self.error(e);
-            }
-        };
+        let status = self.wait_foreground(&mut child)?;
         if !status.success() {
             let path = path.keep()?;
             bail!(
@@ -1252,6 +1271,10 @@ impl App {
 
     fn handle(&mut self, event: Background) -> Result<()> {
         match event {
+            Background::LeafWaiting(key, path, waiter) => {
+                self.leaf_watch.push((key, path, Some(waiter)));
+                self.next_leaf_check = Instant::now();
+            }
             Background::RexOpened(result) => result.map_err(anyhow::Error::msg)?,
             Background::TerminalClosed => self.quit = true,
             Background::GithubReady => {}
@@ -1849,7 +1872,12 @@ impl App {
             }
             for choice in &d.choices {
                 (&choice.label, &choice.description, choice.checked).hash(&mut identity);
-                format!("{:?}", choice.intent).hash(&mut identity);
+                // The detail already covers the full workspace patch. Hash only its binding here.
+                if let Intent::Leaf(leaf::ReviewAction::Snapshot(source, _)) = &choice.intent {
+                    format!("{source:?}").hash(&mut identity);
+                } else {
+                    format!("{:?}", choice.intent).hash(&mut identity);
+                }
             }
             ui::Modal {
                 title: d.title.clone(),

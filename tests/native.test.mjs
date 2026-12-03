@@ -446,3 +446,13 @@ test('current helper accepts a legacy decorated ACK without replacing its bound 
     assert.equal(state.calls.length,1,'saved acceptance is not redispatched');
   }finally{server.close();await rm(root,{recursive:true,force:true})}
 });
+
+test('workspace patches require a complete native snapshot', () => {
+  const source = {kind:'working-tree', title:'Changes', diff:'exact', diffHash:'digest', truncated:false};
+  const preview = {cwd:'/fixture/tree', sources:[source]};
+  assert.equal(reviewResult(thread(),project,preview).completePatch,true);
+  for (const partial of [{...preview,incomplete:true}, {...preview,sources:[{...source,truncated:true}]},
+    {...preview,sources:[{...source,patchesDeferred:true}]}, {...preview,sources:[{...source,truncated:undefined}]}]) {
+    assert.equal(reviewResult(thread(),project,partial).completePatch,false);
+  }
+});

@@ -1,3 +1,41 @@
+# Optional Leaf reviews and Scratchpad boards
+
+The following checks ran on Apple M1 Pro with `NO_COLOR` unset.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 240 Rust tests and rustdoc passed. |
+| `scripts/check.sh` | Syntax checks, 290 Node tests and five Python tests passed. |
+| `scripts/build-rust.sh` | Built the release binary. macOS code-signature verification passed. |
+| `tests/slt_terminal.py` | All 31 release PTY checks passed. |
+| `tests/slice2_terminal.py` | The release passed the launcher, Scratchpad, browser and Leaf workflows. |
+
+The Slice 2 fixture exercised a missing Leaf, a PATH lookup and an executable
+path with spaces and a shell metacharacter. Command recorders checked the
+GitHub URL, Rex float layout and argument boundaries. Temporary state retained
+the existing draft across a restart and isolated returns from a second thread.
+The plan file matched the full native item, including the last line beyond the
+preview. Adapter tests rejected stale, oversized and incomplete review inputs.
+
+Installed Leaf 0.20.0 reviewed a synthetic plan in a standalone PTY and in a
+real Rex float. Both returned an approval. Selecting **Insert review into
+draft** appended the exact returned text. The fixture recorded zero native sends.
+
+## Rex close-tab diagnostic
+
+An isolated M1 Pro Rex session ran each fixture twice. The direct-argv block
+had `t3oxide` as its child. The shell-started block had `login` as its child.
+Both reported `t3oxide` in the foreground and the title `T3oxide`.
+
+| Fixture | Activity record in both blocks |
+| --- | --- |
+| Idle launcher | Empty |
+| Completed conversation | `done` · T3 conversation completed |
+| Pending question | `blocked` · `question` · T3 needs a response |
+
+The read-only process, title and activity records gave no evidence of a false
+t3oxide status transition. The probe did not exercise the Rex close dialog.
+
 # Threads and compact Scratchpad
 
 On M1 Pro ARM64, formatting, strict Clippy, rustdoc and all 237 Rust tests

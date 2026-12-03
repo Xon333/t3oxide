@@ -78,6 +78,13 @@ export function transcriptToolInput(item) {
 
 export const privateToolReceipt = item => item.type === 'dynamic_tool' && PRIVATE_TOOLS.has(t3ToolName(item.toolName));
 
+function prUrls(item) {
+  const values = [item.input?.url, item.output?.url, ...list(item.input?.urls).slice(0, 32)];
+  const urls = values.map(safeUrl).filter(url => url.length <= 2048 &&
+    /^https:\/\/github\.com\/[\w-]+\/[\w.-]+\/pull\/[1-9]\d*$/u.test(url));
+  return [...new Set(urls)].slice(0, 8);
+}
+
 function dynamicTool(item) {
   const name = t3ToolName(item.toolName);
   const readsDiff = name === 'pull_request_read' && list(item.input?.include).includes('diff');
@@ -103,6 +110,7 @@ function dynamicTool(item) {
     kind === 'diff' && string(output?.diff?.patch));
   const excerpt = kind === 'tool' ? input || text : outcome || receipt || text || input;
   return {kind, title, body:lines(input, text, receipt), excerpt,
+    prUrls: (kind === 'pr' || kind === 'diff') ? prUrls(item) : undefined,
     titleOverride: name === 'delegate_task'
       ? [string(item.input?.title) || string(item.title) || title, string(item.input?.target?.model)].filter(Boolean).join(' · ')
       : '',

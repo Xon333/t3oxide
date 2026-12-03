@@ -313,13 +313,13 @@ export function reviewResult(t, project, result) {
   const workspace = t.worktreePath ?? project?.workspaceRoot;
   requireThat(safePath(workspace) && result?.cwd === workspace && Array.isArray(result.sources),
     'Native review workspace mismatch.', 'identity_mismatch');
-  let budget=128*1024, truncated=result.sources.length>8, fileBytes=0;
+  let budget=128*1024, truncated=result.incomplete === true || result.sources.length>8, fileBytes=0;
   const sections=[], files=[], seen=new Set();
   for (const source of result.sources.slice(0,8)) {
     requireThat(['working-tree','branch-range'].includes(source.kind) && typeof source.diff==='string',
       'Unsupported native review source.', 'incompatible');
     const value=clip(source.diff,Math.max(0,budget)); budget-=Buffer.byteLength(value.text);
-    truncated ||= value.truncated || source.truncated === true || (source.files?.length ?? 0) > 400;
+    truncated ||= source.patchesDeferred === true || value.truncated || source.truncated === true || (source.files?.length ?? 0) > 400;
     sections.push({kind:source.kind,title:clip(source.title,256).text,diff:value.text,
       hash:clip(source.diffHash,128).text,truncated:value.truncated || source.truncated===true});
     for (const file of (source.files ?? []).slice(0,400)) {
@@ -334,12 +334,13 @@ export function reviewResult(t, project, result) {
   }
   const review={threadId:t.id,projectId:t.projectId,revision:nativeRevision(t),workspace,
     branch:clip(t.branch,512).text,diff:sections.map(s=>s.diff).join('\n'),diffTruncated:truncated,
+    completePatch:!truncated && result.sources.every(source => source.truncated === false),
     sources:sections.map(({diff,...s})=>s),files,pullRequests:pullRequests(t),generatedAt:clip(result.generatedAt,64).text};
   // JSON escaping can expand a diff sixfold. Bound the actual wire frame too,
   // leaving space for the versioned reply envelope and exact identities.
   while(Buffer.byteLength(JSON.stringify(review))>LIMIT.frame-8192 && review.diff.length>0){
     review.diff=clip(review.diff,Math.floor(Buffer.byteLength(review.diff)*0.75)).text;
-    review.diffTruncated=true;
+    review.diffTruncated=true; review.completePatch=false;
   }
   requireThat(Buffer.byteLength(JSON.stringify(review))<=LIMIT.frame-8192,
     'Native review metadata exceeds its wire budget.','unsupported');

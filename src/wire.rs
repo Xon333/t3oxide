@@ -333,6 +333,7 @@ impl Connection {
                     | "history"
                     | "models"
                     | "activity"
+                    | "review-item"
                     | "inspect-item"
                     | "projects"
                     | "launch-defaults"

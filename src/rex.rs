@@ -171,6 +171,125 @@ pub(crate) fn open_local_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Resolve the optional executable once for this client. An explicit override wins.
+pub(crate) fn leaf_executable() -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let executable = |path: PathBuf| {
+        let metadata = path.metadata().ok()?;
+        (metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+            .then(|| std::path::absolute(path).ok())
+            .flatten()
+    };
+    if let Some(path) = env::var_os("T3OXIDE_LEAF").filter(|path| !path.is_empty()) {
+        return executable(PathBuf::from(path));
+    }
+    env::split_paths(&env::var_os("PATH")?).find_map(|dir| executable(dir.join("leaf")))
+}
+
+#[derive(Debug)]
+pub(crate) struct LeafCommand {
+    executable: PathBuf,
+    args: Vec<String>,
+}
+
+/// A Rex waiter is a read-only CLI child. Closing the TUI releases only the waiter.
+pub(crate) struct LeafWait(std::process::Child);
+
+impl LeafWait {
+    pub fn finished(&mut self) -> std::io::Result<bool> {
+        Ok(self.0.try_wait()?.is_some())
+    }
+}
+
+impl Drop for LeafWait {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl LeafCommand {
+    pub fn new(executable: &Path, args: Vec<String>) -> Self {
+        Self {
+            executable: executable.to_owned(),
+            args,
+        }
+    }
+
+    /// The caller must release the SLT session before starting a foreground child.
+    pub fn foreground(&self) -> Result<std::process::Child> {
+        Command::new(&self.executable)
+            .args(&self.args)
+            .spawn()
+            .context("Start Leaf")
+    }
+
+    pub fn open_in_rex(&self, wait: bool) -> Result<Option<LeafWait>> {
+        let placement = match env::var("T3OXIDE_LEAF_PLACEMENT").as_deref() {
+            Err(env::VarError::NotPresent) | Ok("" | "float") => Placement::Float,
+            Ok("tab") => Placement::Tab,
+            _ => bail!("T3OXIDE_LEAF_PLACEMENT must be float or tab"),
+        };
+        let (rex, block) = Rex::current()?;
+        let anchor = rex.position(&block)?;
+        let argv = std::iter::once(path_argument(&self.executable)?)
+            .chain(self.args.iter().cloned())
+            .collect::<Vec<_>>();
+        let layout = json!({"block":{"flavor":SHELL,"label":"Leaf","options":{
+            "shell":"none","command":argv,"cwd":path_argument(&env::current_dir()?)?}}});
+        let opened = rex.add(
+            anchor.session_id.clone(),
+            Some(&anchor),
+            placement,
+            PaneView::Conversation,
+            layout,
+            "Leaf",
+        )?;
+        if !wait {
+            return Ok(None);
+        }
+        let block = opened.block_id.context("Missing Leaf block ID")?;
+        let child = rex
+            .command()
+            .args(["wait", "-s", &opened.session_id, &block])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .context("Wait for the Leaf review")?;
+        Ok(Some(LeafWait(child)))
+    }
+}
+
+pub(crate) fn open_github(url: &str) -> Result<()> {
+    ensure!(
+        crate::github_queue::valid_pr_url(url),
+        "Invalid GitHub pull request URL"
+    );
+    let mut command = if is_available() {
+        let (rex, block) = Rex::current()?;
+        let mut command = rex.command();
+        command.args(["open", "--"]).env("REX_BLOCK", block);
+        command
+    } else {
+        Command::new(if cfg!(target_os = "macos") {
+            "open"
+        } else {
+            "xdg-open"
+        })
+    };
+    let output = command
+        .arg(url)
+        .output()
+        .context("Open GitHub in the browser")?;
+    ensure!(
+        output.status.success(),
+        "Could not open GitHub · {}",
+        plain(&String::from_utf8_lossy(&output.stderr))
+    );
+    Ok(())
+}
+
 impl Rex {
     fn local() -> Self {
         Self {
@@ -430,14 +549,22 @@ fn layout(
             ),
         ]);
     }
-    if let Some(repo) = env::var_os("T3OXIDE_GITHUB_REPO") {
+    if let Some(path) = env::var_os("T3OXIDE_LEAF").filter(|path| !path.is_empty()) {
         if command.is_empty() {
             command.push("/usr/bin/env".into());
         }
-        let repo = repo
-            .to_str()
-            .context("GitHub repository scope must be UTF-8")?;
-        command.push(format!("T3OXIDE_GITHUB_REPO={repo}"));
+        command.push(format!("T3OXIDE_LEAF={}", path_argument(Path::new(&path))?));
+    }
+    for name in ["T3OXIDE_GITHUB_REPO", "T3OXIDE_LEAF_PLACEMENT"] {
+        if let Some(value) = env::var_os(name) {
+            if command.is_empty() {
+                command.push("/usr/bin/env".into());
+            }
+            let value = value
+                .to_str()
+                .context("Rex environment setting must be UTF-8")?;
+            command.push(format!("{name}={value}"));
+        }
     }
     command.extend([
         path_argument(&binary)?,

@@ -141,8 +141,13 @@ export function messageRow(row, subagents) {
     ...(typeof recordedAt === 'string' && recordedAt.length <= 64 ? { recordedAt } : {}),
     messageId: item.messageId ?? null, kind: item.type,
     position: Number.isSafeInteger(row.position) && row.position >= 0 ? row.position : 0,
+    ...(typeof item.updatedAt === 'string' && item.updatedAt.length <= 128 &&
+      ((item.type === 'proposed_plan' && item.streaming === false && item.status === 'completed') ||
+       (card?.kind === 'diff' && item.status === 'completed' && item.type !== 'checkpoint'))
+      ? {reviewRevision:item.updatedAt} : {}),
     ...displayed, truncated: displayed.truncated || Boolean(card?.limited),
     ...(card ? {card: {kind:card.kind, title:title.text, badge:card.badge, summary:summary.text,
+      ...(card.prUrls?.length ? {prUrls:card.prUrls} : {}),
       ...(requestId ? {requestId} : {})}} : {}),
     streaming: item.streaming === true,
     attachmentCount: Array.isArray(item.attachments) ? item.attachments.length : 0 };

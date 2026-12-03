@@ -178,6 +178,7 @@ fn transcript_rows<'a>(messages: &'a [ui::MessageView], cards: &CardState) -> Ve
             card.badge.hash(&mut shape);
             card.summary.hash(&mut shape);
         }
+        message.review_label.hash(&mut shape);
         let request_id = card.and_then(|card| card.request_id.as_deref());
         let group = format!(
             "t3oxide.message:{:?}:{:?}:{request_id:?}:{tool_count}:{expanded}:{:x}",
@@ -479,6 +480,11 @@ pub(super) fn draw_transcript(
                                     geometry,
                                     pane_inner_width,
                                 );
+                            }
+                            if let Some(label) = row.message.review_label
+                                && ctx.button(label).clicked
+                            {
+                                actions.push(Action::TranscriptReview(row.message.key.clone()));
                             }
                         });
                     }
