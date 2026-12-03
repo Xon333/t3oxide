@@ -2,13 +2,16 @@
 
 use crate::scratchpad::{EntryKind, Intent, Pointer, Session, parse};
 use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES, State};
-use crate::theme::surface_button;
+use crate::theme::{surface_button, surface_button_width};
 use anyhow::Result;
-use slt::{Border, Context, KeyCode, KeyModifiers, ScrollState, TextareaState};
+use slt::{Border, Context, KeyCode, KeyModifiers, ScrollState, Style, TextareaState};
 use std::time::Duration;
 use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 pub(crate) const MINI_HEIGHT: u32 = 2;
+const RUN: &str = "^⏎ Run";
+const HINT: &str = "/backlog · /pr · /find · /open";
 
 #[derive(Debug)]
 struct Staged {
@@ -100,19 +103,26 @@ impl Surface {
 }
 
 /// Render the two-row scratchpad at the foot of the dashboard.
-pub(crate) fn draw_mini(ctx: &mut Context, surface: &mut Surface) -> Vec<Intent> {
+pub(crate) fn draw_mini(ctx: &mut Context, surface: &mut Surface, width: u32) -> Vec<Intent> {
     let mut intents = Vec::new();
-    ctx.container().h(MINI_HEIGHT).col(|ctx| {
-        let run = draw_editor(ctx, surface, 1, &mut intents);
-        ctx.row(|ctx| {
-            if button(ctx, "Scratchpad") {
+    ctx.container().w(width).h(MINI_HEIGHT).col(|ctx| {
+        let run = draw_editor(ctx, surface, width, 1, &mut intents);
+        ctx.container().gap(1).row(|ctx| {
+            let open_label = if width >= 23 { "Scratchpad" } else { "Pad" };
+            if button(ctx, open_label) {
                 surface.expanded = true;
+                ctx.request_frame();
             }
-            if button(ctx, "Run") || run {
+            let run_label = if width >= 23 { RUN } else { "Run" };
+            if button(ctx, run_label) || run {
                 let text = surface.editor.value();
-                surface.expanded |= activate(surface, text, &mut intents);
+                if activate(surface, text, &mut intents) {
+                    surface.expanded = true;
+                    ctx.request_frame();
+                }
             }
-            status(ctx, surface);
+            let controls = surface_button_width(open_label) + surface_button_width(run_label) + 2;
+            status(ctx, surface, (width as usize).saturating_sub(controls));
         });
     });
     intents
@@ -122,36 +132,102 @@ pub(crate) fn draw_mini(ctx: &mut Context, surface: &mut Surface) -> Vec<Intent>
 pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<Intent> {
     let mut intents = Vec::new();
     let height = ctx.height();
-    ctx.container().px(1).col(|ctx| {
-        ctx.row(|ctx| {
-            ctx.text("Scratchpad").bold().grow(1);
-            if surface.expanded && button(ctx, "Dashboard") {
+    let width = ctx.width();
+    let theme = *ctx.theme();
+    let framed = width >= 24 && height >= 8;
+    let inset = u32::from(width >= 24);
+    let inner_width = width.saturating_sub(2 * (inset + u32::from(framed)));
+    let inner_height = height.saturating_sub(2 * u32::from(framed));
+    // Rex can forward Cmd+B as a Kitty keyboard shortcut. Consume it before the editor.
+    let backlog_key = ctx
+        .key_presses_when(!ctx.is_disabled())
+        .find_map(|(i, key)| {
+            (key.modifiers == KeyModifiers::SUPER && key.code == KeyCode::Char('b')).then_some(i)
+        });
+    if let Some(i) = backlog_key {
+        ctx.consume_event(i);
+    }
+    let frame = ctx
+        .container()
+        .w(width)
+        .h(height)
+        .px(inset)
+        .bg(theme.surface);
+    let frame = if framed {
+        frame
+            .border(Border::Rounded)
+            .border_style(Style::new().fg(theme.border))
+    } else {
+        frame
+    };
+    frame.col(|ctx| {
+        ctx.container().gap(1).row(|ctx| {
+            ctx.text("Scratchpad")
+                .bold()
+                .fg(theme.primary)
+                .truncate()
+                .grow(1);
+            let back = if inner_width >= 29 {
+                "Dashboard"
+            } else {
+                "Back"
+            };
+            if surface.expanded && button(ctx, back) {
                 surface.expanded = false;
+                ctx.request_frame();
             }
             if surface.expanded && surface.float_available && button(ctx, "Float") {
                 intents.push(Intent::Float);
             }
-            if button(ctx, "?") {
+            if button(ctx, "? Help") {
                 intents.push(Intent::Help);
             }
         });
-        let rows = height.saturating_sub(9).clamp(1, 5);
-        let run = draw_editor(ctx, surface, rows, &mut intents);
-        ctx.row(|ctx| {
-            if button(ctx, "Run") || run {
+        let narrow_capture = inner_width < 25;
+        let rows = inner_height.saturating_sub(7).clamp(1, 5);
+        let run = draw_editor(ctx, surface, inner_width, rows, &mut intents);
+        ctx.container().gap(1).row(|ctx| {
+            if button(ctx, if inner_width >= 30 { RUN } else { "Run" }) || run {
                 let text = surface.editor.value();
                 activate(surface, text, &mut intents);
             }
-            if button(ctx, "Backlog") {
+            if button(
+                ctx,
+                if inner_width >= 45 {
+                    "⌘B Backlog"
+                } else {
+                    "Backlog"
+                },
+            ) || backlog_key.is_some()
+            {
                 surface.backlog = surface.staged.take().is_some() || !surface.backlog;
                 surface.feedback = None;
             }
-            if surface.staged.is_some() && button(ctx, "Capture locally") {
+            let capture = if inner_width >= 37 {
+                "Capture locally"
+            } else {
+                "Capture"
+            };
+            if !narrow_capture && surface.staged.is_some() && button(ctx, capture) {
                 intents.push(Intent::Capture);
             }
-            status(ctx, surface);
         });
-        let remaining = height.saturating_sub(rows + 4);
+        let capture_row = narrow_capture && surface.staged.is_some();
+        if capture_row {
+            ctx.row(|ctx| {
+                if button(ctx, "Capture") {
+                    intents.push(Intent::Capture);
+                }
+            });
+        }
+        let status_row = inner_height > rows + 2 + u32::from(capture_row);
+        if status_row {
+            ctx.container()
+                .h(1)
+                .row(|ctx| status(ctx, surface, inner_width as usize));
+        }
+        let remaining =
+            inner_height.saturating_sub(rows + 2 + u32::from(capture_row) + u32::from(status_row));
         if let Some(staged) = &surface.staged {
             ctx.scrollable(&mut surface.staged_scroll)
                 .max_h(remaining.max(1))
@@ -159,7 +235,19 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
                     ctx.text(&staged.note).wrap();
                 });
         } else if surface.backlog {
-            draw_backlog(ctx, surface, remaining);
+            draw_backlog(ctx, surface, inner_width, remaining);
+        } else if surface.session.text().is_empty() && remaining >= 5 && inner_width >= 28 {
+            ctx.container()
+                .w(inner_width)
+                .h(remaining)
+                .align(slt::Align::Center)
+                .justify(slt::Justify::Center)
+                .col(|ctx| {
+                    for line in ["╭─────────╮", "│ ─────   │", "│ ───     │", "╰─────────╯"]
+                    {
+                        ctx.text(line).fg(theme.border).dim();
+                    }
+                });
         }
     });
     intents
@@ -168,6 +256,7 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
 fn draw_editor(
     ctx: &mut Context,
     surface: &mut Surface,
+    width: u32,
     rows: u32,
     intents: &mut Vec<Intent>,
 ) -> bool {
@@ -185,15 +274,16 @@ fn draw_editor(
             .graphemes(true)
             .count();
     }
-    let width = ctx.width().saturating_sub(4).max(1);
-    surface.editor.wrap_width = Some(width);
+    let theme = *ctx.theme();
+    let focused = surface.editor_focused(ctx);
+    surface.editor.wrap_width = Some(width.saturating_sub(4).max(1));
     let mut run = false;
     ctx.container()
         .border(Border::Rounded)
         .border_sides(slt::BorderSides::vertical())
+        .border_style(Style::new().fg(if focused { theme.primary } else { theme.border }))
         .px(1)
         .col(|ctx| {
-            let focused = surface.editor_focused(ctx);
             let activate = ctx
                 .key_presses_when(focused)
                 .find(|(_, key)| {
@@ -242,7 +332,7 @@ fn activate(surface: &mut Surface, text: String, intents: &mut Vec<Intent>) -> b
     false
 }
 
-fn status(ctx: &mut Context, surface: &Surface) {
+fn status(ctx: &mut Context, surface: &Surface, width: usize) {
     let status = surface
         .feedback
         .or(surface
@@ -250,13 +340,19 @@ fn status(ctx: &mut Context, surface: &Surface) {
             .as_ref()
             .map(|_| "Review and capture to Backlog"))
         .or(surface.session.status);
-    ctx.text(status.unwrap_or("/backlog · /pr · /find · /open · Ctrl+Enter run"))
-        .dim()
-        .truncate()
-        .grow(1);
+    let hint = if !ctx.is_disabled() && surface.editor_focused(ctx) {
+        if width >= HINT.width() {
+            HINT
+        } else {
+            "/backlog"
+        }
+    } else {
+        ""
+    };
+    ctx.text(status.unwrap_or(hint)).dim().truncate().grow(1);
 }
 
-fn draw_backlog(ctx: &mut Context, surface: &mut Surface, height: u32) {
+fn draw_backlog(ctx: &mut Context, surface: &mut Surface, width: u32, height: u32) {
     let entries = &surface.session.snapshot.entries;
     if entries.is_empty() || height < 2 {
         ctx.text(if entries.is_empty() {
@@ -282,7 +378,6 @@ fn draw_backlog(ctx: &mut Context, surface: &mut Surface, height: u32) {
                     EntryKind::Note => format!("Note · {summary}"),
                     EntryKind::RecoveredDraft => format!("Recovered draft · {summary}"),
                 };
-                let width = ctx.width();
                 if super::choice_row(
                     ctx,
                     &entry.id,
@@ -325,11 +420,11 @@ mod tests {
         let mut intents = Vec::new();
         for _ in 0..2 {
             backend.render(|ctx| {
-                draw_mini(ctx, &mut surface);
+                draw_mini(ctx, &mut surface, 72);
             });
         }
         backend.run_with_events(EventBuilder::new().paste("/find fixture").build(), |ctx| {
-            intents = draw_mini(ctx, &mut surface);
+            intents = draw_mini(ctx, &mut surface, 72);
         });
         assert_eq!(intents, vec![Intent::DraftChanged("/find fixture".into())]);
         for intent in intents.drain(..) {
@@ -340,12 +435,93 @@ mod tests {
                 .key_with(KeyCode::Enter, KeyModifiers::CONTROL)
                 .build(),
             |ctx| {
-                intents = draw_mini(ctx, &mut surface);
+                intents = draw_mini(ctx, &mut surface, 72);
             },
         );
         assert_eq!(intents, vec![Intent::Find("fixture".into())]);
         surface.flush(&state).unwrap();
         assert_eq!(state.scratchpad().unwrap().draft.text, "/find fixture");
+    }
+
+    #[test]
+    fn scratchpad_focus_hints_follow_the_editor_in_both_sizes() {
+        for dedicated in [false, true] {
+            let width = if dedicated { 34 } else { 42 };
+            let mut backend = TestBackend::new(width, 9);
+            let mut surface = Surface::default();
+            surface.session.edit("/find needle".into());
+            let mut draw = |ctx: &mut Context| {
+                if dedicated {
+                    draw_dedicated(ctx, &mut surface)
+                } else {
+                    draw_mini(ctx, &mut surface, width)
+                }
+            };
+            for _ in 0..2 {
+                backend.render(|ctx| {
+                    draw(ctx);
+                });
+            }
+            if dedicated {
+                backend.assert_contains("╭");
+                backend.assert_contains("Backlog");
+            }
+            let (x, y) = backend
+                .find_text("/find needle")
+                .expect("draft editor remains visible");
+            backend.run_with_events(EventBuilder::new().click(x, y).build(), |ctx| {
+                assert!(draw(ctx).is_empty());
+            });
+            backend.render(|ctx| {
+                draw(ctx);
+            });
+            backend.assert_contains("/backlog");
+            let mut intents = Vec::new();
+            backend.run_with_events(
+                EventBuilder::new()
+                    .key_with(KeyCode::Char(']'), KeyModifiers::CONTROL)
+                    .build(),
+                |ctx| {
+                    intents = draw(ctx);
+                },
+            );
+            assert_eq!(intents, vec![Intent::Find("needle".into())]);
+            let (x, y) = backend.find_text("Run").expect("run remains reachable");
+            backend.run_with_events(EventBuilder::new().click(x, y).build(), |ctx| {
+                intents = draw(ctx);
+            });
+            assert_eq!(intents, vec![Intent::Find("needle".into())]);
+            backend.render(|ctx| {
+                draw(ctx);
+            });
+            backend.assert_not_contains("/backlog");
+        }
+    }
+
+    #[test]
+    fn narrow_scratchpad_keeps_staged_capture_reachable() {
+        let mut backend = TestBackend::new(24, 9);
+        let mut surface = Surface::default();
+        assert!(activate(
+            &mut surface,
+            "/backlog keep this note".into(),
+            &mut Vec::new()
+        ));
+        for _ in 0..2 {
+            backend.render(|ctx| {
+                draw_dedicated(ctx, &mut surface);
+            });
+        }
+        let (x, y) = backend
+            .find_text("Capture")
+            .expect("visible capture button");
+        let (_, backlog_y) = backend
+            .find_text("Backlog")
+            .expect("visible backlog button");
+        assert_eq!(y, backlog_y + 1);
+        backend.run_with_events(EventBuilder::new().click(x, y).build(), |ctx| {
+            assert_eq!(draw_dedicated(ctx, &mut surface), vec![Intent::Capture]);
+        });
     }
 
     #[test]

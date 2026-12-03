@@ -50,7 +50,8 @@ export function lineage(value) {
     const parentThreadId = value.parentThreadId == null ? null : identifier(value.parentThreadId);
     const rootThreadId = value.rootThreadId == null ? null : identifier(value.rootThreadId);
     // A missing parent must not turn a known subagent into a main conversation.
-    return { relationshipToParent, parentThreadId, rootThreadId };
+    return { relationshipToParent, parentThreadId, rootThreadId,
+      ...(value.sideChat === true ? {sideChat:true} : {}) };
   } catch { return null; }
 }
 
@@ -86,6 +87,7 @@ export function modelView(snapshot, threadId, identities, includeCards = true) {
     navigationPinned: navigationPinned(p.thread),
     pinnedAt: clip(p.thread.pinnedAt, 64).text,
     pinOrderKey: clip(p.thread.pinOrderKey, 256).text,
+    snoozedUntil: clip(p.thread.snoozedUntil, 64).text,
     modelSelection: current,
     ...(current ? {providerIdentity:structuredClone(identities?.get(current.instanceId) ?? providerIdentity(null,current.instanceId))} : {}),
     lineage: lineage(p.thread.lineage), runtimeDetails: runtimeDetails(p) };

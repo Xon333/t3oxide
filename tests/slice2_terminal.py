@@ -79,6 +79,18 @@ def build_profiles(directory):
                 # Shelf navigation only needs the exact native attach and an empty transcript.
                 pin.update(visibleTurnItems=[], turnItems=[], runs=[])
                 rows[thread_id] = pin
+            # These still carry a native pin, and each has an older pending question.
+            for rationale, fields in [
+                ("snoozed", {"snoozedAt": observed_now, "snoozedUntil": "2099-01-03T14:37:00.000Z"}),
+                ("archived", {"archivedAt": observed_now}),
+                ("deleted", {"deletedAt": observed_now}),
+                ("settled", {"settledOverride": "settled"}),
+            ]:
+                key = f"hidden-{rationale}"
+                hidden = deepcopy(rows["thread-question"])
+                hidden["thread"].update(id=key, title=key, pinnedAt=observed_now, pinOrderKey="0",
+                                        lineage={"rootThreadId": key}, **fields)
+                rows[key] = hidden
         else:
             native["projections"] = {HUB_THREAD: hub}
         private_json(paths["native"], native)
@@ -129,10 +141,17 @@ def fake_github(directory):
                 ("merged:>=", 43, {MERGED!r}),
             ]:
                 if qualifier in query:
-                    print(json.dumps({{"total_count": 1, "incomplete_results": False, "items": [{{
-                        "repository_url": "https://api.github.com/repos/example/synthetic",
-                        "number": number, "title": title,
-                    }}]}}))
+                    total = 267 if number == 43 else 1
+                    limit = int(next(arg.split("=")[1] for arg in args[6:] if arg.startswith("per_page=")))
+                    items = [
+                        {{
+                            "repository_url": "https://api.github.com/repos/example/synthetic",
+                            "number": number + offset,
+                            "title": title if offset == 0 else f"Other merged change {{offset}}",
+                        }}
+                        for offset in range(min(total, limit))
+                    ]
+                    print(json.dumps({{"total_count": total, "incomplete_results": False, "items": items}}))
                     break
             else:
                 sys.exit("Unexpected fixture GitHub query")
@@ -167,6 +186,11 @@ def dashboard_queue(binary, primary, secondary, routing):
                       "Permission needed", "Schedules ON", ENABLED, "14:37"]:
             terminal.wait(label)
         assert not (root / "gh-release").exists()
+        terminal.wait("33 more pins")
+        assert "hidden-snoozed" not in terminal.text
+        assert "hidden-settled" not in terminal.text
+        assert "hidden-archived" not in terminal.text
+        assert "hidden-deleted" not in terminal.text
         assert DISABLED not in terminal.text
         assert REVIEW not in terminal.text
         assert any("Desk hub" in line and "Desk T3" in line for line in terminal.lines)
@@ -176,8 +200,31 @@ def dashboard_queue(binary, primary, secondary, routing):
         terminal.wait("Remote T3 · schedules unsupported")
 
         (root / "gh-release").touch()
-        for label in ["2 running · 1 schedules ON · 1 PRs waiting", REVIEW, "CI failures", FAILING, "Recently merged"]:
+        for label in ["2 running · Needs you 2 · PRs waiting 1 · Schedules ON 1",
+                      "Pull requests", REVIEW, "CI failures", FAILING, "Recently merged (25 of 267)"]:
             terminal.wait(label)
+        terminal.wait("2/2 online")
+        for title in ["Active implementation", "Hidden child needle"]:
+            agent_y = next(row for row, line in enumerate(terminal.lines) if f"◉ {title}" in line)
+            line = terminal.lines[agent_y]
+            assert "Desk T3" in line, terminal.text
+            assert terminal.screen.buffer[agent_y][line.index("◉")].fg == "brightgreen"
+        for heading in ["Needs you", "Pull requests", "Schedules ON", "Active agents"]:
+            assert any(f"{heading} ─" in line for line in terminal.lines), terminal.text
+        pr_y = next(row for row, line in enumerate(terminal.lines) if "Pull requests ─" in line)
+        merged_y = next(row for row, line in enumerate(terminal.lines) if "Recently merged" in line)
+        schedules_y = next(row for row, line in enumerate(terminal.lines) if "Schedules ON ─" in line)
+        assert pr_y < merged_y < schedules_y, terminal.text
+        assert "╭" in terminal.lines[pr_y] and "╮" in terminal.lines[pr_y]
+        assert "╰" in terminal.lines[schedules_y - 1] and "╯" in terminal.lines[schedules_y - 1]
+        assert terminal.text.count("Recently merged") == 1, terminal.text
+        terminal.resize(54, 32)
+        terminal.wait("2 run · 2 act · 1 PR · 1 ON")
+        terminal.wait("F1 Actions")
+        terminal.wait("F3 Browse")
+        assert "Pull requests ─" in terminal.text, terminal.text
+        terminal.resize(150, 40)
+        terminal.wait("Pull requests ─")
         assert MERGED not in terminal.text
         click(terminal, "Recently merged")
         terminal.wait(MERGED)
@@ -188,7 +235,7 @@ def dashboard_queue(binary, primary, secondary, routing):
         (root / "gh-offline").touch()
         terminal.send(b"\x12")
         terminal.wait("Review requested cached")
-        terminal.wait("– PRs waiting")
+        terminal.wait("PRs waiting –")
         terminal.wait(REVIEW)
         terminal.wait(FAILING)
         click(terminal, "Recently merged")
@@ -267,7 +314,20 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
     (routing.parent / "gh-offline").unlink()
     terminal = start(binary, primary, routing)
     try:
+        terminal.wait("Scratchpad")
+        click(terminal, "Scratchpad")
+        terminal.wait("⌘B Backlog")
+        terminal.wait("╭─────────╮")
+        terminal.send(b"\x1b[98;9:1u\x1b[98;9:3u")
+        terminal.wait("Backlog is empty")
+        assert "╭─────────╮" not in terminal.text
+        click(terminal, "Dashboard")
+        terminal.wait("Active agents")
+        assert "/backlog" not in terminal.text, terminal.text
         focus_scratchpad(terminal, mini=True)
+        terminal.wait("/backlog · /pr · /find · /open")
+        terminal.wait("^⏎ Run")
+        assert "[ Run ]" not in terminal.text, terminal.text
         terminal.paste(DRAFT)
         wait_file(terminal, primary["state"], lambda state:
                   state.get("scratchpad", {}).get("draft", {}).get("text") == DRAFT)
@@ -278,7 +338,10 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
     scratch = start(binary, primary, routing, view="scratchpad")
     try:
         scratch.wait(DRAFT)
+        assert "╭" in scratch.lines[0] and "╮" in scratch.lines[0], scratch.text
+        assert "/backlog" not in scratch.text, scratch.text
         click(scratch, DRAFT)
+        scratch.wait("/backlog · /pr · /find · /open")
         scratch.send(b"\x01")  # Select the restored scratchpad draft.
         scratch.paste(f"/backlog {NOTE}")
         scratch.send(CTRL_ENTER)
@@ -301,9 +364,12 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
         launcher.paste("/backlog")
         launcher.send(CTRL_ENTER)
         launcher.wait(f"Note · {NOTE}")
-        replace_pointer(launcher, "/pr merged")
+        assert "╭" in launcher.lines[0] and "╮" in launcher.lines[0], launcher.text
+        launcher.wait("Dashboard")
+        replace_pointer(launcher, f"/pr merged {MERGED}")
         launcher.wait("Pull requests")
         launcher.wait(MERGED)
+        launcher.wait("Recently merged: 25 of 267")
         launcher.send(ESC)
 
         prior = len(native_calls(primary, "orchestration.subscribeThread"))

@@ -476,7 +476,26 @@ impl Context {
     /// open on the remote host. The OSC 8 hyperlink still lets the local
     /// terminal open the link.
     pub fn link(&mut self, text: impl Into<String>, url: impl Into<String>) -> Text<'_> {
-        let url_str = url.into();
+        self.link_target(text, url.into(), None)
+    }
+
+    /// Render a link whose terminal hyperlink differs from its widget target.
+    pub fn link_with_preview(
+        &mut self,
+        text: impl Into<String>,
+        target: &str,
+        preview: &str,
+    ) -> Text<'_> {
+        self.link_target(text, preview.to_owned(), Some(target))
+    }
+
+    fn link_target(
+        &mut self,
+        text: impl Into<String>,
+        url: String,
+        activation: Option<&str>,
+    ) -> Text<'_> {
+        let target = activation.unwrap_or(&url);
         let focused = self.register_focusable();
         let (_interaction_id, mut response) = self.begin_widget_interaction(focused);
 
@@ -486,12 +505,12 @@ impl Context {
         // Never print here: writing to stderr would corrupt the alternate
         // screen. Surface the failure as a toast instead.
         if activated {
-            if url_str
+            if target
                 .split_once(':')
                 .is_some_and(|(scheme, _)| Some(scheme) == self.app_link_scheme)
             {
-                self.activated_links.push(url_str.clone());
-            } else if let Err(e) = open_url(&url_str) {
+                self.activated_links.push(target.to_owned());
+            } else if let Err(e) = open_url(target) {
                 self.notify(&format!("Could not open link: {e}"), ToastLevel::Warning);
             }
         }
@@ -513,7 +532,7 @@ impl Context {
 
         self.commands.push(Command::Link {
             text: text.into(),
-            url: url_str,
+            url,
             style,
             wrap: false,
             margin: Margin::default(),

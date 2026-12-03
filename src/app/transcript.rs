@@ -1,7 +1,22 @@
 //! Build display rows from the exact attached projection.
 use super::*;
+use crate::{projection::Snapshot, reports::LinkContext};
 
 impl App {
+    pub(super) fn report_links(
+        &self,
+        profile: usize,
+        snapshot: &Snapshot,
+        source_thread: &str,
+    ) -> LinkContext {
+        LinkContext {
+            environment: Arc::from(self.environments[profile].environment_id.as_str()),
+            directory: source_directory(snapshot, source_thread, &self.hosts[profile].projects)
+                .map(Arc::from),
+            web_urls: self.report_web_urls.clone(),
+        }
+    }
+
     pub(super) fn transcript_messages(&mut self) -> Arc<[ui::MessageView]> {
         let Some((active, snapshot)) = self.active.as_ref().and_then(|active| {
             active
@@ -13,10 +28,33 @@ impl App {
             self.transcript_messages = Arc::default();
             return self.transcript_messages.clone();
         };
-        let revision = (active.generation, active.projection.epoch());
-        if self.transcript_revision == Some(revision) {
+        let generation = active.generation;
+        let epoch = active.projection.epoch();
+        let directory = source_directory(
+            snapshot,
+            &active.thread,
+            &self.hosts[active.profile].projects,
+        );
+        if self.transcript_revision.as_ref().is_some_and(
+            |(cached_generation, cached_epoch, cached_directory)| {
+                (
+                    *cached_generation,
+                    *cached_epoch,
+                    cached_directory.as_deref(),
+                ) == (generation, epoch, directory)
+            },
+        ) {
             return self.transcript_messages.clone();
         }
+        let attached = self.report_links(active.profile, snapshot, &active.thread);
+        let links = |source_thread: &str| LinkContext {
+            directory: if source_thread == active.thread {
+                attached.directory.clone()
+            } else {
+                None
+            },
+            ..attached.clone()
+        };
         let previous: HashMap<_, _> = self
             .transcript_messages
             .iter()
@@ -64,6 +102,7 @@ impl App {
                     );
                 ui::MessageView {
                     key,
+                    links: links(&row.source_thread_id),
                     role: role.to_owned(),
                     card: transcript_card(row, snapshot, &active.thread),
                     time: row
@@ -106,6 +145,7 @@ impl App {
                         active.generation,
                         key,
                     ),
+                    links: links(context["sourceThreadId"].as_str().unwrap_or_default()),
                     role: label.into(),
                     text: text.into(),
                     revision: crate::reports::content_revision(text).into(),
@@ -133,13 +173,14 @@ impl App {
                     _ => continue,
                 };
                 // The live offer can predate the loaded transcript page.
-                let prompt = offer["prompt"].as_str().unwrap_or_default();
+                let prompt = request_preview(offer).unwrap_or_default();
                 let supported = offer["supported"] == true;
                 messages.push(ui::MessageView {
                     key: format!(
                         "{}\0{}\0{}\0offer\0{id}",
                         active.profile, active.thread, active.generation
                     ),
+                    links: attached.clone(),
                     role: title.into(),
                     revision: string(offer, "revision").into(),
                     text: Arc::from(prompt),
@@ -147,7 +188,7 @@ impl App {
                         kind: ui::CardKind::Request,
                         title: title.into(),
                         badge: if supported { "Pending" } else { "Open in T3" }.into(),
-                        summary: prompt.lines().next().unwrap_or_default().into(),
+                        summary: first_line(prompt),
                         source: active.thread.clone(),
                         run: String::new(),
                         request_id: supported.then(|| id.to_owned()),
@@ -157,9 +198,34 @@ impl App {
             }
         }
         self.transcript_messages = messages.into();
-        self.transcript_revision = Some(revision);
+        self.transcript_revision = Some((generation, epoch, attached.directory));
         self.transcript_messages.clone()
     }
+}
+
+fn source_directory<'a>(
+    snapshot: &'a Snapshot,
+    source_thread: &str,
+    projects: &'a [Value],
+) -> Option<&'a str> {
+    if source_thread.is_empty() || source_thread != snapshot.thread_id() {
+        return None;
+    }
+    let directory = match snapshot.metadata["workspace"].as_str()? {
+        "root" => {
+            let project_id = snapshot.metadata["projectId"].as_str()?;
+            projects
+                .iter()
+                .find(|project| project["id"] == project_id)?["workspaceRoot"]
+                .as_str()?
+        }
+        worktree => worktree,
+    };
+    (directory.starts_with('/')
+        && !directory.starts_with("//")
+        && directory.len() <= 4096
+        && !directory.chars().any(char::is_control))
+    .then_some(directory)
 }
 
 fn transcript_card(
@@ -177,13 +243,14 @@ fn transcript_card(
         "diff" => ui::CardKind::Diff,
         _ => return None,
     };
-    let request_id = card["requestId"].as_str().filter(|id| {
-        kind == ui::CardKind::Request
-            && row.source_thread_id == thread
-            && snapshot.is_live()
-            && array(&snapshot.metadata, "requests").iter().any(|offer| {
-                offer["id"] == *id && offer["kind"] == row.kind && offer["supported"] == true
+    let offer = card["requestId"].as_str().and_then(|id| {
+        (kind == ui::CardKind::Request && row.source_thread_id == thread && snapshot.is_live())
+            .then(|| {
+                array(&snapshot.metadata, "requests")
+                    .iter()
+                    .find(|offer| offer["id"] == id && offer["kind"] == row.kind)
             })
+            .flatten()
     });
     let label = |field: &str| {
         card[field]
@@ -195,11 +262,81 @@ fn transcript_card(
     };
     Some(ui::NativeCard {
         kind,
-        title: label("title"),
+        title: if kind == ui::CardKind::Request && row.kind == "user_input_request" {
+            "Question".into()
+        } else {
+            label("title")
+        },
         badge: label("badge"),
-        summary: label("summary"),
+        summary: offer
+            .filter(|_| row.kind == "user_input_request")
+            .and_then(request_preview)
+            .map_or_else(|| label("summary"), first_line),
         source: row.source_thread_id.clone(),
         run: row.run_id.clone().unwrap_or_default(),
-        request_id: request_id.map(str::to_owned),
+        request_id: offer
+            .filter(|offer| offer["supported"] == true)
+            .map(|offer| string(offer, "id")),
     })
+}
+
+fn first_line(text: &str) -> String {
+    text.trim().lines().next().unwrap_or_default().to_owned()
+}
+
+pub(super) fn request_preview(offer: &Value) -> Option<&str> {
+    array(offer, "questions")
+        .iter()
+        .filter_map(|question| question["question"].as_str())
+        .find(|text| !text.trim().is_empty())
+        .or_else(|| {
+            offer["prompt"].as_str().filter(|prompt| {
+                !prompt.trim().is_empty() && *prompt != "Review this request in T3."
+            })
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn report_directory_uses_the_exact_native_workspace() {
+        let projects = [json!({"id": "p", "workspaceRoot": "/fixture/project"})];
+        let mut snapshot = Snapshot {
+            revision: 1,
+            items: vec![],
+            metadata: json!({"threadId": "source", "workspace": "root", "projectId": "p"}),
+        };
+        assert_eq!(
+            source_directory(&snapshot, "source", &projects),
+            Some("/fixture/project")
+        );
+        assert_eq!(source_directory(&snapshot, "inherited", &projects), None);
+        snapshot.metadata["workspace"] = json!("/fixture/worktree");
+        assert_eq!(
+            source_directory(&snapshot, "source", &projects),
+            Some("/fixture/worktree")
+        );
+        for missing in [json!("relative/worktree"), Value::Null] {
+            snapshot.metadata["workspace"] = missing;
+            assert_eq!(source_directory(&snapshot, "source", &projects), None);
+        }
+        snapshot.metadata["workspace"] = json!("root");
+        snapshot.metadata["projectId"] = json!("other");
+        assert_eq!(source_directory(&snapshot, "source", &projects), None);
+    }
+
+    #[test]
+    fn question_preview_uses_native_wording() {
+        let mut offer = json!({
+            "prompt": "Review this request in T3.",
+            "questions": [{"question": " "}, {"question": "Run the checks?"}]
+        });
+        assert_eq!(request_preview(&offer), Some("Run the checks?"));
+        offer["questions"] = json!([]);
+        assert_eq!(request_preview(&offer), None);
+        offer["prompt"] = json!("Run the checks here?");
+        assert_eq!(request_preview(&offer), Some("Run the checks here?"));
+    }
 }

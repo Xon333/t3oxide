@@ -48,9 +48,17 @@ widest laid-out child line with optional right paint padding. The renderer
 uses the existing wrapped text layout, including lines above or below the
 viewport. An inset border style supplies the You card rail.
 
-Patch `app-links-v1` lets a client capture activations for its own URI scheme. Markdown links accept angle-bracket destinations. The default system opener keeps its scheme checks.
+Patch `app-links-v1` lets a client capture activations for its own URI scheme.
+A link can emit a separate OSC 8 URL while its widget opens the native target.
+Markdown links accept angle-bracket destinations. The system opener keeps its
+scheme checks.
 
 Patch `textarea-repeat-v1` accepts printable key repeats in a focused textarea. Command keys still require a press.
+
+The transcript reuses SLT’s grapheme-aware word wrapping with per-run link
+metadata. The terminal writes OSC 8 links with ST terminators and uses standard
+SGR 4 for a straight underline. Inline action buttons share one keyboard,
+pointer and accessibility target across the muted shortcut and action label.
 
 This standalone package retains upstream src/, README and both licence files. Cargo.toml
 retains the upstream library dependencies/features and lints, removes the wasm

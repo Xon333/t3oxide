@@ -206,6 +206,9 @@ pub(super) fn flush_buffer_diff_rows(
                 // SGR sequence exactly matching the per-cell flush.
                 has_updates = true;
 
+                if active_link.is_some() && active_link != cell_link {
+                    run_buf.push_str("\x1b]8;;\x1b\\");
+                }
                 let start_x = if uncertain { x.saturating_add(1) } else { x };
                 let need_move = last_cursor.is_none_or(|(lx, ly)| lx != start_x || ly != abs_y);
                 if need_move {
@@ -226,13 +229,11 @@ pub(super) fn flush_buffer_diff_rows(
 
                 if cell_link != active_link {
                     if let Some(url) = cell_link {
-                        // `"\x1b]8;;{url}\x07"` without a per-change `format!`
+                        // `"\x1b]8;;{url}\x1b\\"` without a per-change `format!`
                         // (issue #269).
                         run_buf.push_str("\x1b]8;;");
                         run_buf.push_str(url);
-                        run_buf.push('\x07');
-                    } else {
-                        run_buf.push_str("\x1b]8;;\x07");
+                        run_buf.push_str("\x1b\\");
                     }
                     active_link = cell_link;
                 }
@@ -279,7 +280,7 @@ pub(super) fn flush_buffer_diff_rows(
 
     if has_updates {
         if active_link.is_some() {
-            run_buf.push_str("\x1b]8;;\x07");
+            run_buf.push_str("\x1b]8;;\x1b\\");
         }
         // Single end-of-frame SGR reset (#489).
         run_buf.push_str("\x1b[0m");
@@ -465,7 +466,9 @@ pub(super) fn push_style_delta(out: &mut String, old: &Style, new: &Style, depth
     // the `CSI 4:Nm` subparameters or the `SGR 58`/`59` underline color
     // reliably (its discriminants collide on these terminals).
     if new.modifiers.contains(Modifiers::UNDERLINE)
-        && (old.underline_style != new.underline_style || added.contains(Modifiers::UNDERLINE))
+        && (old.underline_style != new.underline_style
+            || (added.contains(Modifiers::UNDERLINE)
+                && new.underline_style != UnderlineStyle::Straight))
     {
         push_underline_style(out, new.underline_style);
     }

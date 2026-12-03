@@ -2029,7 +2029,7 @@ fn write_color(out: &mut String, color: crate::style::Color) {
 /// Longer than any legitimate URL and enough to prevent DoS via
 /// balloon-sized hyperlinks. Shared by [`is_valid_osc8_url`] and
 /// [`sanitize_osc8_url`] so both gates agree on acceptance.
-const MAX_OSC8_URL_BYTES: usize = 2048;
+pub const MAX_OSC8_URL_BYTES: usize = 2048;
 
 /// Returns `true` if `url` is safe to emit as an OSC 8 hyperlink payload.
 ///

@@ -1,19 +1,35 @@
-# Actionable queue and shared scratchpad
+# Launcher, conversation and Scratchpad polish
 
-On macOS ARM64, 203 Rust tests, 280 Node tests and five Python unit tests passed.
-Formatting, strict Clippy and rustdoc passed. The Python loopback fixture
-verified the companion handshake and durable operation recovery across helper restarts.
+The macOS ARM64 release passed 220 Rust tests, 284 Node tests and five Python
+tests. Formatting, strict Clippy and rustdoc passed. The loopback fixture
+verified the native handshake and durable recovery across four crash points
+for Stop, approval and question operations.
 
-The release passed 29 SLT PTY checks. A separate Slice 2 PTY suite exercised
-review requests, failing CI, merged PRs, enabled schedules, cached results and
-a cold offline start. It opened the last of 36 pins, followed source-qualified
-hub links, and restored a dashboard draft in a separate scratchpad process.
+All 31 SLT terminal checks and the separate Slice 2 suite passed. They
+checked panel grouping, keyboard and
+pointer actions, focus hints, collapsed Browse, the slash popup, question
+choices and the viewport row after Expand and Fold. Transcript fixtures
+checked wrapped Markdown and exact OSC 8 destinations for native threads,
+configured thread web links, GitHub links and files.
 
-A connected smoke check opened the launcher with two existing profiles and
-isolated client state. Both profiles came online and the configured hub shelf
-appeared. A separate native Rex check opened the scratchpad in a float.
-Synthetic hosts supplied the schedule and GitHub failure cases. Owner visual
-review remains open.
+With two connected read-only environments, the Launcher showed four active
+pins. Their identities and order matched T3. The other native pin markers
+belonged to nested subagents. Fixtures also covered archived, deleted,
+settled, snoozed and delegated threads. A linked parent beyond the first
+page still hid its delegate from the shelf.
+
+Connected terminal frames covered the Launcher, Scratchpad, conversation,
+slash popup and a live question form. The question stayed unanswered.
+A separate Rex session rendered the Scratchpad float. Its terminal capture
+contained the configured thread web destination, a pull request URL and a
+file URI. The native Quick Look action accepted the request. The preview
+window itself was outside the background-session capture.
+
+# Initial queue and shared Scratchpad
+
+The initial Slice 2 PTY fixture opened the last of 36 pins, followed
+source-qualified hub links, restored a dashboard draft in a separate
+Scratchpad process and exercised cached results and a cold offline start.
 
 # Launcher and native thread cards
 

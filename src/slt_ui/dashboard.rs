@@ -11,6 +11,12 @@ const GUTTER: u32 = 3;
 const PREVIEW_ROWS: usize = 3;
 const PIN_PAGE: usize = 6;
 const FOCUS: &str = "launcher-dashboard";
+const FOOTER: [(&str, &str, &str); 4] = [
+    ("/ Find", "Find", "switch"),
+    ("? Help", "?", "help"),
+    ("F1 Actions", "Actions", "palette"),
+    ("F3 Browse", "Browse", "browse"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Section {
@@ -22,6 +28,7 @@ enum Section {
     Failures,
     Merged,
     Schedules,
+    PullRequests,
 }
 
 impl Section {
@@ -33,10 +40,23 @@ impl Section {
             Self::Pins => "Pins",
             Self::Active => "Active agents",
             Self::Attention => "Needs you",
-            Self::Reviews => "PRs waiting",
+            Self::PullRequests => "Pull requests",
+            Self::Reviews => "Awaiting review",
             Self::Failures => "CI failures",
             Self::Merged => "Recently merged",
             Self::Schedules => "Schedules ON",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Hubs => "◆",
+            Self::Pins => "◇",
+            Self::Active => "◉",
+            Self::Attention => "!",
+            Self::PullRequests => "↳",
+            Self::Schedules => "◷",
+            _ => "·",
         }
     }
 
@@ -46,7 +66,7 @@ impl Section {
             Self::Pins => "pins",
             Self::Active => "agents",
             Self::Attention => "actions",
-            Self::Reviews | Self::Failures | Self::Merged => "PRs",
+            Self::PullRequests | Self::Reviews | Self::Failures | Self::Merged => "PRs",
             Self::Schedules => "schedules",
         }
     }
@@ -81,12 +101,20 @@ impl SurfaceState {
 #[derive(Clone, Copy)]
 enum Content<'a> {
     Heading,
+    Bottom,
     Empty(&'a str),
     Queue(&'a ui::QueueRow),
     Page(bool),
-    Drawer { count: usize, open: bool },
+    Drawer {
+        count: usize,
+        total: u64,
+        open: bool,
+    },
     Thread(&'a ui::ThreadView),
-    Overflow { hidden: usize, expanded: bool },
+    Overflow {
+        hidden: usize,
+        expanded: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -100,7 +128,7 @@ type Line<'a> = [Option<Entry<'a>>; 2];
 impl Entry<'_> {
     fn target(&self) -> Option<(Section, Option<&str>)> {
         match self.content {
-            Content::Heading | Content::Empty(_) => None,
+            Content::Heading | Content::Bottom | Content::Empty(_) => None,
             Content::Thread(row) => Some((self.section, Some(&row.key))),
             Content::Page(forward) => Some((
                 self.section,
@@ -129,7 +157,12 @@ fn section_entries<'a>(
     }
     let entry = |content| Entry { section, content };
     let mut entries = vec![entry(Content::Heading)];
-    let preview = rows.len().min(PREVIEW_ROWS);
+    let preview =
+        if rows.len() == PREVIEW_ROWS + 1 && matches!(section, Section::Pins | Section::Hubs) {
+            rows.len()
+        } else {
+            rows.len().min(PREVIEW_ROWS)
+        };
     let retained = keep.and_then(|key| rows[preview..].iter().find(|row| row.key == key));
     let hidden = rows.len() - preview;
     entries.extend(rows[..preview].iter().enumerate().map(|(index, row)| {
@@ -161,6 +194,35 @@ fn section_entries<'a>(
         }
     }
     entries
+}
+
+fn panel_heading(entry: Entry<'_>) -> bool {
+    matches!(entry.content, Content::Heading)
+        && !matches!(entry.section, Section::Reviews | Section::Failures)
+}
+
+/// Closing rules occupy real layout rows so hit testing and scrolling use the same geometry.
+fn frame_column(entries: Vec<Entry<'_>>) -> Vec<Entry<'_>> {
+    let mut framed = Vec::new();
+    let mut panel = None;
+    for entry in entries {
+        if panel_heading(entry)
+            && let Some(section) = panel.replace(entry.section)
+        {
+            framed.push(Entry {
+                section,
+                content: Content::Bottom,
+            });
+        }
+        framed.push(entry);
+    }
+    if let Some(section) = panel {
+        framed.push(Entry {
+            section,
+            content: Content::Bottom,
+        });
+    }
+    framed
 }
 
 fn layout<'a>(
@@ -206,65 +268,55 @@ fn layout<'a>(
             }),
         );
     }
-    for (section, rows) in [
-        (Section::Reviews, &queue.reviews),
-        (Section::Failures, &queue.failures),
-        (Section::Schedules, &queue.schedules),
-    ] {
-        if !rows.is_empty() {
+    if !queue.reviews.is_empty()
+        || !queue.failures.is_empty()
+        || queue.merged_total.is_some()
+        || !queue.github_status.is_empty()
+        || queue.review_count.is_some()
+    {
+        attention.push(Entry {
+            section: Section::PullRequests,
+            content: Content::Heading,
+        });
+        append_queue(&mut attention, Section::Reviews, &queue.reviews, state);
+        append_queue(&mut attention, Section::Failures, &queue.failures, state);
+        if let Some(total) = queue.merged_total {
+            let section = Section::Merged;
+            attention.push(Entry {
+                section,
+                content: Content::Drawer {
+                    count: queue.merged.len(),
+                    total,
+                    open: state.merged_open,
+                },
+            });
+            if state.merged_open {
+                attention.extend(queue.merged.iter().map(|row| Entry {
+                    section,
+                    content: Content::Queue(row),
+                }));
+            }
+        }
+        if !queue.github_status.is_empty() {
+            attention.push(Entry {
+                section: Section::PullRequests,
+                content: Content::Empty(&queue.github_status),
+            });
+        }
+    }
+    append_queue(&mut attention, Section::Schedules, &queue.schedules, state);
+    if !queue.schedules_status.is_empty() {
+        let section = Section::Schedules;
+        if queue.schedules.is_empty() {
             attention.push(Entry {
                 section,
                 content: Content::Heading,
             });
-            let expanded = state.expanded[section as usize];
-            let preview = PREVIEW_ROWS.min(rows.len());
-            attention.extend(rows[..preview].iter().map(|row| Entry {
-                section,
-                content: Content::Queue(row),
-            }));
-            if rows.len() > preview {
-                attention.push(Entry {
-                    section,
-                    content: Content::Overflow {
-                        hidden: rows.len() - preview,
-                        expanded,
-                    },
-                });
-                if expanded {
-                    attention.extend(rows[preview..].iter().map(|row| Entry {
-                        section,
-                        content: Content::Queue(row),
-                    }));
-                }
-            }
         }
-        let status = match section {
-            Section::Reviews => &queue.github_status,
-            Section::Schedules => &queue.schedules_status,
-            _ => continue,
-        };
-        if !status.is_empty() {
-            attention.push(Entry {
-                section,
-                content: Content::Empty(status),
-            });
-        }
-    }
-    if queue.merged_known {
-        let section = Section::Merged;
         attention.push(Entry {
             section,
-            content: Content::Drawer {
-                count: queue.merged.len(),
-                open: state.merged_open,
-            },
+            content: Content::Empty(&queue.schedules_status),
         });
-        if state.merged_open {
-            attention.extend(queue.merged.iter().map(|row| Entry {
-                section,
-                content: Content::Queue(row),
-            }));
-        }
     }
     let mut left = Vec::new();
     for section in [hubs, pins, active] {
@@ -276,14 +328,11 @@ fn layout<'a>(
         }
     }
     if wide {
+        let left = frame_column(left.into_iter().flatten().collect());
+        let attention = frame_column(attention);
         let count = left.len().max(attention.len());
         (0..count)
-            .map(|index| {
-                [
-                    left.get(index).copied().flatten(),
-                    attention.get(index).copied(),
-                ]
-            })
+            .map(|index| [left.get(index).copied(), attention.get(index).copied()])
             .collect()
     } else {
         if !left.is_empty() {
@@ -291,6 +340,40 @@ fn layout<'a>(
         }
         left.extend(attention.into_iter().map(Some));
         left.into_iter().map(|entry| [entry, None]).collect()
+    }
+}
+
+fn append_queue<'a>(
+    entries: &mut Vec<Entry<'a>>,
+    section: Section,
+    rows: &'a [ui::QueueRow],
+    state: &State,
+) {
+    if rows.is_empty() {
+        return;
+    }
+    entries.push(Entry {
+        section,
+        content: Content::Heading,
+    });
+    let expanded = state.expanded[section as usize];
+    let preview = rows.len().min(PREVIEW_ROWS);
+    let queue_row = |row| Entry {
+        section,
+        content: Content::Queue(row),
+    };
+    entries.extend(rows[..preview].iter().map(queue_row));
+    if rows.len() > preview {
+        entries.push(Entry {
+            section,
+            content: Content::Overflow {
+                hidden: rows.len() - preview,
+                expanded,
+            },
+        });
+        if expanded {
+            entries.extend(rows[preview..].iter().map(queue_row));
+        }
     }
 }
 
@@ -314,7 +397,7 @@ pub(super) fn draw(
         content_width
     };
     let right_width = content_width.saturating_sub(left_width + GUTTER);
-    let footer_rows = if content_width < 39 && height >= 4 {
+    let footer_rows = if content_width < footer_width() && height >= 4 {
         2
     } else {
         1
@@ -484,14 +567,7 @@ pub(super) fn draw(
         let selected_entry = choices.get(selected).map(|(_, _, entry)| *entry);
         let mut clicked = None;
         let mut painted = Vec::new();
-        header(
-            ctx,
-            view,
-            header_rows,
-            content_width,
-            groups[Section::Active as usize].len(),
-            queue,
-        );
+        header(ctx, view, header_rows, content_width, &groups, queue);
         if page > 0 {
             ctx.container().h(page as u32).w(content_width).col(|ctx| {
                 for (y, line) in lines.iter().skip(state.top).take(page).enumerate() {
@@ -512,7 +588,8 @@ pub(super) fn draw(
                                     && entry.target().is_some()
                                     && selected_entry
                                         .is_some_and(|item| item.target() == entry.target());
-                                let pressed = draw_entry(ctx, *entry, cell_width, selected);
+                                let pressed =
+                                    draw_panel_row(ctx, *entry, cell_width, selected, wide);
                                 if let Some(target) = entry.owned_target() {
                                     let hit = (y, column, target);
                                     if pressed
@@ -532,11 +609,11 @@ pub(super) fn draw(
             ctx.text(&view.notice).dim().w(content_width).truncate();
         }
         actions.extend(
-            super::scratchpad::draw_mini(ctx, scratchpad)
+            super::scratchpad::draw_mini(ctx, scratchpad, content_width)
                 .into_iter()
                 .map(Action::Scratchpad),
         );
-        footer(ctx, footer_rows, actions);
+        footer(ctx, content_width, footer_rows, actions);
         state.painted = painted;
         state.geometry = Some(geometry);
         state.selected = clicked
@@ -544,7 +621,7 @@ pub(super) fn draw(
             .and_then(|entry| entry.owned_target());
         if let Some(entry) = clicked.or(activated) {
             match entry.content {
-                Content::Heading | Content::Empty(_) => {}
+                Content::Heading | Content::Bottom | Content::Empty(_) => {}
                 Content::Thread(row) => actions.push(Action::OpenSource(row.source.clone())),
                 Content::Queue(row) => {
                     actions.push(Action::QueueDetail(row.title.clone(), row.detail.clone()))
@@ -589,7 +666,7 @@ fn header(
     view: &ui::View,
     rows: u32,
     width: u32,
-    active: usize,
+    groups: &[Vec<&ui::ThreadView>; 4],
     queue: &ui::DashboardQueue,
 ) {
     if rows == 0 {
@@ -603,35 +680,57 @@ fn header(
         .filter(|(_, online)| *online)
         .count();
     ctx.container().w(width).h(1).gap(1).row(|ctx| {
-        ctx.text("t3oxide · Launcher")
-            .bold()
-            .fg(theme.primary)
-            .grow(1)
-            .truncate();
-        if width >= 22 {
-            ctx.text(format!("{online}/{total} online")).dim();
+        ctx.text(if width >= 32 {
+            "▰ t3oxide / Launcher"
+        } else {
+            "Launcher"
+        })
+        .bold()
+        .fg(theme.primary)
+        .grow(1)
+        .truncate();
+        let connection = if total == 0 {
+            "No environments".into()
+        } else {
+            format!("{online}/{total} online")
+        };
+        if width as usize >= connection.width() + 10 {
+            ctx.text(&connection).fg(if online == 0 {
+                theme.text_dim
+            } else if online == total {
+                theme.success
+            } else {
+                theme.warning
+            });
         }
     });
     if rows >= 2 {
-        let scope = if view.browse_incomplete {
-            "Loaded · "
-        } else {
-            ""
-        };
+        let active = groups[Section::Active as usize].len();
+        let requests = groups[Section::Attention as usize].len();
         let schedules = queue
             .schedule_count
             .map_or_else(|| "–".into(), |n| n.to_string());
         let reviews = queue
             .review_count
             .map_or_else(|| "–".into(), |n| n.to_string());
-        let counts =
-            format!("{scope}{active} running · {schedules} schedules ON · {reviews} PRs waiting");
-        let counts = if counts.width() <= width as usize {
-            counts
+        let scope = if view.browse_incomplete {
+            "Loaded · "
         } else {
-            format!("{active} running · {schedules} ON · {reviews} PRs")
+            ""
         };
-        ctx.text(counts).dim().w(width).truncate();
+        let full = format!(
+            "{scope}{active} running · Needs you {requests} · PRs waiting {reviews} · Schedules ON {schedules}"
+        );
+        let compact =
+            format!("{scope}{active} run · {requests} act · {reviews} PR · {schedules} ON");
+        ctx.text(if full.width() <= width as usize {
+            full
+        } else {
+            compact
+        })
+        .fg(theme.secondary)
+        .w(width)
+        .truncate();
     }
     if rows >= 3 {
         ctx.container().w(width).h(1).gap(2).row(|ctx| {
@@ -661,11 +760,62 @@ fn header(
     }
 }
 
+fn draw_panel_row(
+    ctx: &mut Context,
+    entry: Entry<'_>,
+    width: u32,
+    selected: bool,
+    framed: bool,
+) -> bool {
+    if !framed {
+        return draw_entry(ctx, entry, width, selected);
+    }
+    let border = ctx.theme().border;
+    if matches!(entry.content, Content::Bottom) {
+        ctx.text(format!(
+            "╰{}╯",
+            "─".repeat(width.saturating_sub(2) as usize)
+        ))
+        .fg(border)
+        .w(width);
+        return false;
+    }
+    let heading = panel_heading(entry);
+    let mut pressed = false;
+    ctx.container().w(width).h(1).row(|ctx| {
+        ctx.text(if heading { "╭─ " } else { "│  " }).fg(border);
+        pressed = draw_entry(ctx, entry, width.saturating_sub(5), selected);
+        ctx.text(if heading { "─╮" } else { " │" }).fg(border);
+    });
+    pressed
+}
+
 fn draw_entry(ctx: &mut Context, entry: Entry<'_>, width: u32, selected: bool) -> bool {
     let theme = *ctx.theme();
     match entry.content {
+        Content::Bottom => false,
         Content::Heading => {
-            ctx.text(entry.section.title()).w(width).bold().truncate();
+            let section = entry.section;
+            let title = section.title();
+            if matches!(section, Section::Reviews | Section::Failures) {
+                ctx.text(format!("  {title}"))
+                    .w(width)
+                    .fg(theme.secondary)
+                    .truncate();
+                return false;
+            }
+            ctx.container().w(width).h(1).gap(1).row(|ctx| {
+                ctx.text(section.icon()).fg(match section {
+                    Section::Active => theme.success,
+                    Section::Attention => theme.warning,
+                    _ => theme.primary,
+                });
+                ctx.text(title).bold().truncate().grow(1);
+                let rule = width.saturating_sub(title.width() as u32 + 3);
+                if rule > 0 {
+                    ctx.text("─".repeat(rule as usize)).fg(theme.border);
+                }
+            });
             false
         }
         Content::Empty(message) => {
@@ -686,8 +836,13 @@ fn draw_entry(ctx: &mut Context, entry: Entry<'_>, width: u32, selected: bool) -
                 }
             },
         ),
-        Content::Drawer { count, open } => {
+        Content::Drawer { count, total, open } => {
             let arrow = if open { "▾" } else { "▸" };
+            let count = if count as u64 == total {
+                count.to_string()
+            } else {
+                format!("{count} of {total}")
+            };
             super::choice_row(
                 ctx,
                 "queue:merged",
@@ -719,6 +874,9 @@ fn draw_entry(ctx: &mut Context, entry: Entry<'_>, width: u32, selected: bool) -
         Content::Thread(row) => {
             let id = format!("launcher:{}:{}", entry.section.noun(), row.key);
             choice_row_content(ctx, &id, width, selected, |ctx| {
+                if entry.section == Section::Active && width >= 8 {
+                    ctx.text("◉ ").fg(theme.success);
+                }
                 ctx.text(&row.title).grow(1).truncate().fg(if selected {
                     theme.selected_fg
                 } else {
@@ -730,27 +888,50 @@ fn draw_entry(ctx: &mut Context, entry: Entry<'_>, width: u32, selected: bool) -
                         .w(label.width() as u32 + 2)
                         .fg(theme.warning);
                 }
-                if (row.host_badge || entry.section == Section::Hubs) && width >= 20 {
-                    let label = super::elide(&row.source.environment_label, (width / 5) as usize);
-                    ctx.text(format!("  {label}"))
+                let active = entry.section == Section::Active;
+                if (active || row.host_badge || entry.section == Section::Hubs)
+                    && width >= 16
+                    && !row.source.environment_label.is_empty()
+                {
+                    let label = super::elide(&row.source.environment_label, (width / 4) as usize);
+                    ctx.text(format!(" {label} "))
                         .w(label.width() as u32 + 2)
-                        .dim();
+                        .fg(if active {
+                            theme.secondary
+                        } else {
+                            theme.text_dim
+                        })
+                        .bg(theme.surface);
                 }
             })
         }
     }
 }
 
-fn footer(ctx: &mut Context, rows: u32, actions: &mut Vec<Action>) {
-    let controls = [
-        ("/ Find", "switch"),
-        ("?", "help"),
-        ("Actions", "palette"),
-        ("Browse", "browse"),
-    ];
-    for row in controls.chunks(if rows == 2 { 2 } else { controls.len() }) {
-        ctx.container().gap(1).row(|ctx| {
-            for &(label, command) in row {
+fn footer_width() -> u32 {
+    (FOOTER
+        .iter()
+        .map(|(label, _, _)| super::surface_button_width(label))
+        .sum::<usize>()
+        + FOOTER.len()
+        - 1) as u32
+}
+
+fn footer(ctx: &mut Context, width: u32, rows: u32, actions: &mut Vec<Action>) {
+    for row in FOOTER.chunks(if rows == 2 { 2 } else { FOOTER.len() }) {
+        let full_width = row
+            .iter()
+            .map(|(label, _, _)| super::surface_button_width(label))
+            .sum::<usize>()
+            + row.len()
+            - 1;
+        ctx.container().w(width).h(1).gap(1).row(|ctx| {
+            for &(full, compact, command) in row {
+                let label = if full_width <= width as usize {
+                    full
+                } else {
+                    compact
+                };
                 if control(ctx, label) {
                     actions.push(Action::Command(command.to_owned()));
                 }
@@ -817,7 +998,7 @@ mod tests {
         let mut state = SurfaceState::new();
         let mut backend = TestBackend::new(100, 24);
         settle(&mut backend, &view, &mut state);
-        backend.assert_contains("1 running · – schedules ON · – PRs waiting");
+        backend.assert_contains("1 running · Needs you 1 · PRs waiting – · Schedules ON –");
         backend.assert_contains("1/2 online");
         backend.assert_contains("Desk");
         backend.assert_contains("Remote");
@@ -826,7 +1007,7 @@ mod tests {
         let (agent_x, agent_y) = backend.find_text("Compile").expect("visible active agent");
         let (request_x, request_y) = backend.find_text("Publish").expect("visible request");
         assert!(
-            pin_x == hub_x && agent_x == hub_x && hub_y < pin_y && pin_y < agent_y,
+            pin_x == hub_x && agent_x == hub_x + 2 && hub_y < pin_y && pin_y < agent_y,
             "hub, pin and active agent stack on the left"
         );
         assert!(
@@ -834,6 +1015,18 @@ mod tests {
             "queue starts at the top of the right column"
         );
         backend.assert_contains("Approval");
+        let theme = backend.buffer();
+        assert_eq!(theme.get(agent_x - 2, agent_y).symbol, "◉");
+        let (env_x, env_y) = backend.find_text("Remote").expect("environment legend");
+        assert!(env_y < agent_y);
+        assert!(env_x > 0);
+        let agent_badge: String = (agent_x..50)
+            .map(|x| theme.get(x, agent_y).symbol.as_str())
+            .collect();
+        assert!(
+            agent_badge.contains("Remote"),
+            "active row carries its own environment label"
+        );
         assert!(backend.find_text("Old request").is_none());
         assert!(backend.find_text("Ordinary thread").is_none());
 
@@ -859,12 +1052,62 @@ mod tests {
         let (agent_x, agent_y) = backend.find_text("Compile").expect("visible active agent");
         let (request_x, request_y) = backend.find_text("Publish").expect("visible request");
         assert!(
-            agent_x == request_x && request_y > agent_y,
+            agent_x == request_x + 2 && request_y > agent_y,
             "stacked activity"
         );
         backend.assert_contains("/ Find");
         backend.assert_contains("Actions");
         backend.assert_contains("Browse");
+    }
+
+    #[test]
+    fn recent_merges_stay_in_pull_requests_on_wide_and_compact_launchers() {
+        let queue_row = |title: &str| ui::QueueRow {
+            key: title.into(),
+            title: title.into(),
+            meta: "fixture".into(),
+            detail: title.into(),
+        };
+        let view = ui::View::default();
+        for width in [40, 100] {
+            let mut state = SurfaceState::new();
+            state.queue = ui::DashboardQueue {
+                reviews: vec![queue_row("Review queue item")],
+                failures: vec![queue_row("Failed check")],
+                merged: vec![queue_row("Merged item")],
+                schedules: vec![queue_row("Nightly check")],
+                review_count: Some(1),
+                merged_total: Some(5),
+                schedule_count: Some(1),
+                ..Default::default()
+            };
+            let mut backend = TestBackend::new(width, 18);
+            settle(&mut backend, &view, &mut state);
+            let (_, needs_y) = backend
+                .find_text("Needs you")
+                .expect("native request panel");
+            let (_, pr_y) = backend.find_text("Pull requests").expect("PR panel");
+            let (_, review_y) = backend
+                .find_text("Review queue item")
+                .expect("review request");
+            let (x, merge_y) = backend
+                .find_text("Recently merged (1 of 5)")
+                .expect("merged drawer");
+            let (_, schedule_y) = backend.find_text("Schedules ON ─").expect("schedule panel");
+            assert!(
+                needs_y < pr_y && pr_y < review_y && review_y < merge_y && merge_y < schedule_y
+            );
+            backend.assert_not_contains("Merged item");
+            backend.run_with_events(EventBuilder::new().click(x, merge_y).build(), |ctx| {
+                draw(ctx, &view, &mut state, &mut Vec::new());
+            });
+            settle(&mut backend, &view, &mut state);
+            let (_, item_y) = backend.find_text("Merged item").expect("opened drawer");
+            let (_, schedule_y) = backend
+                .find_text("Schedules ON ─")
+                .expect("separate schedule panel");
+            assert!(item_y < schedule_y);
+        }
     }
 
     #[test]
@@ -931,7 +1174,7 @@ mod tests {
         let mut backend = TestBackend::new(40, 12);
         settle(&mut backend, &view, &mut state);
         backend.assert_contains("6 more pins");
-        backend.assert_contains("0 running · – ON · – PRs");
+        backend.assert_contains("Loaded · 0 run · 0 act · – PR · – ON");
         // Below the folded pin shelf the queue remains reachable by scrolling.
         assert!(backend.find_text("Pin 8").is_none());
 

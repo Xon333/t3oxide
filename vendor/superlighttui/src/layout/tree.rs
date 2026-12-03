@@ -1057,10 +1057,10 @@ pub(crate) fn wrap_segments(
 }
 
 /// Word-wrap a single newline-free styled-segment paragraph to `max_width`.
-fn wrap_segments_paragraph(
-    segments: &[(String, Style)],
+pub fn wrap_segments_paragraph<T: Copy + PartialEq>(
+    segments: &[(String, T)],
     max_width: u32,
-) -> Vec<Vec<(String, Style)>> {
+) -> Vec<Vec<(String, T)>> {
     if max_width == 0 || segments.is_empty() {
         return vec![vec![]];
     }
@@ -1071,14 +1071,14 @@ fn wrap_segments_paragraph(
     }
 
     // Advance the cursor past any fully-consumed / empty segments.
-    fn advance_past_empty(segments: &[(String, Style)], cur_seg: &mut usize, cur_off: &mut usize) {
+    fn advance_past_empty<T>(segments: &[(String, T)], cur_seg: &mut usize, cur_off: &mut usize) {
         while *cur_seg < segments.len() && *cur_off >= segments[*cur_seg].0.len() {
             *cur_seg += 1;
             *cur_off = 0;
         }
     }
 
-    let mut lines: Vec<Vec<(String, Style)>> = Vec::new();
+    let mut lines: Vec<Vec<(String, T)>> = Vec::new();
 
     // Iterator state into `segments`: (segment index, byte offset within segment).
     let mut cur_seg: usize = 0;
@@ -1094,7 +1094,7 @@ fn wrap_segments_paragraph(
     // the 16-cap clamp keeps over-allocation bounded when the input has a
     // long segment list that wraps into many short lines.
     let scratch_hint = segments.len().min(16);
-    let mut line_segs: Vec<(String, Style)> = Vec::with_capacity(scratch_hint);
+    let mut line_segs: Vec<(String, T)> = Vec::with_capacity(scratch_hint);
 
     while cur_seg < segments.len() {
         // For non-first lines, skip any leading spaces (matching the original).
@@ -1149,6 +1149,11 @@ fn wrap_segments_paragraph(
             let ch_width = crate::cell::display_width(g) as u32;
 
             if line_width + ch_width > max_width && line_width > 0 {
+                // A space immediately after a full line is itself the best break.
+                if g == " " {
+                    cur_off += ch_len;
+                    break;
+                }
                 if let Some((segs_len, last_byte_len, _w, sp_seg, sp_off)) = last_space_break {
                     line_segs.truncate(segs_len);
                     if let Some(last) = line_segs.last_mut() {

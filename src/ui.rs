@@ -52,7 +52,7 @@ pub(crate) struct DashboardQueue {
     pub merged: Vec<QueueRow>,
     pub schedules: Vec<QueueRow>,
     pub review_count: Option<u64>,
-    pub merged_known: bool,
+    pub merged_total: Option<u64>,
     pub github_status: String,
     pub schedule_count: Option<usize>,
     pub schedules_status: String,
@@ -94,6 +94,7 @@ pub struct ThreadView {
 #[derive(Clone, Debug, Default)]
 pub struct MessageView {
     pub key: String,
+    pub(crate) links: crate::reports::LinkContext,
     pub role: String,
     pub card: Option<NativeCard>,
     pub time: Option<String>,
@@ -137,6 +138,7 @@ pub struct Modal {
     pub multiline: bool,
     pub footer: String,
     pub action_stamp: u64,
+    pub question: bool,
 }
 
 #[derive(Clone, Debug, Default)]

@@ -575,6 +575,7 @@ pub(super) fn draw_attention(
                                     &question.supporting_revision,
                                     &question.supporting_markdown,
                                     geometry,
+                                    &question.supporting_links,
                                 );
                             }
                         });

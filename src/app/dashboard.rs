@@ -11,7 +11,10 @@ impl DashboardQueue {
     pub(super) fn update_github(&mut self, github: &GithubQueue) {
         use QueueKind::{FailingCi, RecentlyMerged, ReviewRequested};
         self.review_count = github.state(ReviewRequested).live_count();
-        self.merged_known = github.state(RecentlyMerged).last_success().is_some();
+        self.merged_total = github
+            .state(RecentlyMerged)
+            .last_success()
+            .map(|snapshot| snapshot.total_count);
         let mut status = Vec::new();
         for (kind, label, rows) in [
             (ReviewRequested, "Review requested", &mut self.reviews),
@@ -30,7 +33,7 @@ impl DashboardQueue {
                 }
             }
             if let Some(snapshot) = category.last_success() {
-                if snapshot.total_count > snapshot.rows.len() as u64 {
+                if kind != RecentlyMerged && snapshot.total_count > snapshot.rows.len() as u64 {
                     status.push(format!(
                         "{label}: {} of {}",
                         snapshot.rows.len(),
@@ -80,6 +83,12 @@ impl DashboardQueue {
         }
         if sections.is_empty() {
             sections.push("No matching PRs in the loaded queue.".into());
+        }
+        if let Some(total) = self.merged_total
+            && indices.contains(&2)
+            && total > self.merged.len() as u64
+        {
+            sections.push(format!("Recently merged: {} of {total}", self.merged.len()));
         }
         if !self.github_status.is_empty() {
             sections.push(self.github_status.clone());

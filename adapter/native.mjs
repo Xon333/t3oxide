@@ -4,7 +4,7 @@ import { LIMIT, NAVIGATION_PIN_TAG, navigationPinned, clip, hash, identifier, is
 import { catalog, selection, sameSelection, validateChoice, providerIdentity } from './models.mjs';
 
 const optionalID = value => value == null ? '' : identifier(value);
-const safePath = value => typeof value === 'string' && value.startsWith('/') &&
+export const safePath = value => typeof value === 'string' && value.startsWith('/') &&
   Buffer.byteLength(value) <= 4096 && !/[\x00-\x1f\x7f]/u.test(value);
 
 // Independent JSONC reader for the pinned native t3.json schema. It handles
@@ -115,6 +115,20 @@ export function meaningfulActivity(t) {
   dates.sort((a,b) => Date.parse(b)-Date.parse(a));
   return {at:dates[0] ?? '',eventAt:current?.at ?? '',generation:current ? hash({threadId:t.id,kind:current.kind,...current.identity}) : null,
     kind:current?.kind ?? null};
+}
+// Mirror T3's snooze wake rules using the authoritative shell fields.
+export function effectiveSnoozeUntil(t, childRequest, now) {
+  const wake = Date.parse(t.snoozedUntil);
+  if (!(wake > now)) return '';
+  const request = t.pendingRuntimeRequest;
+  if (childRequest || t.pendingGuestMessageCount > 0) return '';
+  if (request && (request.kind !== 'user_input' ||
+      !(Date.parse(request.createdAt) <= Date.parse(t.snoozedAt)))) return '';
+  const status = t.activityRunStatus ?? t.status;
+  const failedAt = t.status === 'failed' ? t.latestRunCompletedAt : t.updatedAt;
+  if (['error','failed'].includes(status) &&
+      (t.snoozedAt == null || Date.parse(failedAt) > Date.parse(t.snoozedAt))) return '';
+  return t.snoozedUntil;
 }
 export function inboxMetadata(t, extra = {}, activity) {
   // Unknown older shells stay readable but cannot offer a revision-bound action.

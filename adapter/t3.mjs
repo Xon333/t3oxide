@@ -6,7 +6,7 @@ import { Journal, journalScope } from './journal.mjs';
 import { Fault, HISTORY_BUDGET, LIMIT, SOURCE, messageRow, pageRows, clip, command, hash, historyAnchor, identifier, requireThat, requests, restoreBoundedSnapshot, targetThread, text, trimView, validateDescriptor, view } from './core.mjs';
 import { connectSocket } from './wire.mjs';
 import { FEATURES, catalog, launchCommand, modelCommand, modelView, sameSelection } from './models.mjs';
-import { threadList, threadSummary } from './navigation.mjs';
+import { linkedPinParents, livePinParents, pinParentRefs, threadList, threadSummary } from './navigation.mjs';
 import { ACTIVITY_KINDS, ACTIVITY_LIMIT, activityDetail, activityItem, activityPage, trimActivity } from './activity.mjs';
 import { projectPage, resolveDefaults, launchProjectCommand, launchWorkspaceMatches, threadActionCommand, navigationPinSupported, nativeRevision, reviewResult, effectiveProjectSetting, projectFileDefaults, nativeDefaultsReport } from './native.mjs';
 
@@ -267,7 +267,7 @@ export class T3 {
         nativeWorkflows: d.capabilities?.serverResolvedCommandContext === true,
         nativeDefaults: d.capabilities?.serverResolvedCommandContext === true,
         readCancellation:true, inclusiveThreadList:true, scheduledTasks:true, nativeDefaultsWrite: false, threadPreview:true, serverSearch:true,
-        threadPinning:d.capabilities?.threadPinning === true, navigationPins:navigationPinSupported(d),
+        threadPinning:d.capabilities?.threadPinning === true, navigationPins:navigationPinSupported(d), linkedPinParents:true,
         launchModelSelection: d.capabilities?.serverResolvedCommandContext === true,
         messageModelOverride: d.capabilities?.serverResolvedCommandContext === true },
       writesEnabled: this.config.allowWrites === true && d.capabilities?.serverResolvedCommandContext === true };
@@ -393,15 +393,53 @@ export class T3 {
   }
   async list(query = '', options = {}) {
     if (!this.descriptor) await this.probe();
+    const localEnvironmentId = this.config.environmentId;
+    if (options.pinParentLookup !== undefined) {
+      const refs = pinParentRefs(options.pinParentLookup);
+      requireThat(refs.every(([environment]) => environment === localEnvironmentId),
+        'Pin parents must belong to this environment.');
+      const capabilities = this.descriptor.capabilities;
+      const path = capabilities?.shellThreadFamilies === true
+        ? `${SHELL_PATH}?omitIdleSubagents=1${capabilities.shellOlderSettled === true ? '&omitOlderSettled=1' : ''}`
+        : SHELL_PATH;
+      return {livePinParents: livePinParents(await this.http(path), refs, localEnvironmentId)};
+    }
     const sourceThreadId = options.includeThreadId ? identifier(options.includeThreadId) : undefined;
     const exact = options.threadId && options.serverSearch !== true &&
       (sourceThreadId === undefined || sourceThreadId === options.threadId);
     // A family read needs an exact ID. Only the complete shell can discover
     // every pin and attention row and count every family across Browse.
-    const shell = exact ? await this.exactShell(options.threadId, {includeProjects:true}) : await this.http(SHELL_PATH);
+    let scan = this.pinParentScan;
+    let matched = options.livePinParents === undefined ? [] : pinParentRefs(options.livePinParents);
+    if (options.pinParentBatch !== undefined) {
+      requireThat(scan && scan.token === options.pinParentBatch, 'Pin parent scan has expired.', 'stale');
+      const offered = new Set(scan.batches[scan.index].map(ref => JSON.stringify(ref)));
+      requireThat(matched.every(ref => offered.has(JSON.stringify(ref))), 'Unexpected pin parent result.');
+      scan.live.push(...matched);
+      scan.index++;
+    } else {
+      this.pinParentScan = scan = null;
+    }
+    const shell = scan?.shell ?? (exact ? await this.exactShell(options.threadId, {includeProjects:true}) : await this.http(SHELL_PATH));
+    requireThat(Array.isArray(shell?.threads), 'Unsupported T3 shell.', 'incompatible');
+    if (!scan && options.resolvePinParents === true && options.livePinParents === undefined) {
+      const batches = linkedPinParents(shell, localEnvironmentId);
+      if (batches.length) scan = {shell, batches, index:0, live:[]};
+    }
+    if (scan) {
+      if (scan.index < scan.batches.length) {
+        this.pinParentSequence = (this.pinParentSequence ?? 0) + 1;
+        scan.token = this.pinParentSequence;
+        this.pinParentScan = scan;
+        return {pinParents:scan.batches[scan.index], pinParentBatch:scan.token};
+      }
+      matched = scan.live;
+      this.pinParentScan = null;
+    }
+    const pinContext = {localEnvironmentId, livePinParents:matched};
     let sourceThread;
     if (sourceThreadId) {
-      try { sourceThread=threadSummary(shell,sourceThreadId,this.providerIdentities).row; }
+      try { sourceThread=threadSummary(shell,sourceThreadId,this.providerIdentities,pinContext).row; }
       catch (error) { if (error.code!=='unavailable') throw error; sourceThread=null; }
     }
     if (options.serverSearch === true) {
@@ -423,13 +461,13 @@ export class T3 {
       const matchIds = new Set(shell.threads.filter(t => ids.get(t.id) === t.projectId ||
         `${t.title} ${projects.get(t.projectId) ?? ''}`.toLocaleLowerCase().includes(nameQuery)).map(t => t.id));
       const projected = threadList(shell,'',
-        {...options,providerIdentities:this.providerIdentities,activeOnly:true,lifecycle:'all',includeChildren:true}, matchIds);
+        {...options,...pinContext,providerIdentities:this.providerIdentities,activeOnly:true,lifecycle:'all',includeChildren:true}, matchIds);
       // This native API returns a capped matches array and no exhaustive/next
       // marker. Never relabel a zero or full page as a complete global search.
       return {...projected,sourceThreadId,sourceThread,machineKind:this.machineKind(),query:q,serverSearch:true,
         searchScope:'shell names and native recent message search',searchIncomplete:true};
     }
-    return {...threadList(shell, query, { ...options, providerIdentities:this.providerIdentities, activeOnly: true }),sourceThreadId,sourceThread,machineKind:this.machineKind()};
+    return {...threadList(shell, query, { ...options, ...pinContext, providerIdentities:this.providerIdentities, activeOnly: true }),sourceThreadId,sourceThread,machineKind:this.machineKind()};
   }
   cancelPreview() { ++this.previewGeneration; this.previewController?.abort(); this.previewController=null; }
   async previewThread(a) {

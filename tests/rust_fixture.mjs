@@ -38,7 +38,7 @@ const serverConfig = {
 const wrap = (threadId, item) => ({ sourceThreadId: threadId, sourceItemId: item.id,
   visibility: 'local', position: 0, item: { threadId, createdAt: new Date(initialTime).toISOString(), ...item } });
 
-function initialState({ extraThreadId, browseFixture }) {
+function initialState({ extraThreadId, browseFixture, reportMarkdown }) {
   const rows = new Map();
   const make = (id, title, status, relationshipToParent = null) => {
     const runId = `run-${id}`;
@@ -65,6 +65,7 @@ function initialState({ extraThreadId, browseFixture }) {
   make('thread-a', 'Active implementation', 'running');
   if (browseFixture) rows.get('thread-a').visibleTurnItems[1].item.text +=
     '\n\n[Open fixture review](t3-thread://v2/fixture-env/thread-review)';
+  if (reportMarkdown) rows.get('thread-a').visibleTurnItems[1].item.text += '\n\n' + reportMarkdown;
   const approval = make('thread-approval', 'Permission needed', 'waiting');
   const approvalItem = { id: 'approval-item', threadId: 'thread-approval', type: 'approval_request',
     requestId: 'request-approval', requestKind: 'command', prompt: 'Run the fixture verification?',

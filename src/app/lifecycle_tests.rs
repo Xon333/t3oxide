@@ -294,7 +294,7 @@ fn unread_and_completed_use_durable_source_generations_and_independent_running_s
     fixture.app.hosts[0].page.threads = rows.into_iter().map(|(id, status, working, request, pinned)| {
         Thread::parse(0, json!({"id":id,"title":id,"status":status,"updatedAt":"2026-11-02T12:00:00Z",
             "lineage":{"parentThreadId":null},"inbox":{"settled":false,"working":working,"pendingReview":id=="review",
-            "pendingRequestCount":u64::from(request),"queuedCount":0,"runId":format!("run-{id}"),"navigationPinned":pinned}})).unwrap()
+            "pendingRequestCount":u64::from(request),"queuedCount":0,"runId":format!("run-{id}"),"pinnedAt":pinned.then_some("2026-11-02T12:00:00Z")}})).unwrap()
     }).collect();
     let seen = fixture.app.hosts[0]
         .page
@@ -1225,7 +1225,7 @@ fn returning_slt_focus_to_prompt_settles_displayed_source_without_editing() {
         .unwrap();
     fixture.app.focus = Focus::Navigator;
     backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
-    let (x, y) = backend.find_text("✒").expect("composer quill");
+    let (x, y) = backend.find_text("❯").expect("composer prompt glyph");
     backend.run_with_events(::slt::EventBuilder::new().click(x + 2, y).build(), |ctx| {
         fixture.draw_slt(ctx, &mut surface)
     });
@@ -1433,6 +1433,90 @@ fn loaded_navigation_and_restore_read_active_slt_layout() {
 }
 
 #[test]
+fn linked_pin_shelves_use_live_parents_outside_the_peer_page() {
+    let mut fixture = Fixture::new(0);
+    for (profile, env) in fixture.app.environments.iter().enumerate() {
+        let mut config: Value =
+            serde_json::from_slice(&fs::read(&env.host_config).unwrap()).unwrap();
+        config["fixture"]["persistInitialState"] = json!(true);
+        fs::write(&env.host_config, config.to_string()).unwrap();
+        assert!(!fixture.native_states[profile].exists());
+    }
+    fixture.load_pages();
+    let mut peer: Value =
+        serde_json::from_slice(&fs::read(&fixture.native_states[1]).unwrap()).unwrap();
+    let template = peer["projections"]["thread-review"].clone();
+    let stamp = "2026-11-02T12:00:00Z";
+    peer["projections"]["thread-review"]["thread"]["archivedAt"] = Value::Null;
+    peer["projections"]["thread-settled"]["thread"]["archivedAt"] = json!(stamp);
+    for index in 0..205 {
+        let id = format!("recent-{index:03}");
+        let mut recent = template.clone();
+        recent["thread"]["id"] = json!(id);
+        recent["thread"]["createdAt"] = json!("2026-11-04T12:00:00Z");
+        peer["projections"][&id] = recent;
+    }
+    fs::write(&fixture.native_states[1], peer.to_string()).unwrap();
+    let mut source: Value =
+        serde_json::from_slice(&fs::read(&fixture.native_states[0]).unwrap()).unwrap();
+    for (id, parent) in [
+        ("linked-pin", "thread-review"),
+        ("archived-parent-pin", "thread-settled"),
+        ("orphan-pin", "missing"),
+    ] {
+        let mut pin = template.clone();
+        pin["thread"]["id"] = json!(id);
+        pin["thread"]["pinnedAt"] = json!(stamp);
+        pin["thread"]["delegatedFrom"] =
+            json!({"environmentId":"native-1","threadId":parent,"title":"Fixture parent"});
+        source["projections"][id] = pin;
+    }
+    fs::write(&fixture.native_states[0], source.to_string()).unwrap();
+    fixture.load_pages();
+    assert!(
+        !fixture.app.hosts[1]
+            .page
+            .threads
+            .iter()
+            .any(|row| row.id == "thread-review"),
+        "parent is outside the normal peer page"
+    );
+    let linked = fixture.app.hosts[0]
+        .page
+        .threads
+        .iter()
+        .find(|row| row.id == "linked-pin")
+        .unwrap();
+    assert!(linked.native_pinned());
+    assert!(!linked.shelf_pinned_at(time::OffsetDateTime::now_utc()));
+
+    fixture.app.scope = Some(0);
+    fixture.app.set_lane("Pins".into()).unwrap();
+    fixture.drain_pages();
+    let pins = |fixture: &Fixture| {
+        fixture.app.hosts[0]
+            .page
+            .threads
+            .iter()
+            .map(|row| row.id.clone())
+            .collect::<HashSet<_>>()
+    };
+    let expected = HashSet::from(["archived-parent-pin".into(), "orphan-pin".into()]);
+    assert_eq!(pins(&fixture), expected);
+
+    fixture.app.environments[1].enabled = false;
+    fixture.load_pages();
+    assert_eq!(
+        pins(&fixture),
+        HashSet::from([
+            "archived-parent-pin".into(),
+            "orphan-pin".into(),
+            "linked-pin".into(),
+        ])
+    );
+}
+
+#[test]
 fn navigation_pin_replaces_older_paged_source_without_resetting_search_scope_or_draft() {
     let mut fixture = Fixture::new(0);
     // This checks a source outside the unranked page. Browse promotes its native pin.
@@ -1587,10 +1671,10 @@ fn navigation_pin_replaces_older_paged_source_without_resetting_search_scope_or_
     fixture.app.filter.clear();
     fixture.app.set_lane("Pins".into()).unwrap();
     fixture.drain_pages();
-    assert_eq!(fixture.app.hosts[0].page.threads.len(), 1);
-    let row = &fixture.app.hosts[0].page.threads[0];
+    assert!(fixture.app.hosts[0].page.threads.is_empty());
+    let row = fixture.app.active_summary().unwrap();
     assert_eq!(row.id, "thread-review");
-    assert!(row.pinned() && row.reviewed());
+    assert!(row.navigation_pinned() && row.reviewed());
     assert_eq!(row.kind(), "subagent");
     let stamp = external["projections"]["thread-review"]["thread"]["updatedAt"].clone();
     external["projections"]["thread-review"]["thread"]["tags"] = json!([]);
@@ -1715,6 +1799,47 @@ fn external_marker_stream_change_refreshes_original_search_without_changing_scop
     assert!(fixture.app.hosts[1].queued.is_none());
     assert_eq!(fixture.app.scope, Some(1));
     assert!(fixture.app.server_search);
+}
+
+#[test]
+fn shared_browse_rows_wake_snoozed_pins_and_questions_without_input() {
+    let mut fixture = Fixture::new(0);
+    fixture.app.scope = Some(0);
+    fixture.app.lane = "Browse".into();
+    let now = time::OffsetDateTime::now_utc();
+    let wake = now + time::Duration::minutes(1);
+    let stamp = wake
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let host = &mut fixture.app.hosts[0];
+    host.page = ThreadPage::parse(
+        0,
+        json!({
+            "threads": [{
+                "id": "snoozed", "title": "Ask later", "status": "running",
+                "inbox": {
+                    "pinnedAt": stamp, "snoozedUntil": stamp, "effectiveSnoozeUntil": stamp,
+                    "pendingRequestId": "question", "pendingRequestType": "user_input", "activeRunId": "run"
+                }
+            }],
+            "nextSnoozeWakeAt": stamp,
+        }),
+    )
+    .unwrap();
+    fixture.app.rebuild();
+    let view = fixture.app.view();
+    assert_eq!(view.rows.len(), 1);
+    assert!(!view.rows[0].pinned);
+    assert!(!view.rows[0].needs_you);
+    assert_eq!(
+        fixture.app.snooze_wake_delay(now).unwrap(),
+        Some(Duration::from_secs(60))
+    );
+    assert!(!fixture.app.hosts[0].loading);
+    assert_eq!(fixture.app.snooze_wake_delay(wake).unwrap(), None);
+    assert!(fixture.app.hosts[0].loading);
+    assert!(fixture.app.hosts[0].page.next_snooze_wake_at.is_none());
+    fixture.drain_pages();
 }
 
 #[test]
@@ -2725,7 +2850,18 @@ fn native_diff_reading_position_round_trips_only_for_matching_source_hashes() {
     backend.run_with_events(keys.build(), |ctx| fixture.draw_slt(ctx, &mut surface));
     backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
     assert!(!backend.text().contains("Review line 01"));
-    let scrolled = backend.text();
+    let review_rows = |frame: &str| {
+        frame
+            .lines()
+            .enumerate()
+            .filter_map(|(row, line)| {
+                let (_, entry) = line.split_once("Review line ")?;
+                let number = entry.split_whitespace().next()?.parse::<u32>().ok()?;
+                Some((row, number))
+            })
+            .collect::<Vec<_>>()
+    };
+    let scrolled = review_rows(&backend.text());
 
     backend.run_with_events(
         ::slt::EventBuilder::new()
@@ -2744,7 +2880,7 @@ fn native_diff_reading_position_round_trips_only_for_matching_source_hashes() {
     for _ in 0..4 {
         backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
     }
-    assert_eq!(backend.text(), scrolled);
+    assert_eq!(review_rows(&backend.text()), scrolled);
     assert_eq!(fixture.app.dialog.as_ref().unwrap().scroll, 15);
 
     review["sources"][0]["hash"] = json!("changed-diff");

@@ -214,7 +214,7 @@ export function pageRows(rows, sequence, cursor, hasMore, budget = latestBudget,
       const heading = label ?? (projected.card?.kind === 'pr' ? 'Earlier pull request' : '');
       if (heading && projected.text && !projected.streaming) {
         const excerpt = clip(projected.text, 768);
-        precedingTurn = {label:heading, key:projected.key, text:excerpt.text,
+        precedingTurn = {label:heading, key:projected.key, sourceThreadId:source, text:excerpt.text,
           truncated:excerpt.truncated || projected.truncated};
       }
       break;
@@ -231,14 +231,16 @@ export function requests(p) {
   return p.runtimeRequests.filter(r => r.status === 'pending').slice(0, 8).map(r => {
     const item = candidates.get(r.id);
     const complete = { request: r, item: item ?? null };
-    const body = item?.prompt ?? item?.title ?? 'Review this request in T3.';
+    const questions = item?.questions ?? [];
+    const firstQuestion = Array.isArray(questions)
+      ? questions.find(q => typeof q?.question === 'string' && q.question.trim())?.question : undefined;
+    const body = item?.prompt ?? firstQuestion ?? item?.title ?? '';
     const short = clip(body, 12 * 1024);
     const standardApproval = ['command', 'file-read', 'file-change'].includes(item?.requestKind);
     const options = item?.options ?? (standardApproval ? [{ decision: 'accept', label: 'Approve once' }, { decision: 'decline', label: 'Decline' }] : []);
     const supported = ['live', 'message'].includes(r.responseCapability?.type) && item &&
       ['approval_request', 'user_input_request'].includes(item.type) &&
       (item.type !== 'approval_request' || options.length > 0);
-    const questions = item?.questions ?? [];
     const tooLarge = Buffer.byteLength(JSON.stringify({ options, questions })) > 12 * 1024;
     const safeOptions = options.filter(o => DECISIONS.has(o.decision)).map(o => ({ decision: o.decision, label: o.label, ...(o.warning ? {warning: o.warning} : {}) }));
     return { id: r.id, revision: hash(complete), kind: item?.type ?? r.kind,
@@ -278,7 +280,7 @@ export function view(snapshot, expected, includeCards = true) {
   const path = p.thread.worktreePath;
   // Display the same authoritative binding launch() uses. Never clip a path
   // into a different apparent workspace or turn malformed data into root.
-  const workspace = path == null ? 'root' : typeof path === 'string' && path.length > 0 &&
+  const workspace = path === null ? 'root' : typeof path === 'string' && path.length > 0 &&
     Buffer.byteLength(path) <= 4096 && !/[\x00-\x1f\x7f]/u.test(path) ? path : null;
   const currentActivity = activity(p);
   const pending = requests(p);

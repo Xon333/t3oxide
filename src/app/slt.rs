@@ -123,6 +123,11 @@ impl App {
                                 app.error(error);
                             }
                         }
+                        match app.snooze_wake_delay(time::OffsetDateTime::now_utc()) {
+                            Ok(Some(delay)) => ui.request_frame_after(delay),
+                            Ok(None) => {}
+                            Err(error) => app.error(error),
+                        }
                         if app
                             .save_at
                             .is_some_and(|deadline| Instant::now() >= deadline)
@@ -684,23 +689,20 @@ impl App {
                     .cloned();
                 let request =
                     full.unwrap_or_else(|| json!({"id":item.request_id,"kind":item.kind}));
-                let summary = request["questions"]
-                    .as_array()
-                    .and_then(|qs| qs.first())
-                    .map(|q| string(q, "question"))
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or_else(|| string(&request, "prompt"));
-                let supporting_row = self
+                let summary = super::transcript::request_preview(&request)
+                    .unwrap_or_default()
+                    .to_owned();
+                let supporting_snapshot = self
                     .active
                     .as_ref()
                     .filter(|a| a.profile == item.profile && a.thread == item.thread_id)
-                    .and_then(|a| a.projection.snapshot())
-                    .and_then(|s| {
-                        s.items
-                            .iter()
-                            .rev()
-                            .find(|row| row.kind == "assistant_message" && !row.streaming)
-                    });
+                    .and_then(|a| a.projection.snapshot());
+                let supporting_row = supporting_snapshot.and_then(|s| {
+                    s.items
+                        .iter()
+                        .rev()
+                        .find(|row| row.kind == "assistant_message" && !row.streaming)
+                });
                 let supporting_source_key = supporting_row
                     .map(|row| {
                         format!(
@@ -726,6 +728,12 @@ impl App {
                     supporting_markdown,
                     supporting_source_key,
                     supporting_revision,
+                    supporting_links: supporting_snapshot
+                        .zip(supporting_row)
+                        .map(|(snapshot, row)| {
+                            self.report_links(item.profile, snapshot, &row.source_thread_id)
+                        })
+                        .unwrap_or_default(),
                     supporting_truncated: supporting_row.is_some_and(|row| row.truncated),
                     request,
                 }
@@ -768,10 +776,13 @@ impl App {
                     key,
                     source: self.source(active.profile, &active.thread),
                     title: string(&self.metadata(), "title"),
-                    summary: string(request, "prompt"),
+                    summary: super::transcript::request_preview(request)
+                        .unwrap_or_default()
+                        .to_owned(),
                     supporting_markdown: String::new(),
                     supporting_source_key: String::new(),
                     supporting_revision: String::new(),
+                    supporting_links: Default::default(),
                     supporting_truncated: false,
                     request: request.clone(),
                 });
@@ -927,11 +938,13 @@ impl App {
         match command {
             "help" | "shortcuts" => surface.show_help(),
             "sidebar" | "browse" => {
-                if self.args.rex_view != PaneView::Browse {
+                if self.args.rex_view == PaneView::Conversation && self.active.is_some() {
+                    surface.browse_open = !surface.browse_open;
+                } else if self.args.rex_view != PaneView::Browse {
                     if rex::is_available() {
                         self.open_rex(None, Placement::Float, PaneView::Browse)?;
                     } else {
-                        surface.browse_open = true;
+                        surface.browse_open = !surface.browse_open;
                     }
                 }
             }
@@ -1278,7 +1291,10 @@ impl App {
         if let Some(dialog) = self.dialog.clone() {
             match dialog.kind {
                 DialogKind::Text(target) => self.submit_text(target)?,
-                DialogKind::Menu | DialogKind::Palette | DialogKind::Switcher => {
+                DialogKind::Menu
+                | DialogKind::Question
+                | DialogKind::Palette
+                | DialogKind::Switcher => {
                     if let Some(choice) = dialog.choices.get(dialog.selected) {
                         self.dispatch(choice.intent.clone())?;
                     }
