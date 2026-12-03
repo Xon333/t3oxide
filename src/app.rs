@@ -9,6 +9,7 @@ mod operations;
 mod recovery_tests;
 mod slt;
 mod thread_link;
+mod transcript;
 mod workspace;
 
 use crate::{
@@ -282,6 +283,7 @@ pub(super) struct Host {
     queued: Option<(bool, bool, String, bool)>,
     request: Option<(bool, bool, String, bool)>,
     windowed: bool,
+    appended: bool,
     refresh_loaded: bool,
     projects: Vec<Value>,
     projects_more: bool,
@@ -790,7 +792,7 @@ impl App {
         let task=self.metadata_pool.submit(move||{
             let result=(||->Result<Value>{let c=Connection::start(env)?;let result=(||{
                 c.hello()?;
-                let mut value=c.request("list",json!({"query":if search{query.clone()}else{String::new()},"serverSearch":search,"limit":200,"cursor":cursor,"lifecycle":"all","grouped":false,"includeChildren":true,"navigationPinsOnly":navigation_pins_only,"browsePriority":browse_priority,"browseHubs":hubs,"includeThreadId":include_thread}),None)?;
+                let mut value=c.request("list",json!({"query":if search{query.clone()}else{String::new()},"serverSearch":search,"limit":200,"cursor":cursor,"lifecycle":"all","grouped":false,"includeChildren":true,"navigationPinsOnly":navigation_pins_only,"browsePriority":browse_priority,"dashboardPriority":browse_priority && !navigation_pins_only,"browseHubs":hubs,"includeThreadId":include_thread}),None)?;
                 value["_clientQuery"]=json!(if search{query}else{String::new()});
                 value["_clientBrowsePriority"]=json!(browse_priority);Ok(value)
             })();c.close();result})();
@@ -896,6 +898,7 @@ impl App {
                 right_hub.cmp(&left_hub)
             }
         });
+        let now = time::OffsetDateTime::now_utc();
         let mut row_for_selection = vec![0; order.len()];
         let rows = order
             .into_iter()
@@ -909,6 +912,8 @@ impl App {
                 } else {
                     "Completed"
                 };
+                let available = self.hosts[thread.profile].error.is_empty();
+                let action = thread.action_label_at(now).filter(|_| available);
                 ui::ThreadView {
                     key,
                     title: title.to_owned(),
@@ -918,7 +923,9 @@ impl App {
                     hub,
                     host_badge: titles.get(title) == Some(&None),
                     project_host_badge: projects.get(thread.project.as_str()) == Some(&None),
-                    needs_you: thread.needs_you(),
+                    needs_you: action.is_some(),
+                    action_label: action.unwrap_or_default().into(),
+                    working: available && thread.working(),
                     section: section.into(),
                 }
             })
@@ -1219,6 +1226,7 @@ impl App {
                                 host.windowed = true;
                             }
                         } else if append {
+                            host.appended = true;
                             for fresh in page.threads.drain(..) {
                                 if let Some(current) =
                                     host.page.threads.iter_mut().find(|row| row.id == fresh.id)
@@ -1238,6 +1246,7 @@ impl App {
                         } else {
                             host.page = page;
                             host.windowed = false;
+                            host.appended = false;
                         }
                     }
                     Err(error) => host.error = error,
@@ -1282,6 +1291,7 @@ impl App {
                 let tx = self.tx.clone();
                 let thread = self.active.as_ref().unwrap().thread.clone();
                 let active = self.active.as_mut().unwrap();
+                let transcript_cards = flag(&hello["features"], "transcriptCards");
                 active.hello = hello;
                 active.connection = Some(c.clone());
                 active.status = "Synchronizing".into();
@@ -1296,7 +1306,7 @@ impl App {
                 self.read_on(
                     c,
                     "watch",
-                    json!({"threadId":thread}),
+                    json!({"threadId":thread,"transcriptCards":transcript_cards}),
                     ReadKind::Watch { navigation: 0 },
                     false,
                 )?;
@@ -1526,7 +1536,7 @@ impl App {
             (
                 NavigationTarget::Live { saw_sync: false },
                 "watch",
-                json!({"threadId":a.thread}),
+                json!({"threadId":a.thread,"transcriptCards":flag(&a.hello["features"], "transcriptCards")}),
                 ReadKind::Watch { navigation: token },
             )
         };
@@ -1678,90 +1688,6 @@ impl App {
             }
         })
     }
-    fn transcript_messages(&mut self) -> Arc<[ui::MessageView]> {
-        let Some((active, snapshot)) = self.active.as_ref().and_then(|active| {
-            active
-                .projection
-                .snapshot()
-                .map(|snapshot| (active, snapshot))
-        }) else {
-            self.transcript_revision = None;
-            self.transcript_messages = Arc::default();
-            return self.transcript_messages.clone();
-        };
-        let revision = (active.generation, active.projection.epoch());
-        if self.transcript_revision == Some(revision) {
-            return self.transcript_messages.clone();
-        }
-        let previous: HashMap<_, _> = self
-            .transcript_messages
-            .iter()
-            .map(|item| (item.key.as_str(), item))
-            .collect();
-        self.transcript_messages = snapshot
-            .items
-            .iter()
-            .map(|row| {
-                let key = workspace::transcript_key(
-                    active.profile,
-                    &active.thread,
-                    active.generation,
-                    &row.key,
-                );
-                let role = match row.kind.as_str() {
-                    "user_message" => "You",
-                    "assistant_message" if row.source_thread_id == active.thread => {
-                        match snapshot.metadata["lineage"]["relationshipToParent"].as_str() {
-                            Some("subagent") => "Subagent",
-                            Some("fork") => "Agent · fork",
-                            _ => "Agent",
-                        }
-                    }
-                    "assistant_message" => "Agent",
-                    "tool" | "tool_call" | "tool_result" => "Tool",
-                    other => other,
-                };
-                let (text, revision) = previous
-                    .get(key.as_str())
-                    .filter(|item| item.text.as_ref() == row.text)
-                    .map_or_else(
-                        || {
-                            (
-                                Arc::from(row.text.as_str()),
-                                Arc::from(crate::reports::content_revision(&row.text)),
-                            )
-                        },
-                        |item| (item.text.clone(), item.revision.clone()),
-                    );
-                ui::MessageView {
-                    key,
-                    role: role.to_owned(),
-                    time: row
-                        .extra
-                        .get("recordedAt")
-                        .and_then(Value::as_str)
-                        .and_then(|at| {
-                            time::OffsetDateTime::parse(
-                                at,
-                                &time::format_description::well_known::Rfc3339,
-                            )
-                            .ok()
-                        })
-                        .map(|at| {
-                            let at = at.to_offset(time::UtcOffset::UTC);
-                            format!("{:02}:{:02}Z", at.hour(), at.minute())
-                        }),
-                    text,
-                    revision,
-                    streaming: row.streaming,
-                    truncated: row.truncated,
-                }
-            })
-            .collect();
-        self.transcript_revision = Some(revision);
-        self.transcript_messages.clone()
-    }
-
     fn view(&mut self) -> ui::View {
         let messages = self.transcript_messages();
         let metadata = self.metadata();
@@ -1832,6 +1758,21 @@ impl App {
             loading: self.hosts.iter().any(|host| host.loading),
             lane: self.lane.clone(),
             rows: Arc::clone(&self.browse.rows),
+            browse_incomplete: self
+                .hosts
+                .iter()
+                .any(|host| host.windowed || host.page.more),
+            environments: self
+                .environments
+                .iter()
+                .zip(&self.hosts)
+                .map(|(env, host)| {
+                    (
+                        env.label.clone(),
+                        host.error.is_empty() && !host.page.observed_at.is_empty(),
+                    )
+                })
+                .collect(),
             selected,
             messages,
             transcript_scroll: self.transcript_scroll,

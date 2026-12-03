@@ -6,7 +6,7 @@ import { activityPage } from './activity.mjs';
 const ACTIVE = new Set(['preparing', 'starting', 'running', 'waiting']);
 export const FEATURES = Object.freeze({ modelCatalog: true, modelSelection: true,
   messageModelOverride: true, launchModelSelection: true, runtimeDetails: true, threadNavigation: true,
-  activity: true, activityInspection: true });
+  activity: true, activityInspection: true, transcriptCards: true });
 
 export function selection(value) {
   requireThat(value && typeof value === 'object' && !Array.isArray(value), 'Missing model selection.');
@@ -78,8 +78,8 @@ export function runtimeDetails(p) {
     sessionReportedModel: clip(session?.model ?? '', 256).text || null,
   };
 }
-export function modelView(snapshot, threadId, identities) {
-  const result = view(snapshot, threadId), p = snapshot.projection;
+export function modelView(snapshot, threadId, identities, includeCards = true) {
+  const result = view(snapshot, threadId, includeCards), p = snapshot.projection;
   const current = optionalSelection(p.thread.modelSelection);
   return { ...result, activity: activityPage(p.visibleTurnItems, {sequence: snapshot.snapshotSequence,
     cursor: snapshot.historyCursor, hasMore: snapshot.hasMoreHistory}),

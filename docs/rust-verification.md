@@ -1,3 +1,15 @@
+# Launcher and native thread cards
+
+On M1 Pro, all 191 Rust tests passed. Formatting, strict Clippy and rustdoc
+passed. The adapter and script checks passed 271 Node tests and five Python
+tests. The ARM64 release passed 28 synthetic PTY checks.
+
+A terminal fixture opened the launcher at 112 columns, resized to 50 with
+keyboard help open, found a thread by fuzzy search and expanded its command
+output in place. The same suite exercised draft recovery and native request
+controls. Render tests checked sheet boundaries at 40, 65 and 120 columns.
+Installed Rex and ttyd sessions were outside this verification run.
+
 # Browse, transcript and input
 
 On M1 Pro, formatting, strict Clippy, rustdoc and all 177 Rust tests passed.

@@ -144,3 +144,19 @@ test('Browse ranks verified pinned hub targets before pagination', () => {
   assert.equal(second.nextCursor, null);
   assert.equal(new Set([...ids(first), ...ids(second)]).size, data.threads.length);
 });
+
+test('dashboard admits active agents and current requests before pin overflow', () => {
+  const pins = Array.from({length: 205}, (_, index) => ({
+    ...thread(`pin-${index}`), pinnedAt: '2026-10-22T12:00:00Z', pinOrderKey: String(index),
+  }));
+  const current = new Date().toISOString();
+  const old = '2000-01-01T00:00:00Z';
+  const ask = (id, createdAt) => ({...thread(id), createdAt, updatedAt: current,
+    pendingRuntimeRequest: {id: 'request-' + id, kind: 'approval', createdAt}});
+  const agent = {...thread('running'), status: 'running', activeRunId: 'run'};
+  const data = shell([...pins, ask('old', old), ask('fresh', current), agent]);
+  const options = {lifecycle: 'all', includeChildren: true, browsePriority: true, dashboardPriority: true, limit: 3};
+  const page = threadList(data, '', options);
+  assert.deepEqual(ids(page), ['fresh', 'running', 'pin-0']);
+  assert.equal(page.nextCursor, 3);
+});

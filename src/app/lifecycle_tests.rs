@@ -2992,3 +2992,42 @@ fn navigator_action_keeps_its_painted_source_after_rows_reorder() {
         .unwrap();
     assert_eq!(fixture.app.active.as_ref().unwrap().profile, 1);
 }
+
+#[test]
+fn live_offer_outside_the_transcript_page_opens_the_exact_review() {
+    let mut fixture = Fixture::new(0);
+    fixture.open_thread(0, "thread-question");
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    fixture.app.populate_surface(&mut surface);
+    let view = fixture.app.view();
+    let ids: Vec<_> = view
+        .messages
+        .iter()
+        .filter_map(|row| row.card.as_ref()?.request_id.as_deref())
+        .collect();
+    assert_eq!(ids, ["request-question"]);
+    fixture
+        .app
+        .surface_action(
+            crate::slt_ui::Action::ReviewRequest(ids[0].into()),
+            &mut surface,
+        )
+        .unwrap();
+    let edit = fixture.app.request_edit.as_ref().unwrap();
+    assert_eq!(edit.request["id"], "request-question");
+    assert!(
+        fixture.app.state.snapshot()["pending"]
+            .as_object()
+            .is_none_or(|records| records.is_empty())
+    );
+    fixture.open_thread(1, "thread-question");
+    assert!(
+        fixture
+            .app
+            .surface_action(
+                crate::slt_ui::Action::ReviewRequest(ids[0].into()),
+                &mut surface
+            )
+            .is_err()
+    );
+}

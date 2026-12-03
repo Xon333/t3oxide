@@ -36,7 +36,9 @@ function update(server, i, sequence, text) {
 // It deliberately returns large complete-turn pages, as the real endpoint can.
 function historySource(server, rows) {
   server.http = async path => {
-    const cursor = JSON.parse(Buffer.from(new URL(path,'http://fixture').searchParams.get('cursor'),'base64url'));
+    const params = new URL(path,'http://fixture').searchParams;
+    assert.notEqual(params.get('view'), 'conversation', 'T3 filters tools and file changes out of conversation history');
+    const cursor = JSON.parse(Buffer.from(params.get('cursor'),'base64url'));
     const at = rows.findIndex(r=>r.sourceThreadId===cursor.st && r.sourceItemId===cursor.si);
     assert.ok(at>=0, 'anchor must reference a row retained by the source');
     return {snapshotSequence:10,items:rows.slice(0,at),nextCursor:null,hasMoreHistory:false};
@@ -263,4 +265,123 @@ test('stream updates carry provided native run identity without changing row ide
   event(14, {runId:'bad\nrun'});
   assert.equal(server.current.items[0].runId, undefined);
   server.close();
+});
+
+
+// The pinned T3 contracts put display fields on the turn item and identity
+// and position on the projected row. This fixture has the same boundaries.
+function nativeRow(position, type, fields, source = 'thread-a') {
+  const id = 'native-' + position;
+  const at = '2026-10-24T10:00:00Z';
+  return {position, sourceThreadId:source, sourceItemId:id, visibility:source === 'thread-a' ? 'local' : 'inherited',
+    item:{id, type, threadId:source, runId:'run-native', ordinal:position,
+      nodeId:null, providerThreadId:null, providerTurnId:null, nativeItemRef:null, parentItemId:null,
+      startedAt:at, completedAt:null, updatedAt:at, status:'running', title:null, ...fields}};
+}
+
+test('native snapshots preserve card classes, exact source and readable prose',()=>{
+  const questionId = 'runtime-request:thread-a:question-1';
+  const rows = [
+    nativeRow(0, 'assistant_message', {messageId:'m0', text:'I linked a PR. Rollover is next.'}),
+    nativeRow(1, 'command_execution', {input:'npm test', outputOmitted:true}, 'parent'),
+    nativeRow(2, 'dynamic_tool', {toolName:'t3-code-thread_opencode2-adapter_delegate_task',
+      input:{title:'Review pagination', target:{model:'review-model'}, task:'Review fixture\nKeep source IDs'},
+      output:{taskId:'task-7', threadId:'child-7'}, outputOmitted:true}),
+    nativeRow(3, 'subagent', {subagentId:'agent-7', childThreadId:'child-7',
+      origin:'app_owned', prompt:'Review fixture', progress:'Checking', result:'First result\nSecond result'}),
+    nativeRow(4, 'user_input_request', {requestId:questionId,
+      questions:[{id:'pick', header:'Pick scope', question:'Which workspace?', options:[]}],
+      questionAnswer:{answers:['PRIVATE_ANSWER']}}),
+    nativeRow(5, 'approval_request', {requestId:'approval-1', requestKind:'command',
+      prompt:'Run checks?', reason:'Check the build'}),
+    nativeRow(6, 'handoff', {contextHandoffId:'handoff-1', toModel:'new-model', strategy:'full_thread_summary'}),
+    nativeRow(7, 'dynamic_tool', {toolName:'mcp__t3_code__link_pull_request',
+      input:{url:'https://github.com/acme/repo/pull/42?signed=PRIVATE_TOKEN'}}),
+    nativeRow(8, 'file_change', {fileName:'src/app.js', additions:2, deletions:1,
+      changes:[{operation:'move', oldPath:'src/old.js', path:'src/app.js'}], diffStr:'-old\n+new'}),
+    nativeRow(9, 'system_notice', {message:'PR and handoff receipt'}),
+    nativeRow(10, 'dynamic_tool', {toolName:'weather.link_pull_request', input:{query:'PR outlook'}}),
+    nativeRow(11, 'secret_request', {title:'PRIVATE_TITLE', reason:'PRIVATE_REASON', label:'PRIVATE_LABEL', secretStatus:'saved'}),
+    nativeRow(12, 'dynamic_tool', {toolName:'mcp__t3_code__request_secret',
+      title:'PRIVATE_TOOL_TITLE', input:{value:'PRIVATE_INPUT'}, output:[{type:'text',text:'PRIVATE_REF'}]}),
+    nativeRow(13, 'dynamic_tool', {toolName:'mcp__t3_code__pull_request_read',
+      input:{number:42, include:['diff']}, output:{diff:{patch:'-one\n+two'}}}),
+    nativeRow(14, 'reasoning', {text:'PRIVATE_REASONING'}),
+  ];
+  const sample = snapshot(rows);
+  sample.projection.subagents = [{id:'agent-7',threadId:'thread-a',title:'Review',model:'child-model'}];
+  const result = view(sample,'thread-a');
+  assert.deepEqual(result.items.map(r=>r.card?.kind), [undefined,'tool','delegate','delegate',
+    'request','request','rollover','pr','diff',undefined,'tool','request','request','diff']);
+  const [prose, tool, delegate, subagent, question, approval, handoff, pr, diff, notice, , secret, secretTool, prDiff] = result.items;
+  assert.equal(prose.text,'I linked a PR. Rollover is next.');
+  assert.equal(notice.text,'PR and handoff receipt');
+  assert.deepEqual([tool.key, tool.sourceThreadId, tool.runId, tool.position], ['parent/native-1','parent','run-native',1]);
+  assert.equal(tool.text,'npm test');
+  assert.equal(tool.truncated,true);
+  assert.equal(delegate.card.title,'Review pagination · review-model');
+  assert.match(delegate.text,/Review fixture\nKeep source IDs/);
+  assert.match(delegate.text,/Task: task-7\nThread: child-7/);
+  assert.equal(subagent.card.title,'Review · child-model');
+  assert.match(subagent.text,/First result\nSecond result$/);
+  assert.equal(question.card.requestId,questionId);
+  assert.equal(question.text,'Pick scope\nWhich workspace?');
+  assert.equal(approval.card.requestId,'approval-1');
+  assert.equal(approval.text,'Run checks?\nCheck the build');
+  assert.match(handoff.text,/new-model/);
+  assert.equal(pr.text,'https://github.com/acme/repo/pull/42');
+  assert.match(diff.text,/-old\n\+new$/);
+  assert.equal(secret.card.badge,'saved');
+  assert.equal(secretTool.text,'');
+  assert.equal(prDiff.text,'42\n-one\n+two');
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE_/);
+});
+
+test('native tool deltas carry multiline display input and output within row limits',async()=>{
+  const native = nativeRow(1, 'dynamic_tool', {toolName:'mcp__docs__read_file',
+    input:{path:'README.md', prompt:'First line\nSecond line', config:{token:'PRIVATE_CONFIG'}}});
+  const {server,emitted,subscriptions}=backend([row(0),native]);
+  let refreshes = 0;
+  server.scheduleRefresh = ()=>refreshes++;
+  try {
+    await server.watch('thread-a');
+    subscriptions[0].callback({kind:'synchronized'});
+    let sequence=10;
+    const update = output => subscriptions[0].callback({kind:'event', sequence:++sequence,
+      event:{type:'turn-item.updated', threadId:'thread-a', payload:{...native.item, status:'completed', output}}});
+    update({content:[{type:'text',text:'First output\nSecond output'},{type:'text',text:'Third output'}],
+      credentials:{token:'PRIVATE_TOKEN'}});
+    server.flushView();
+    assert.equal(emitted.at(-1).event,'delta');
+    const [updated] = emitted.at(-1).data.upserts;
+    assert.equal(updated.key,'thread-a/native-1');
+    assert.equal(updated.position,1);
+    assert.equal(updated.card.badge,'completed');
+    assert.equal(updated.card.summary,'README.md');
+    assert.equal(updated.text,'README.md\nFirst line\nSecond line\nFirst output\nSecond output\nThird output');
+    assert.doesNotMatch(JSON.stringify(emitted),/PRIVATE_/);
+    update('🙂'.repeat(LIMIT.text));
+    server.flushView();
+    const [large] = emitted.at(-1).data.upserts;
+    assert.equal(large.truncated,true);
+    assert.ok(Buffer.byteLength(large.text)<=LIMIT.text);
+    assert.ok(!large.text.includes('\ufffd'));
+    assert.equal(refreshes,0);
+  } finally {server.close();}
+});
+
+test('native tool bursts remain pageable with prose, diffs and inherited source keys',async()=>{
+  const rows = [row(0), ...Array.from({length:100},(_,i)=>nativeRow(i+1, 'command_execution',
+    {input:'check fixture ' + i, outputOmitted:true}, i < 50 ? 'parent' : 'thread-a')),
+    nativeRow(101,'file_change',{fileName:'README.md',additions:1}), row(102)];
+  const {server}=backend(rows);
+  try {
+    await server.watch('thread-a');
+    historySource(server,rows);
+    assert.equal(server.current.items.at(-2).card.kind,'diff');
+    assert.equal(server.current.items.at(-1).text,'Row 102');
+    const seen = await collectPages(server);
+    assert.deepEqual(seen,rows.map(r=>r.sourceItemId));
+    assert.equal(server.current.items.find(r=>r.itemId==='native-1').key,'parent/native-1');
+  } finally {server.close();}
 });

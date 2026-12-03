@@ -29,13 +29,21 @@ test('ported t3term argument and nested output extraction retain structured tool
   assert.equal(outputText({success:true}),'{"success":true}');
 });
 
-test('activity never consumes message slots, changes readable history or fetches output',()=>{
+test('legacy activity and transcript cards each keep their bounded window',()=>{
   const readable=Array.from({length:30},(_,i)=>({sourceThreadId:'thread',sourceItemId:`message-${i}`,
     item:{id:`message-${i}`,threadId:'thread',type:'assistant_message',text:'message'}}));
-  const without=modelView(snapshot(readable),'thread');
-  const withTools=modelView(snapshot([...readable,...Array.from({length:100},(_,i)=>tool(`tool-${i}`))]),'thread');
-  assert.deepEqual(withTools.items,without.items);
-  assert.equal(withTools.historyCursor,without.historyCursor);
+  const all = snapshot([...readable,...Array.from({length:100},(_,i)=>tool('tool-'+i))]);
+  const legacy = modelView(all, 'thread', undefined, false);
+  const prose = modelView(snapshot(readable), 'thread');
+  assert.deepEqual(legacy.items, prose.items);
+  assert.equal(legacy.historyCursor, prose.historyCursor);
+  assert.equal(legacy.precedingTurn, undefined);
+  const withTools=modelView(all,'thread');
+  assert.equal(withTools.precedingTurn.key, 'thread/message-29');
+  assert.equal(withTools.precedingTurn.text, 'message');
+  assert.equal(withTools.items.length,LIMIT.latestItems);
+  assert.ok(withTools.items.every(row=>row.card?.kind==='tool' && row.truncated));
+  assert.equal(JSON.parse(Buffer.from(withTools.historyCursor,'base64url')).si,'tool-76');
   assert.equal(withTools.activity.items.length,24);
   assert.equal(withTools.activity.total,100);assert.equal(withTools.activity.limited,true);
   assert.ok(Buffer.byteLength(JSON.stringify(withTools.activity.items))<=ACTIVITY_LIMIT.page);

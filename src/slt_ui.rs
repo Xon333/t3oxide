@@ -1,7 +1,10 @@
 //! SLT owns active terminal rendering, widget focus and editor input (A1–A5, B1–B3).
 //! Controller actions retain native source identities; a widget never acknowledges a write.
 
+mod dashboard;
 mod navigation;
+mod overlays;
+mod transcript;
 
 use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES};
 use crate::{
@@ -46,6 +49,7 @@ pub enum Action {
     OpenSource(Source),
     OpenThreadLink(String),
     Command(String),
+    ReviewRequest(String),
     Answer(AttentionItem),
     InspectQuestion(AttentionItem),
     Send,
@@ -73,6 +77,8 @@ pub struct SurfaceState {
     pub(crate) delivery: String,
     pub program_status: Option<::slt::ProgramStatus>,
     navigation: navigation::State,
+    dashboard: dashboard::State,
+    cards: transcript::CardState,
     pub browse_open: bool,
     pub details_open: bool,
     pub pane: crate::rex::PaneView,
@@ -90,6 +96,10 @@ pub struct SurfaceState {
     modal_editor: TextareaState,
     modal_stamp: Option<u64>,
     modal_selected: usize,
+    modal_focus: Option<String>,
+    menu_filter: Option<overlays::MenuFilter>,
+    picker_query_refresh: Option<String>,
+    help: overlays::Help,
     transcript: ScrollState,
     pub(crate) transcript_layout: Option<ui::TranscriptLayout>,
     pub(crate) transcript_jump: Option<(String, String, usize)>,
@@ -100,6 +110,7 @@ pub struct SurfaceState {
     overlay_open: bool,
     pending_transcript_down: Option<usize>,
     modal_scroll: ScrollState,
+    modal_guidance_scroll: ScrollState,
     context_scroll: ScrollState,
     command_selected: usize,
     command_escape: Option<String>,
@@ -120,6 +131,11 @@ impl SurfaceState {
             modal_editor: bounded_editor(),
             ..Self::default()
         }
+    }
+
+    /// Open the local keyboard reference without replacing the controller dialog.
+    pub(crate) fn show_help(&mut self) {
+        self.help.open();
     }
 
     pub(crate) fn modal_read_offset(&self) -> Option<usize> {
@@ -170,9 +186,20 @@ pub fn draw(
         state.pending_transcript_down = None;
         state.command_escape = None;
         state.command_open = false;
+        state.help = overlays::Help::default();
+        state.modal_focus = None;
+        state.menu_filter = None;
+        state.picker_query_refresh = None;
         ctx.focus_by_name("composer");
         ctx.request_frame();
     }
+    let dashboard = state.pane == crate::rex::PaneView::Conversation
+        && state.active_key.is_empty()
+        && view.lane == "Browse";
+    let has_composer =
+        state.pane == crate::rex::PaneView::Conversation && state.writable && !dashboard;
+    overlays::help_key(ctx, &mut state.help);
+    let showing_help = state.help.is_open();
     sync_editor(&mut state.composer, composer);
     if modal.is_none() && !state.active_key.is_empty() {
         let copy_draft = KeyModifiers(KeyModifiers::CONTROL.0 | KeyModifiers::ALT.0);
@@ -214,8 +241,11 @@ pub fn draw(
         .viewport
         .replace(geometry)
         .is_some_and(|old| old != geometry);
-    let overlay =
-        modal.is_some() || state.browse_open || state.details_open || state.attention_mode;
+    let overlay = showing_help
+        || modal.is_some()
+        || state.browse_open
+        || state.details_open
+        || state.attention_mode;
     let closed_modal = std::mem::replace(&mut state.overlay_open, overlay) && !overlay;
     let modal_focus_ready = std::mem::replace(&mut state.restore_modal_focus, closed_modal);
     let restore_focus = ((resized || modal_focus_ready) && !source_changed)
@@ -232,6 +262,9 @@ pub fn draw(
         let layout = ctx.container().w(width).h(height).bg(background);
         layout.col(|ctx| {
             match state.pane {
+                PaneView::Conversation if dashboard => {
+                    dashboard::draw(ctx, view, state, &mut actions);
+                }
                 PaneView::Browse => {
                     navigation::draw_navigator(ctx, view, state, width, height, &mut actions)
                 }
@@ -266,7 +299,7 @@ pub fn draw(
                                         actions.push(Action::Command("palette".into()));
                                     }
                                 });
-                                draw_transcript(ctx, view, state);
+                                transcript::draw_transcript(ctx, view, state, &mut actions);
                                 if state.writable {
                                     if height >= 12 {
                                         ctx.container().h(1).col(|_| {});
@@ -294,9 +327,15 @@ pub fn draw(
             }
         });
     });
-    if let Some(modal) = modal {
-        draw_modal(ctx, modal, modal_editor, state, &mut actions);
+    if showing_help {
+        overlays::draw_help(ctx, &mut state.help, has_composer);
+    } else if let Some(modal) = modal {
+        overlays::draw_modal(ctx, modal, modal_editor, state, &mut actions);
     } else {
+        let resume_sheet = state.help.take_resume() && state.modal_stamp.is_none();
+        let sheet_focus = state.modal_focus.take();
+        state.menu_filter = None;
+        state.picker_query_refresh = None;
         state.modal_stamp = None;
         if state.browse_open {
             ctx.modal(|ctx| {
@@ -332,8 +371,26 @@ pub fn draw(
                 });
             });
         }
+        if overlay {
+            if let Some(name) = sheet_focus.filter(|name| {
+                resume_sheet
+                    && match name.as_str() {
+                        "navigator" => state.browse_open,
+                        "details" => state.details_open,
+                        "attention-list" | "attention-content" => state.attention_mode,
+                        _ => false,
+                    }
+            }) {
+                ctx.focus_by_name(&name);
+                ctx.request_frame();
+            }
+            state.modal_focus = ctx.focused_name().map(str::to_owned);
+        }
     }
-    global_actions(ctx, overlay, state, &mut actions);
+    global_actions(ctx, overlay, showing_help, state, &mut actions);
+    if showing_help && !state.help.is_open() {
+        ctx.request_frame();
+    }
     if !overlay {
         if source_changed && state.pane == crate::rex::PaneView::Conversation {
             ctx.focus_by_name("composer");
@@ -441,282 +498,6 @@ fn choice_row_content(
         draw(ctx);
     })
     .clicked
-}
-
-fn draw_transcript(ctx: &mut Context, view: &ui::View, state: &mut SurfaceState) {
-    let pane_inner_width = pane_width(ctx.width(), state).saturating_sub(TRANSCRIPT_INSET);
-    let geometry = reports::Geometry {
-        width: pane_inner_width
-            .saturating_sub(MESSAGE_INSET)
-            .clamp(1, MESSAGE_WIDTH),
-        height: ctx.height().saturating_sub(14).max(3),
-    };
-    if view.messages.is_empty() {
-        ctx.container().grow(1).px(1).col(|ctx| {
-            ctx.register_focusable_named("transcript");
-            ctx.register_focusable();
-            if state.active_key.is_empty() {
-                ctx.text("Open a conversation to start.").dim();
-            } else if view.status.is_empty() {
-                ctx.text("No messages yet").dim();
-            } else {
-                ctx.text(&view.status).dim().truncate();
-            }
-        });
-        return;
-    }
-    if state.controller_scroll != Some((view.transcript_scroll, view.follow)) {
-        state.transcript.offset = if view.follow {
-            usize::MAX
-        } else {
-            view.transcript_scroll
-        };
-    }
-    let group = format!("t3oxide.transcript:{}", state.active_key);
-    let measured = ctx.measured_layout_rect(&group);
-    let same_width = measured.is_some_and(|rect| rect.width == pane_width(ctx.width(), state));
-    let items: Option<Vec<_>> = measured.and_then(|viewport| {
-        view.messages
-            .iter()
-            .map(|message| {
-                let rect = ctx.measured_layout_rect(&transcript_message_group(message))?;
-                Some((
-                    message.key.clone(),
-                    rect.y.saturating_sub(viewport.y + 1) as usize,
-                    rect.height as usize,
-                ))
-            })
-            .collect()
-    });
-    let jump = state
-        .transcript_jump
-        .as_ref()
-        .and_then(|(key, revision, inner)| {
-            let message = view.messages.iter().find(|message| {
-                &message.key == key && message_revision(message).as_ref() == revision
-            })?;
-            let (_, offset, height) = items
-                .as_ref()?
-                .iter()
-                .find(|(id, _, _)| id == &message.key)?;
-            Some(offset.saturating_add((*inner).min(height.saturating_sub(1))))
-        });
-    let mut jumped = false;
-    let mut keyboard_scrolled = false;
-    let mut keyboard_down = false;
-    let before_binding = state.transcript.offset;
-    let wheel_down = !ctx.is_disabled()
-        && state.controller_scroll.is_some()
-        && measured.is_some_and(|rect| {
-            ctx.events().any(|event| {
-                matches!(event,
-                slt::Event::Mouse(mouse) if mouse.kind == slt::MouseKind::ScrollDown
-                    && rect.contains(mouse.x, mouse.y))
-            })
-        });
-    let down_origin = if wheel_down {
-        Some(before_binding)
-    } else {
-        state.pending_transcript_down.take()
-    };
-    state.transcript.follow_focus = false;
-    state.transcript.stick_to_bottom = view.follow && state.transcript_jump.is_none();
-    ctx.group(&group).grow(1).col(|ctx| {
-        let focused = ctx.register_focusable_named("transcript");
-        // An old focus slot cannot scroll a replacement source or stale geometry.
-        let keys: Vec<_> = ctx
-            .key_presses_when(focused && state.controller_scroll.is_some())
-            .filter(|(_, key)| {
-                key.modifiers == KeyModifiers::NONE
-                    && matches!(
-                        key.code,
-                        KeyCode::Up | KeyCode::Down | KeyCode::PageUp | KeyCode::PageDown
-                    )
-            })
-            .map(|(index, key)| (index, key.code.clone()))
-            .collect();
-        for (index, code) in keys {
-            state.transcript.offset = state.transcript.offset.min(state.transcript.max_offset());
-            let page = (state.transcript.viewport_height() as usize).max(1);
-            match code {
-                KeyCode::Up => state.transcript.scroll_up(1),
-                KeyCode::Down => state.transcript.scroll_down(1),
-                KeyCode::PageUp => state.transcript.scroll_up(page),
-                KeyCode::PageDown => state.transcript.scroll_down(page),
-                _ => unreachable!("filtered transcript navigation key"),
-            }
-            keyboard_scrolled = true;
-            keyboard_down = matches!(code, KeyCode::Down | KeyCode::PageDown);
-            state.transcript.stick_to_bottom = false;
-            ctx.consume_event(index);
-            ctx.request_frame();
-        }
-        let mut viewport = ctx.scrollable(&mut state.transcript);
-        // Bind first so SLT can accept deferred adjustments and fresh bounds.
-        // Then the explicit, source-qualified jump overrides that accepted offset.
-        if let Some(target) = jump
-            && state.transcript.viewport_height() > 0
-        {
-            state.transcript.offset = target.min(state.transcript.max_offset());
-            viewport = viewport.scroll_offset(state.transcript.offset as u32);
-            jumped = true;
-        }
-        // Preserve measured row heights for offscreen items. Two viewports
-        // of overscan cover wheel and page-key changes while SLT binds the
-        // new scroll offset. Width changes and exact reading jumps reflow.
-        let visible = state.transcript.viewport_height() as usize;
-        let offset = state.transcript.offset.min(state.transcript.max_offset());
-        let head = offset.saturating_sub(visible.saturating_mul(2));
-        let tail = offset.saturating_add(visible.saturating_mul(3));
-        let may_skip = same_width && visible > 0 && state.transcript_jump.is_none();
-        viewport
-            .grow(1)
-            .border(Border::Single)
-            .border_sides(BorderSides {
-                top: true,
-                ..BorderSides::none()
-            })
-            .px(TRANSCRIPT_INSET / 2)
-            .col(|ctx| {
-                let mut last_role = None;
-                for message in view.messages.iter() {
-                    let group = transcript_message_group(message);
-                    let starts_turn = last_role != Some(message.role.as_str());
-                    let turn_gap = starts_turn && last_role.is_some();
-                    last_role = Some(&message.role);
-                    if may_skip
-                        && let Some(viewport) = measured
-                        && let Some(rect) = ctx.measured_layout_rect(&group)
-                    {
-                        let top = rect.y.saturating_sub(viewport.y + 1) as usize;
-                        if top.saturating_add(rect.height as usize) <= head || top >= tail {
-                            ctx.group(&group).h(rect.height).col(|_| {});
-                            continue;
-                        }
-                    }
-                    ctx.group(&group).col(|ctx| {
-                        if turn_gap {
-                            ctx.text(" ");
-                        }
-                        draw_message(ctx, message, starts_turn, state, geometry, pane_inner_width);
-                    });
-                }
-            });
-    });
-    if let (Some(items), Some(rect)) = (items, measured)
-        && state.transcript.viewport_height() > 0
-    {
-        let top = state.transcript.offset;
-        let max = state.transcript.max_offset();
-        let followed_down =
-            keyboard_down && top > before_binding || down_origin.is_some_and(|origin| top > origin);
-        let follow = !jumped
-            && state.transcript_jump.is_none()
-            && top == max
-            && (view.follow && !keyboard_scrolled || followed_down);
-        state.pending_transcript_down = if wheel_down && top == before_binding {
-            Some(before_binding)
-        } else {
-            None
-        };
-        // Feedback describes accepted state, so the next controller frame does
-        // not rewrite SLT's pending adjustment with its previous input tuple.
-        state.controller_scroll = Some((top, follow));
-        state.transcript_layout = Some(ui::TranscriptLayout {
-            items,
-            top,
-            follow,
-            #[cfg(test)]
-            visible: state.transcript.viewport_height() as usize,
-            max,
-            width: u16::try_from(rect.width.saturating_sub(TRANSCRIPT_INSET)).unwrap_or(u16::MAX),
-        });
-        if jumped {
-            state.transcript_jump = None;
-            ctx.request_frame();
-        }
-    } else {
-        ctx.request_frame();
-    }
-}
-
-fn draw_message(
-    ctx: &mut Context,
-    message: &ui::MessageView,
-    starts_turn: bool,
-    state: &mut SurfaceState,
-    mut geometry: reports::Geometry,
-    pane_inner_width: u32,
-) {
-    let mut theme = *ctx.theme();
-    let you = message.role == "You";
-    let role_color = match message.role.as_str() {
-        "You" => theme.primary,
-        "Agent" | "Agent · fork" | "Subagent" => theme.accent,
-        _ => theme.text_dim,
-    };
-    let mut frame = ctx
-        .container()
-        .w(geometry.width + MESSAGE_INSET)
-        .border(if you { Border::Inset } else { Border::Thick })
-        .border_sides(BorderSides {
-            left: true,
-            ..BorderSides::none()
-        })
-        .border_fg(role_color)
-        .pl(1);
-    if you {
-        let card_width =
-            (geometry.width + MESSAGE_INSET + CARD_RIGHT_PADDING).min(pane_inner_width);
-        geometry.width = card_width
-            .saturating_sub(MESSAGE_INSET + CARD_RIGHT_PADDING)
-            .max(1);
-        theme.text = theme.surface_text;
-        frame = frame
-            .w(card_width)
-            .pr(CARD_RIGHT_PADDING)
-            .content_bg(theme.surface)
-            .theme(theme);
-    }
-    frame.col(|ctx| {
-        if starts_turn || message.time.is_some() {
-            ctx.row(|ctx| {
-                if starts_turn {
-                    ctx.text(&message.role).fg(role_color).bold();
-                }
-                if let Some(time) = &message.time {
-                    ctx.text(format!(" {time}")).fg(theme.text_dim).dim();
-                }
-            });
-        }
-        let revision = message_revision(message);
-        state
-            .reports
-            .draw(ctx, &message.key, &revision, &message.text, geometry);
-        if message.truncated {
-            ctx.text("Excerpt").dim();
-        }
-        if message.streaming {
-            ctx.spinner(&state.spinner);
-        }
-    });
-}
-
-fn message_revision(message: &ui::MessageView) -> std::borrow::Cow<'_, str> {
-    if message.revision.is_empty() {
-        // Small standalone render fixtures can omit the controller's cached revision.
-        std::borrow::Cow::Owned(reports::content_revision(&message.text))
-    } else {
-        std::borrow::Cow::Borrowed(&message.revision)
-    }
-}
-
-fn transcript_message_group(message: &ui::MessageView) -> String {
-    format!(
-        "t3oxide.message:{}:{}",
-        message.key,
-        message_revision(message)
-    )
 }
 
 // Adapted from t1code responsiveLayout.ts (MIT). Preserve conversation space first.
@@ -941,254 +722,6 @@ fn elide(text: &str, width: usize) -> String {
     out
 }
 
-fn draw_modal(
-    ctx: &mut Context,
-    modal: &ui::Modal,
-    text: &mut String,
-    state: &mut SurfaceState,
-    actions: &mut Vec<Action>,
-) {
-    sync_editor(&mut state.modal_editor, text);
-    let layout_changed = state.modal_stamp != Some(modal.action_stamp);
-    if layout_changed {
-        state.modal_selected = modal.selected.min(modal.items.len().saturating_sub(1));
-        state.modal_scroll = ScrollState::new();
-        state.modal_scroll.offset = modal.scroll;
-        ctx.request_frame();
-    }
-    let searchable = modal.editor
-        && matches!(
-            modal.title.as_str(),
-            "Actions" | "Switch" | "Commands" | "Conversations"
-        );
-    let single_line = !modal.multiline;
-    // Codex OSS TUI uses a fixed result budget with a full-width selected row.
-    let width = ctx
-        .width()
-        .saturating_sub(4)
-        .clamp(1, if searchable { 88 } else { 76 });
-    let height = ctx.height().saturating_sub(2).max(1);
-    let editor_rows = if single_line {
-        1
-    } else {
-        3.min(height.saturating_sub(6).max(1))
-    };
-    let reserved = 4 + if modal.editor {
-        editor_rows + u32::from(!searchable)
-    } else {
-        0
-    };
-    let body_height = height.saturating_sub(reserved).max(1);
-    ctx.modal(|ctx| {
-        let background = ctx.theme().bg;
-        ctx.group("t3oxide.modal")
-            .bg(background)
-            .w(width)
-            .max_h(height)
-            .border(Border::Rounded)
-            .px(1)
-            .col(|ctx| {
-                ctx.row(|ctx| {
-                    ctx.text(&modal.title).bold().grow(1);
-                    if control(ctx, "×") && !layout_changed {
-                        actions.push(Action::CloseModal);
-                    }
-                });
-                if modal.editor {
-                    let focused = ctx.register_focusable_named("modal-editor");
-                    let mut editor_actions = Vec::new();
-                    palette_keys(
-                        ctx,
-                        focused && (!layout_changed || searchable),
-                        searchable,
-                        modal,
-                        state,
-                        &mut editor_actions,
-                    );
-                    if single_line && !searchable && !layout_changed {
-                        let submits: Vec<_> = ctx
-                            .key_presses_when(focused)
-                            .filter(|(_, key)| {
-                                key.code == KeyCode::Enter && key.modifiers == KeyModifiers::NONE
-                            })
-                            .map(|(i, _)| i)
-                            .collect();
-                        for i in submits {
-                            ctx.consume_event(i);
-                            actions.push(Action::ModalSubmit);
-                        }
-                    }
-                    if ctx
-                        .disabled(layout_changed && !searchable, |ctx| {
-                            ctx.textarea(&mut state.modal_editor, editor_rows)
-                        })
-                        .changed
-                    {
-                        *text = state.modal_editor.value();
-                        actions.push(Action::ModalEditChanged);
-                        if searchable {
-                            state.modal_selected = 0;
-                            for action in &mut editor_actions {
-                                if let Action::ModalChoice(index) = action {
-                                    *index = 0;
-                                }
-                            }
-                        }
-                    }
-                    if state.modal_editor.take_limit_rejection() {
-                        actions.push(Action::EditorLimitReached);
-                    }
-                    actions.extend(editor_actions);
-                }
-                let body_focused = ctx.register_focusable_named("modal-body");
-                ctx.register_focusable();
-                state.modal_scroll.follow_focus = !body_focused;
-                let selection_before = state.modal_selected;
-                let activate =
-                    !modal.editor && !layout_changed && modal_menu_keys(ctx, modal, state);
-                let selection_moved = selection_before != state.modal_selected;
-                ctx.scrollable(&mut state.modal_scroll)
-                    .max_h(body_height)
-                    .col(|ctx| {
-                        if !modal.description.is_empty() {
-                            ctx.text(&modal.description).wrap().dim();
-                        }
-                        if !modal.detail.is_empty() {
-                            reports::draw_markdown(ctx, &modal.detail, width.saturating_sub(4));
-                        }
-                        let limit = if searchable {
-                            body_height.saturating_sub(1).clamp(1, 8) as usize
-                        } else {
-                            modal.items.len()
-                        };
-                        let start = if searchable {
-                            state.modal_selected.saturating_add(1).saturating_sub(limit)
-                        } else {
-                            0
-                        };
-                        for (index, item) in modal.items.iter().enumerate().skip(start).take(limit)
-                        {
-                            let name = format!("modal-choice:{}:{index}", modal.action_stamp);
-                            if !searchable {
-                                let focused = ctx.register_focusable_named(&name);
-                                ctx.register_focusable();
-                                if focused && !selection_moved {
-                                    state.modal_selected = index;
-                                }
-                            }
-                            let selected = index == state.modal_selected;
-                            let label = if item.checked {
-                                format!("✓ {}", item.label)
-                            } else {
-                                item.label.clone()
-                            };
-                            if choice_row(ctx, &name, &label, width.saturating_sub(4), selected)
-                                && !layout_changed
-                            {
-                                actions.push(Action::ModalChoice(index));
-                            }
-                            if selected && !item.description.is_empty() {
-                                ctx.text(&item.description).dim().truncate();
-                            }
-                        }
-                        if searchable && modal.items.is_empty() {
-                            ctx.text("No matches").dim();
-                        }
-                    });
-                if activate {
-                    actions.push(Action::ModalChoice(state.modal_selected));
-                }
-                if modal.editor && !searchable && control(ctx, "Continue") && !layout_changed {
-                    actions.push(Action::ModalSubmit);
-                }
-                if !modal.footer.is_empty() {
-                    ctx.text(&modal.footer).dim().truncate();
-                }
-            });
-    });
-    if layout_changed {
-        state.modal_stamp = Some(modal.action_stamp);
-        if modal.editor {
-            ctx.focus_by_name("modal-editor");
-        } else if modal.items.is_empty() {
-            ctx.focus_by_name("modal-body");
-        } else {
-            ctx.focus_by_name(&format!(
-                "modal-choice:{}:{}",
-                modal.action_stamp, state.modal_selected
-            ));
-        }
-    }
-}
-
-fn modal_menu_keys(ctx: &mut Context, modal: &ui::Modal, state: &mut SurfaceState) -> bool {
-    let mut activate = false;
-    let mut consumed = Vec::new();
-    let old = state.modal_selected;
-    let reading = modal.items.is_empty() || ctx.focused_name() == Some("modal-body");
-    let mut read = false;
-    for (index, key) in ctx.key_presses_when(true) {
-        if key.modifiers != KeyModifiers::NONE {
-            continue;
-        }
-        match key.code {
-            KeyCode::Up if reading => {
-                state.modal_scroll.scroll_up(1);
-                read = true;
-            }
-            KeyCode::Down if reading => {
-                state.modal_scroll.scroll_down(1);
-                read = true;
-            }
-            KeyCode::Up => state.modal_selected = state.modal_selected.saturating_sub(1),
-            KeyCode::Down => {
-                state.modal_selected =
-                    (state.modal_selected + 1).min(modal.items.len().saturating_sub(1))
-            }
-            KeyCode::Home if reading => {
-                state.modal_scroll.set_offset(0);
-                read = true;
-            }
-            KeyCode::End if reading => {
-                state
-                    .modal_scroll
-                    .set_offset(state.modal_scroll.max_offset());
-                read = true;
-            }
-            KeyCode::Home if !modal.items.is_empty() => state.modal_selected = 0,
-            KeyCode::End if !modal.items.is_empty() => state.modal_selected = modal.items.len() - 1,
-            KeyCode::PageUp => {
-                state.modal_scroll.scroll_up(5);
-                read = true;
-            }
-            KeyCode::PageDown => {
-                state.modal_scroll.scroll_down(5);
-                read = true;
-            }
-            KeyCode::Enter if reading || read => {}
-            KeyCode::Enter if !modal.items.is_empty() => activate = true,
-            _ => continue,
-        }
-        consumed.push(index);
-    }
-    for index in consumed {
-        ctx.consume_event(index);
-    }
-    if read {
-        ctx.focus_by_name("modal-body");
-        state.modal_scroll.follow_focus = false;
-        ctx.request_frame();
-    }
-    if old != state.modal_selected {
-        ctx.focus_by_name(&format!(
-            "modal-choice:{}:{}",
-            modal.action_stamp, state.modal_selected
-        ));
-        ctx.request_frame();
-    }
-    activate
-}
-
 // The focused widget owns this key layer before textarea's editing handler.
 fn composer_keys(
     ctx: &mut Context,
@@ -1255,58 +788,10 @@ fn composer_keys(
     }
 }
 
-fn palette_keys(
-    ctx: &mut Context,
-    focused: bool,
-    palette: bool,
-    modal: &ui::Modal,
-    state: &mut SurfaceState,
-    actions: &mut Vec<Action>,
-) {
-    if focused && !palette {
-        let submit: Vec<_> = ctx
-            .key_presses_when(true)
-            .filter(|(_, key)| send_key(&key.code, key.modifiers))
-            .map(|(index, _)| index)
-            .collect();
-        for index in submit {
-            ctx.consume_event(index);
-            actions.push(Action::ModalSubmit);
-        }
-    }
-    if palette && focused {
-        let mut consumed = Vec::new();
-        for (index, key) in ctx.key_presses_when(focused) {
-            match key.code {
-                KeyCode::Enter => {
-                    actions.push(Action::ModalChoice(
-                        state
-                            .modal_selected
-                            .min(modal.items.len().saturating_sub(1)),
-                    ));
-                    consumed.push(index);
-                }
-                KeyCode::Up => {
-                    state.modal_selected = state.modal_selected.saturating_sub(1);
-                    consumed.push(index);
-                }
-                KeyCode::Down => {
-                    state.modal_selected =
-                        (state.modal_selected + 1).min(modal.items.len().saturating_sub(1));
-                    consumed.push(index);
-                }
-                _ => {}
-            }
-        }
-        for index in consumed {
-            ctx.consume_event(index);
-        }
-    }
-}
-
 fn global_actions(
     ctx: &mut Context,
     modal: bool,
+    showing_help: bool,
     state: &mut SurfaceState,
     actions: &mut Vec<Action>,
 ) {
@@ -1320,13 +805,29 @@ fn global_actions(
         let command = control || key.modifiers.contains(KeyModifiers::SUPER);
         let action = match key.code {
             KeyCode::Char('s') if control => Some(Action::Stop),
-            KeyCode::Char('q') if command => Some(Action::Command("quit".into())),
+            KeyCode::Char('q') | KeyCode::Char('w') if command => {
+                Some(Action::Command("quit".into()))
+            }
+            KeyCode::Esc if showing_help => {
+                state.help.close();
+                consumed.push(index);
+                continue;
+            }
+            _ if showing_help => continue,
+            KeyCode::Char('?')
+                if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    && !matches!(ctx.focused_name(), Some("composer" | "modal-editor")) =>
+            {
+                state.show_help();
+                ctx.request_frame();
+                consumed.push(index);
+                continue;
+            }
             KeyCode::Char('p') if command => Some(Action::Command("palette".into())),
             KeyCode::Char('f') if command => Some(Action::Command("search".into())),
             KeyCode::Char('r') if control => Some(Action::Command("refresh".into())),
             KeyCode::Char('y') if control => Some(Action::Command("requests".into())),
             KeyCode::Char('i') if command => Some(Action::Command("details".into())),
-            KeyCode::Char('w') if command => Some(Action::Command("quit".into())),
             KeyCode::Char('t') if control => Some(Action::Command("reviewed".into())),
             KeyCode::F(1) => Some(Action::Command("palette".into())),
             KeyCode::F(2) if !modal => Some(Action::Command("needs-you".into())),
@@ -1877,7 +1378,7 @@ pub(crate) mod tests {
             };
             backend.render(|ctx| {
                 ctx.set_theme(theme);
-                draw_message(
+                transcript::draw_message(
                     ctx,
                     &message,
                     true,
@@ -2072,30 +1573,208 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn modal_clears_underlying_transcript_in_its_entire_rectangle() {
-        let mut backend = slt::TestBackend::new(110, 38);
+    fn overlays_mask_their_exact_sheet_and_keep_the_backdrop_visible() {
+        for (width, height) in [(40, 12), (65, 16), (120, 35)] {
+            let mut backend = slt::TestBackend::new(width, height);
+            let mut state = SurfaceState::new();
+            let fill = "▒".repeat(width as usize);
+            let backdrop_color = slt::Color::Rgb(45, 28, 58);
+            let backdrop = |ctx: &mut Context| {
+                ctx.container()
+                    .w(width)
+                    .h(height)
+                    .bg(backdrop_color)
+                    .col(|ctx| {
+                        for _ in 0..height {
+                            ctx.text(&fill);
+                        }
+                    });
+            };
+            let mut modal_editor = String::new();
+            for (title, editor_open, has_choices) in [
+                ("Actions", true, true),
+                ("Choose model", false, true),
+                ("Confirm change", false, true),
+                ("Review detail", false, false),
+                ("Keyboard shortcuts", false, false),
+            ] {
+                let help = title == "Keyboard shortcuts";
+                let modal = ui::Modal {
+                    title: title.into(),
+                    editor: editor_open,
+                    action_stamp: u64::from(editor_open) + 1,
+                    description: "Review the selected source.".into(),
+                    items: if has_choices {
+                        vec![
+                            ui::ModalItem {
+                                label: "First choice".into(),
+                                ..Default::default()
+                            },
+                            ui::ModalItem {
+                                label: "Second choice".into(),
+                                ..Default::default()
+                            },
+                        ]
+                    } else {
+                        Vec::new()
+                    },
+                    ..ui::Modal::default()
+                };
+                if help {
+                    state.show_help();
+                }
+                let mut rect = None;
+                for _ in 0..3 {
+                    backend.render(|ctx| {
+                        backdrop(ctx);
+                        if help {
+                            overlays::draw_help(ctx, &mut state.help, false);
+                        } else {
+                            overlays::draw_modal(
+                                ctx,
+                                &modal,
+                                &mut modal_editor,
+                                &mut state,
+                                &mut Vec::new(),
+                            );
+                        }
+                        rect = ctx.measured_layout_rect(if help {
+                            "t3oxide.help"
+                        } else {
+                            "t3oxide.modal"
+                        });
+                    });
+                }
+                let rect = rect.expect("overlay has settled geometry");
+                if title == "Confirm change" && width == 120 {
+                    assert!(rect.width < 40, "short confirmation should fit its content");
+                }
+                let mut outside_glyphs = 0;
+                for y in 0..height {
+                    for x in 0..width {
+                        let cell = backend.buffer().get(x, y);
+                        let glyph = cell.symbol.as_str();
+                        if rect.contains(x, y) {
+                            assert_ne!(glyph, "▒", "underlay inside {title} at {x},{y}");
+                        } else {
+                            assert_eq!(glyph, "▒", "missing backdrop outside {title} at {x},{y}");
+                            assert_eq!(
+                                cell.style.bg,
+                                Some(backdrop_color),
+                                "background overflow outside {title} at {x},{y}"
+                            );
+                            outside_glyphs += 1;
+                        }
+                    }
+                }
+                assert!(outside_glyphs > 0, "{title} obscures {width}×{height}");
+            }
+        }
+    }
+
+    #[test]
+    fn help_preserves_draft_and_picker_caret() {
+        let mut backend = slt::TestBackend::new(78, 20);
         let mut state = SurfaceState::new();
-        let view = ui::View {
-            messages: vec![ui::MessageView {
-                key: "underlay".into(),
-                text: (0..40)
-                    .map(|_| "▒".repeat(90))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-                    .into(),
-                ..ui::MessageView::default()
-            }]
-            .into(),
-            ..ui::View::default()
-        };
+        state.active_key = "env/thread".into();
+        let view = ui::View::default();
+        let mut editor = "draft".to_owned();
+        let mut modal_editor = "filter".to_owned();
         let modal = ui::Modal {
-            title: "Opaque modal".into(),
-            detail: "Visible controls".into(),
+            title: "Switch".into(),
+            editor: true,
+            action_stamp: 1,
             ..ui::Modal::default()
         };
+        let mut frame = |ctx: &mut Context, dialog| {
+            draw(
+                ctx,
+                &view,
+                &mut editor,
+                &mut modal_editor,
+                dialog,
+                &mut state,
+            )
+        };
+        for _ in 0..4 {
+            backend.render(|ctx| {
+                ctx.focus_by_name("composer");
+                frame(ctx, None);
+            });
+        }
+        backend.run_with_events(slt::EventBuilder::new().key('?').build(), |ctx| {
+            assert!(matches!(
+                frame(ctx, None).as_slice(),
+                [Action::DraftChanged]
+            ));
+        });
+        for _ in 0..4 {
+            backend.render(|ctx| {
+                frame(ctx, Some(&modal));
+            });
+        }
+        backend.run_with_events(
+            slt::EventBuilder::new().key_code(KeyCode::Left).build(),
+            |ctx| {
+                frame(ctx, Some(&modal));
+            },
+        );
+        backend.run_with_events(
+            slt::EventBuilder::new().key_code(KeyCode::F(8)).build(),
+            |ctx| {
+                assert!(frame(ctx, Some(&modal)).is_empty());
+            },
+        );
+        backend.assert_contains("Keyboard shortcuts");
+        backend.run_with_events(
+            slt::EventBuilder::new()
+                .key_with(KeyCode::Char('s'), KeyModifiers::CONTROL)
+                .build(),
+            |ctx| {
+                assert!(matches!(
+                    frame(ctx, Some(&modal)).as_slice(),
+                    [Action::Stop]
+                ));
+            },
+        );
+        backend.run_with_events(
+            slt::EventBuilder::new().key_code(KeyCode::Esc).build(),
+            |ctx| {
+                assert!(frame(ctx, Some(&modal)).is_empty());
+            },
+        );
+        for _ in 0..4 {
+            backend.render(|ctx| {
+                frame(ctx, Some(&modal));
+            });
+        }
+        backend.run_with_events(slt::EventBuilder::new().key('?').build(), |ctx| {
+            assert!(matches!(
+                frame(ctx, Some(&modal)).as_slice(),
+                [Action::ModalEditChanged]
+            ));
+        });
+        assert_eq!(editor, "draft?");
+        assert_eq!(modal_editor, "filte?r");
+    }
+
+    #[test]
+    fn changed_picker_results_wait_for_their_new_geometry() {
+        let mut backend = slt::TestBackend::new(78, 20);
+        let mut state = SurfaceState::new();
+        let view = ui::View::default();
         let mut editor = String::new();
         let mut modal_editor = String::new();
-        let mut rect = None;
+        let mut modal = ui::Modal {
+            title: "Switch".into(),
+            editor: true,
+            action_stamp: 1,
+            items: vec![ui::ModalItem {
+                label: "Original source".into(),
+                ..Default::default()
+            }],
+            ..ui::Modal::default()
+        };
         for _ in 0..3 {
             backend.render(|ctx| {
                 draw(
@@ -2106,19 +1785,108 @@ pub(crate) mod tests {
                     Some(&modal),
                     &mut state,
                 );
-                rect = ctx.measured_layout_rect("t3oxide.modal");
             });
         }
-        let rect = rect.expect("modal has settled geometry");
-        for y in rect.y..rect.y + rect.height {
-            for x in rect.x..rect.x + rect.width {
-                assert_ne!(
-                    backend.buffer().get(x, y).symbol.as_str(),
-                    "▒",
-                    "underlay at {x},{y}"
+        modal.action_stamp += 1;
+        modal.items[0].label = "Replacement source".into();
+        backend.run_with_events(
+            slt::EventBuilder::new().key_code(KeyCode::Enter).build(),
+            |ctx| {
+                let actions = draw(
+                    ctx,
+                    &view,
+                    &mut editor,
+                    &mut modal_editor,
+                    Some(&modal),
+                    &mut state,
                 );
-            }
+                assert!(actions.iter().all(|action| !matches!(
+                    action,
+                    Action::ModalChoice(_) | Action::ModalEditChanged
+                )));
+            },
+        );
+    }
+
+    #[test]
+    fn queued_picker_enter_uses_its_own_query_refresh() {
+        let mut backend = slt::TestBackend::new(78, 20);
+        let mut state = SurfaceState::new();
+        let mut query = String::new();
+        let mut modal = ui::Modal {
+            title: "Actions".into(),
+            editor: true,
+            action_stamp: 1,
+            items: vec![ui::ModalItem {
+                label: "Previous option".into(),
+                ..Default::default()
+            }],
+            ..ui::Modal::default()
+        };
+        for _ in 0..3 {
+            backend.render(|ctx| {
+                overlays::draw_modal(ctx, &modal, &mut query, &mut state, &mut Vec::new());
+            });
         }
+        backend.run_with_events(slt::EventBuilder::new().key('c').build(), |ctx| {
+            let mut actions = Vec::new();
+            overlays::draw_modal(ctx, &modal, &mut query, &mut state, &mut actions);
+            assert!(matches!(actions.as_slice(), [Action::ModalEditChanged]));
+        });
+        modal.action_stamp += 1;
+        modal.items[0].label = "Current option".into();
+        backend.run_with_events(
+            slt::EventBuilder::new().key_code(KeyCode::Enter).build(),
+            |ctx| {
+                let mut actions = Vec::new();
+                overlays::draw_modal(ctx, &modal, &mut query, &mut state, &mut actions);
+                assert!(matches!(actions.as_slice(), [Action::ModalChoice(0)]));
+            },
+        );
+        assert_eq!(query, "c");
+    }
+
+    #[test]
+    fn local_menu_search_dispatches_the_original_choice_index_once() {
+        let mut backend = slt::TestBackend::new(78, 20);
+        let mut state = SurfaceState::new();
+        let mut editor = "retained form".to_owned();
+        let modal = ui::Modal {
+            title: "Choose an environment".into(),
+            description: "Select a configured source.".into(),
+            action_stamp: 1,
+            items: [
+                "Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Azure",
+            ]
+            .into_iter()
+            .map(|label| ui::ModalItem {
+                label: label.into(),
+                ..Default::default()
+            })
+            .collect(),
+            ..ui::Modal::default()
+        };
+        for _ in 0..3 {
+            backend.render(|ctx| {
+                overlays::draw_modal(ctx, &modal, &mut editor, &mut state, &mut Vec::new());
+            });
+        }
+        backend.run_with_events(
+            slt::EventBuilder::new()
+                .key('a')
+                .key('z')
+                .key('r')
+                .key_code(KeyCode::Enter)
+                .key_code(KeyCode::Enter)
+                .build(),
+            |ctx| {
+                let mut actions = Vec::new();
+                overlays::draw_modal(ctx, &modal, &mut editor, &mut state, &mut actions);
+                assert!(matches!(actions.as_slice(), [Action::ModalChoice(6)]));
+            },
+        );
+        assert_eq!(editor, "retained form");
+        backend.assert_contains("Azure");
     }
 
     #[test]

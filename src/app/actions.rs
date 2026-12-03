@@ -63,7 +63,7 @@ impl App {
             selected: 0,
             scroll: 0,
             kind: DialogKind::Palette,
-            footer: "↑↓ choose · Enter run · Esc close".into(),
+            footer: "↑↓ choose · Enter run · Esc close · F8 keys".into(),
         });
         self.filter_palette();
     }
@@ -299,7 +299,8 @@ impl App {
             "/{name} is inactive; retained drafts and original operations remain in Saved launches and Recovery"
         );
         match name {
-            "commands" | "palette" | "help" | "shortcuts" => self.palette(),
+            "commands" | "palette" => self.palette(),
+            "help" | "shortcuts" => self.detail("Keyboard shortcuts", EDITOR_KEYS),
             "command" => self.text_dialog("Enter command", "", InputTarget::Command, String::new()),
             "quit" => {
                 self.flush_draft()?;
@@ -936,6 +937,8 @@ pub(super) fn companion_command(name: &str) -> bool {
             | "more"
             | "native-search"
             | "palette"
+            | "help"
+            | "shortcuts"
             | "pins"
             | "project"
             | "quit"

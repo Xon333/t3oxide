@@ -64,7 +64,7 @@ function initialState({ extraThreadId, browseFixture }) {
     options: [{ decision: 'accept', label: 'Approve once' }, { decision: 'decline', label: 'Decline' }] };
   approval.turnItems.push(approvalItem);
   approval.runtimeRequests.push({ id: approvalItem.requestId, kind: 'approval', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'fixture-session' } });
-  approval.thread.pendingRuntimeRequest = { id: approvalItem.requestId, kind: 'approval' };
+  approval.thread.pendingRuntimeRequest = { id: approvalItem.requestId, kind: 'approval', createdAt: new Date().toISOString() };
   const question = make('thread-question', 'Question to answer', 'waiting');
   const questionItem = { id: 'question-item', threadId: 'thread-question', type: 'user_input_request',
     requestId: 'request-question', prompt: 'Choose the next fixture step.', questions: [
@@ -73,7 +73,7 @@ function initialState({ extraThreadId, browseFixture }) {
     ] };
   question.turnItems.push(questionItem);
   question.runtimeRequests.push({ id: questionItem.requestId, kind: 'user_input', status: 'pending', responseCapability: { type: 'live', providerSessionId: 'fixture-session' } });
-  question.thread.pendingRuntimeRequest = { id: questionItem.requestId, kind: 'user_input' };
+  question.thread.pendingRuntimeRequest = { id: questionItem.requestId, kind: 'user_input', createdAt: new Date().toISOString() };
   make('thread-review', 'Finished refactor', 'completed');
   if (extraThreadId) make(extraThreadId, 'Identity fixture', 'completed');
   make('thread-child', 'Hidden child needle', 'running', 'subagent');

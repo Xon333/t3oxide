@@ -23,6 +23,8 @@ pub struct View {
     pub loading: bool,
     pub lane: String,
     pub rows: Arc<[ThreadView]>,
+    pub environments: Vec<(String, bool)>,
+    pub browse_incomplete: bool,
     pub selected: usize,
     pub messages: Arc<[MessageView]>,
     pub transcript_scroll: usize,
@@ -62,6 +64,8 @@ pub struct ThreadView {
     pub host_badge: bool,
     pub project_host_badge: bool,
     pub needs_you: bool,
+    pub working: bool,
+    pub action_label: String,
     pub section: String,
 }
 
@@ -69,11 +73,34 @@ pub struct ThreadView {
 pub struct MessageView {
     pub key: String,
     pub role: String,
+    pub card: Option<NativeCard>,
     pub time: Option<String>,
     pub text: Arc<str>,
     pub revision: Arc<str>,
     pub streaming: bool,
     pub truncated: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CardKind {
+    Tool,
+    Delegate,
+    Request,
+    Rollover,
+    PullRequest,
+    Diff,
+}
+
+#[derive(Clone, Debug)]
+pub struct NativeCard {
+    pub kind: CardKind,
+    pub title: String,
+    pub badge: String,
+    pub summary: String,
+    pub source: String,
+    pub run: String,
+    /// Present only for a supported offer on this exact live conversation.
+    pub request_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]

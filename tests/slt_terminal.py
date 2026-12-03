@@ -190,7 +190,7 @@ def commands_pointer_and_copy(binary, directory):
         assert not native_payloads(paths)
         terminal.send(ESC)
         terminal.send(b"/help\r")
-        terminal.wait("Actions")
+        terminal.wait("Keyboard shortcuts")
         terminal.send(ESC)
         saved = wait_file(terminal, paths["state"], lambda value:
                           value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "/help")
@@ -308,7 +308,7 @@ def run(binary, directory):
         terminal.send("/")
         terminal.send("help")
         terminal.send(ENTER)
-        terminal.wait("Actions")
+        terminal.wait("Keyboard shortcuts")
         assert json.loads(paths["native"].read_text())["effects"] == 1
         terminal.send(ESC)
         terminal.send(b"\x1bOQ")  # F2: actual human queue, not failed/prose rows.
@@ -532,7 +532,7 @@ def concurrent_writable_processes(binary, directory):
 
         pause.touch()
         first = Terminal(binary, paths["config"], state, columns=60, rows=22)
-        first.wait("Ready for review")
+        first.wait("Accepted exact fixture message.")
         assert original_text in first.lines[composer_row(first)]
         assert len(native_payloads(paths)) == 2, "reattaching must never replay an uncertain send"
         first.wait("Stop")
@@ -694,6 +694,45 @@ def browse_and_themes(binary, directory):
     ]
 
 
+def launcher_and_native_card(binary, directory):
+    paths = fixture(directory / "launcher", stream=False, browseFixture=True)
+    routing = paths["config"].with_name("hub-routing.json")
+    private_json(routing, {
+        "hubs": {"work": {"name": "Work hub", "pin": "Fixture hub 1", "project": "fixture"}},
+        "projects": {"fixture": {"id": "project-a", "environment": "fixture"}},
+    })
+    terminal = Terminal(binary, paths["config"], paths["state"], thread=None, columns=112, rows=28,
+                        environment={"T3OXIDE_HUB_ROUTING": str(routing)})
+    try:
+        terminal.wait("Work hub")
+        terminal.wait("Question to answer")
+        left = next(line.index("Work hub") for line in terminal.lines if "Work hub" in line)
+        right = next(line.index("Question to answer") for line in terminal.lines if "Question to answer" in line)
+        assert left < 40 < right
+        assert "Empty project" not in terminal.text
+        terminal.send("?")
+        terminal.wait("Keyboard shortcuts")
+        terminal.resize(50, 26)
+        terminal.wait("Keyboard shortcuts")
+        terminal.send(ESC)
+        terminal.wait("Active agents")
+        terminal.send("/")
+        terminal.wait("Switch")
+        terminal.send("actimp")
+        terminal.wait("Active implementation")
+        terminal.send(ENTER)
+        terminal.wait("Ready for review")
+        terminal.wait("Expand")
+        assert "fixture tests passed" not in terminal.text
+        click(terminal, "Expand")
+        terminal.wait("fixture tests passed")
+        assert not native_payloads(paths)
+        assert terminal.close() == 0
+    finally:
+        terminal.close()
+    return ["launcher reflows, keeps help through resize and opens a fuzzy match with expandable native tool output"]
+
+
 def thread_links_and_input(binary, directory):
     paths = fixture(directory / "thread-link", stream=False, browseFixture=True)
     terminal = Terminal(binary, paths["config"], paths["state"], columns=100, rows=40)
@@ -769,6 +808,7 @@ def main():
         checks.extend(prompt_recall(args.binary.resolve(), Path(directory)))
         checks.extend(concurrent_writable_processes(args.binary.resolve(), Path(directory)))
         checks.extend(browse_and_themes(args.binary.resolve(), Path(directory)))
+        checks.extend(launcher_and_native_card(args.binary.resolve(), Path(directory)))
         checks.extend(thread_links_and_input(args.binary.resolve(), Path(directory)))
         checks.extend(external_editor_handoff(args.binary.resolve(), Path(directory)))
     print(json.dumps({"scope": "synthetic PTY; native Rex/M4 acceptance remains separate", "checks": checks}, indent=2))

@@ -2,61 +2,20 @@
 // d1d33e89ae16dd09a4ff1e2a9f1570b3416a0c1e src/transcript.rs
 // (tool_argument, output_text, tool_output, describe_as). MIT, Krish Garg.
 // See LICENSES/t3term-LICENSE.txt and NOTICE. No T3 projector is copied.
+import { outputText } from './tool-output.mjs';
+import { privateToolReceipt, transcriptToolInput } from './transcript-cards.mjs';
 import { clip, historyAnchor, identifier, requireThat } from './core.mjs';
 
 export const ACTIVITY_LIMIT = Object.freeze({ items: 24, page: 24 * 1024,
   title: 256, summary: 768, detail: 24 * 1024, detailFrame: 72 * 1024 });
 export const ACTIVITY_KINDS = new Set(['command_execution', 'file_change', 'file_search',
   'web_search', 'dynamic_tool', 'subagent', 'todo_list']);
-const ARGUMENT_KEYS = ['file_path', 'filePath', 'path', 'command', 'pattern', 'query', 'url', 'skill', 'name', 'prompt'];
-const OUTPUT_KEYS = ['text', 'content', 'stdout', 'output', 'result', 'file'];
+export { outputText };
 const scalar = value => typeof value === 'string' ? value : '';
 const json = value => value == null ? '' : JSON.stringify(value);
 const firstLine = value => scalar(value).split(/\r?\n/, 1)[0];
 
-// Same preference order as t3term. Unknown structured input remains readable.
-export function toolArgument(item) {
-  const input = item.input;
-  if (typeof input === 'string') return firstLine(input);
-  if (input && typeof input === 'object' && !Array.isArray(input)) {
-    for (const key of ARGUMENT_KEYS) if (typeof input[key] === 'string') return firstLine(input[key]);
-    return Object.keys(input).length ? json(input) : '';
-  }
-  return '';
-}
-
-// Text, nested file results, and MCP text-content blocks share this extraction.
-// Bound recursion and visited nodes before constructing an inspection response.
-export function outputText(value, budget = { nodes: 4096, depth: 0 }) {
-  if (--budget.nodes < 0 || budget.depth > 32) { budget.truncated = true; return '…'; }
-  if (typeof value === 'string') return value;
-  if (value == null) return '';
-  if (Array.isArray(value)) {
-    const parts = []; let bytes = 0;
-    for (const child of value) {
-      budget.depth++;
-      const next = outputText(child, budget);
-      budget.depth--;
-      parts.push(next); bytes += Buffer.byteLength(next) + 1;
-      if (bytes > ACTIVITY_LIMIT.detail || budget.nodes < 0) { budget.truncated = true; parts.push('…'); break; }
-    }
-    return parts.join('\n');
-  }
-  if (typeof value === 'object') {
-    for (const key of OUTPUT_KEYS) {
-      const nested = value[key];
-      if (typeof nested === 'string') return nested;
-      if (nested && typeof nested === 'object') {
-        budget.depth++;
-        const next = outputText(nested, budget);
-        budget.depth--;
-        return next;
-      }
-    }
-    return json(value);
-  }
-  return String(value);
-}
+export const toolArgument = item => firstLine(transcriptToolInput(item));
 
 function describe(item) {
   let title = scalar(item.title), summary = '';
@@ -65,7 +24,9 @@ function describe(item) {
     case 'file_change': title ||= 'File change'; summary = scalar(item.fileName); break;
     case 'file_search': title ||= 'File search'; summary = scalar(item.pattern); break;
     case 'web_search': title ||= 'Web search'; summary = (Array.isArray(item.patterns) ? item.patterns : []).filter(v => typeof v === 'string').join(', '); break;
-    case 'dynamic_tool': title ||= scalar(item.toolName) || 'Tool'; summary = toolArgument(item); break;
+    case 'dynamic_tool':
+      if (privateToolReceipt(item)) { title = 'Private request'; break; }
+      title ||= scalar(item.toolName) || 'Tool'; summary = toolArgument(item); break;
     case 'subagent': title ||= 'Subagent'; summary = scalar(item.progress) || scalar(item.prompt); break;
     case 'todo_list': title ||= 'Tasks'; summary = taskText(item); break;
   }
@@ -154,7 +115,7 @@ export function activityDetail(item, request) {
   let input = '', output = '', outputPresent = false;
   switch (item.type) {
     case 'command_execution': input = scalar(item.input); break;
-    case 'dynamic_tool': input = typeof item.input === 'string' ? item.input : json(item.input); break;
+    case 'dynamic_tool': if (!privateToolReceipt(item)) input = typeof item.input === 'string' ? item.input : json(item.input); break;
     case 'subagent': input = scalar(item.prompt); output = scalar(item.result) || scalar(item.progress); outputPresent = item.result != null || Boolean(item.progress); break;
     case 'file_change': input = scalar(item.fileName); output = fileChanges(item); outputPresent = Boolean(output); break;
     case 'file_search': input = scalar(item.pattern); output = json(item.results); outputPresent = Array.isArray(item.results); break;
@@ -162,7 +123,7 @@ export function activityDetail(item, request) {
     case 'todo_list': output = taskText(item); outputPresent = Boolean(output); break;
   }
   const budget = {nodes:4096, depth:0, truncated:false};
-  if (Object.hasOwn(item, 'output') && item.output != null) { output = outputText(item.output, budget); outputPresent = true; }
+  if (!privateToolReceipt(item) && Object.hasOwn(item, 'output') && item.output != null) { output = outputText(item.output, budget); outputPresent = true; }
   const clippedInput = clip(input, ACTIVITY_LIMIT.detail), clippedOutput = clip(output, ACTIVITY_LIMIT.detail);
   const title = clip(description.title, ACTIVITY_LIMIT.title), updatedAt = clip(scalar(item.updatedAt), 128).text;
   const requestedRevision = typeof request.revision === 'string' ? request.revision : '';
