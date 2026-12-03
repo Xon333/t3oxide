@@ -163,7 +163,10 @@ impl App {
                 } else {
                     "Next run pending".into()
                 };
-                let hub = self.scheduled_task_hub(profile, task).unwrap_or(&env.label);
+                let location = self
+                    .scheduled_task_hub(profile, task)
+                    .filter(|hub| !hub.eq_ignore_ascii_case(&env.label))
+                    .map_or_else(|| env.label.clone(), |hub| format!("{} · {hub}", env.label));
                 queue.schedules.push(ScheduleRow {
                     next_run_at: task.next_run_at.filter(|_| !task.blocked),
                     row: QueueRow {
@@ -176,8 +179,8 @@ impl App {
                             format!("cached · {next}")
                         },
                         detail: format!(
-                            "{} · {}\n{}\nSchedule ON · {}\nNext run: {next}",
-                            env.label, hub, task.title, task.schedule_kind
+                            "{location}\n{}\nSchedule ON · {}\nNext run: {next}",
+                            task.title, task.schedule_kind
                         ),
                     },
                 });

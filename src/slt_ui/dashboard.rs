@@ -8,7 +8,6 @@ use time::{Date, OffsetDateTime};
 use unicode_width::UnicodeWidthStr;
 
 const WIDE: u32 = 76;
-const MAX_WIDTH: u32 = 112;
 const GUTTER: u32 = 3;
 const PREVIEW_ROWS: usize = 3;
 const PIN_PAGE: usize = 6;
@@ -58,7 +57,7 @@ impl Section {
     fn icon(self) -> &'static str {
         match self {
             Self::Hubs => "◆",
-            Self::Pins => "◇",
+            Self::Pins => "⌖",
             Self::Active => "◉",
             Self::Attention => "!",
             Self::PullRequests => "↳",
@@ -94,7 +93,6 @@ pub(super) struct State {
     expanded: [bool; Section::Merged as usize + 1],
     pin_page: usize,
     merged_open: bool,
-    snoozed_open: bool,
     top: usize,
     painted: Vec<(usize, usize, Target)>,
     geometry: Option<(u32, u32)>,
@@ -103,7 +101,8 @@ pub(super) struct State {
 impl SurfaceState {
     pub(crate) fn launcher_target(&self) -> Option<&str> {
         let (section, key) = self.dashboard.selected.as_ref()?;
-        (Section::ALL.contains(section) || *section == Section::Snoozed)
+        Section::ALL
+            .contains(section)
             .then_some(key.as_deref())
             .flatten()
             .filter(|key| !matches!(*key, "previous" | "next"))
@@ -203,6 +202,7 @@ fn section_entries<'a>(
     expanded: bool,
     keep: Option<&str>,
     pin_page: usize,
+    preview_rows: usize,
 ) -> Vec<Entry<'a>> {
     if rows.is_empty() {
         return Vec::new();
@@ -211,8 +211,8 @@ fn section_entries<'a>(
     let mut entries = vec![entry(Content::Heading)];
     let preview = rows.len().min(match section {
         Section::Pins => super::PIN_PREVIEW,
-        Section::Hubs if rows.len() == PREVIEW_ROWS + 1 => rows.len(),
-        _ => PREVIEW_ROWS,
+        Section::Hubs if rows.len() == preview_rows + 1 => rows.len(),
+        _ => preview_rows,
     });
     let retained = keep.and_then(|key| rows[preview..].iter().find(|row| row.key == key));
     let hidden = rows.len() - preview;
@@ -257,21 +257,47 @@ fn panel_heading(entry: Entry<'_>) -> bool {
 }
 
 /// Closing rules occupy real layout rows so hit testing and scrolling use the same geometry.
-fn frame_column(entries: Vec<Entry<'_>>) -> Vec<Entry<'_>> {
+fn frame_column(entries: Vec<Entry<'_>>, page: usize) -> Vec<Entry<'_>> {
+    let panels = entries
+        .iter()
+        .filter(|entry| panel_heading(**entry))
+        .count();
+    let spare = page.saturating_sub(entries.len() + panels);
+    let pad = panels > 0 && spare >= panels * 2;
+    let airy = pad && spare >= entries.len() + panels * 2;
     let mut framed = Vec::new();
     let mut panel = None;
     for entry in entries {
-        if panel_heading(entry)
-            && let Some(section) = panel.replace(entry.section)
-        {
+        let heading = panel_heading(entry);
+        if heading && let Some(section) = panel.replace(entry.section) {
+            if pad {
+                framed.push(Entry {
+                    section,
+                    content: Content::Empty(""),
+                });
+            }
             framed.push(Entry {
                 section,
                 content: Content::Bottom,
             });
         }
         framed.push(entry);
+        if (heading && pad)
+            || (airy && matches!(entry.content, Content::Thread(_) | Content::Queue(_)))
+        {
+            framed.push(Entry {
+                section: entry.section,
+                content: Content::Empty(""),
+            });
+        }
     }
     if let Some(section) = panel {
+        if pad {
+            framed.push(Entry {
+                section,
+                content: Content::Empty(""),
+            });
+        }
         framed.push(Entry {
             section,
             content: Content::Bottom,
@@ -286,8 +312,8 @@ fn layout<'a>(
     state: &State,
     empty_queue: &'static str,
     queue: &'a ui::DashboardQueue,
-    snoozed: &[&'a ui::ThreadView],
-    now: OffsetDateTime,
+    week_rows: [Content<'a>; 3],
+    page: usize,
 ) -> Vec<Line<'a>> {
     let selected = state.selected.as_ref().and_then(|(section, key)| {
         let key = key.as_deref()?;
@@ -304,7 +330,9 @@ fn layout<'a>(
         };
         Some((index, key))
     });
-    let [hubs, pins, active, mut attention] = Section::ALL.map(|section| {
+    // Spend extra height on real queue rows before adding space inside the frames.
+    let preview_rows = PREVIEW_ROWS + page.saturating_sub(24) / 5;
+    let [hubs, mut pins, active, mut attention] = Section::ALL.map(|section| {
         let index = section as usize;
         let keep = selected
             .filter(|(selected_index, _)| *selected_index == index)
@@ -315,8 +343,21 @@ fn layout<'a>(
             state.expanded[index],
             keep,
             state.pin_page,
+            preview_rows,
         )
     });
+    if wide && pins.is_empty() {
+        pins.extend(
+            [
+                Content::Heading,
+                Content::Empty("Pin a thread to keep it here"),
+            ]
+            .map(|content| Entry {
+                section: Section::Pins,
+                content,
+            }),
+        );
+    }
     if attention.is_empty() {
         attention.extend(
             [Content::Heading, Content::Empty(empty_queue)].map(|content| Entry {
@@ -342,12 +383,14 @@ fn layout<'a>(
             Section::Reviews,
             queue.reviews.iter(),
             state,
+            preview_rows,
         );
         append_queue(
             &mut attention,
             Section::AuthoredOpen,
             queue.authored_open.iter(),
             state,
+            preview_rows,
         );
         if queue.authored_open_count == Some(0) {
             attention.push(Entry {
@@ -360,7 +403,13 @@ fn layout<'a>(
             .failures
             .iter()
             .filter(|row| !queue.authored_open.iter().any(|open| open.key == row.key));
-        append_queue(&mut attention, Section::Failures, other_failures, state);
+        append_queue(
+            &mut attention,
+            Section::Failures,
+            other_failures,
+            state,
+            preview_rows,
+        );
         if let Some(total) = queue.merged_total {
             let section = Section::Merged;
             attention.push(Entry {
@@ -385,26 +434,10 @@ fn layout<'a>(
             });
         }
     }
-    attention.extend(week(queue, snoozed.len(), now).map(|content| Entry {
+    attention.extend(week_rows.map(|content| Entry {
         section: Section::Schedules,
         content,
     }));
-    if state.snoozed_open {
-        attention.push(Entry {
-            section: Section::Snoozed,
-            content: Content::Heading,
-        });
-        if snoozed.is_empty() {
-            attention.push(Entry {
-                section: Section::Snoozed,
-                content: Content::Empty("No snoozed threads"),
-            });
-        }
-        attention.extend(snoozed.iter().map(|row| Entry {
-            section: Section::Snoozed,
-            content: Content::Thread(row),
-        }));
-    }
     let mut left = Vec::new();
     for section in [hubs, pins, active] {
         if !section.is_empty() {
@@ -415,8 +448,8 @@ fn layout<'a>(
         }
     }
     if wide {
-        let left = frame_column(left.into_iter().flatten().collect());
-        let attention = frame_column(attention);
+        let left = frame_column(left.into_iter().flatten().collect(), page);
+        let attention = frame_column(attention, page);
         let count = left.len().max(attention.len());
         (0..count)
             .map(|index| [left.get(index).copied(), attention.get(index).copied()])
@@ -435,6 +468,7 @@ fn append_queue<'a>(
     section: Section,
     rows: impl Iterator<Item = &'a ui::QueueRow>,
     state: &State,
+    preview_rows: usize,
 ) {
     let rows: Vec<_> = rows.collect();
     if rows.is_empty() {
@@ -445,7 +479,7 @@ fn append_queue<'a>(
         content: Content::Heading,
     });
     let expanded = state.expanded[section as usize];
-    let preview = rows.len().min(PREVIEW_ROWS);
+    let preview = rows.len().min(preview_rows);
     let queue_row = |row| Entry {
         section,
         content: Content::Queue(row),
@@ -543,7 +577,7 @@ pub(super) fn draw(
     let state = &mut state.dashboard;
     let (width, height) = (ctx.width(), ctx.height());
     let inset = if width >= 40 { 2 } else { 0 };
-    let content_width = width.saturating_sub(2 * inset).clamp(1, MAX_WIDTH);
+    let content_width = width.saturating_sub(2 * inset).max(1);
     let wide = content_width >= WIDE;
     let left_width = if wide {
         (content_width - GUTTER) / 2
@@ -594,10 +628,15 @@ pub(super) fn draw(
         "No native requests"
     };
     snoozed.sort_by_key(|row| (row.snooze_wake_at, row.key.as_str()));
-    if state.snoozed_open && !snoozed.is_empty() {
-        ctx.request_frame_after(std::time::Duration::from_secs(60));
-    }
-    let lines = layout(&groups, wide, state, empty_queue, queue, &snoozed, now);
+    let lines = layout(
+        &groups,
+        wide,
+        state,
+        empty_queue,
+        queue,
+        week(queue, snoozed.len(), now),
+        page,
+    );
     let choices: Vec<_> = lines
         .iter()
         .enumerate()
@@ -758,7 +797,7 @@ pub(super) fn draw(
                                 };
                                 let selected = selected_entry.filter(|_| focused);
                                 let pressed =
-                                    draw_panel_row(ctx, *entry, cell_width, selected, wide, now);
+                                    draw_panel_row(ctx, *entry, cell_width, selected, wide);
                                 for entry in [Some(*entry), entry.snoozed_control()]
                                     .into_iter()
                                     .flatten()
@@ -807,8 +846,18 @@ pub(super) fn draw(
                     actions.push(Action::QueueDetail(row.title.clone(), row.detail.clone()))
                 }
                 Content::Snoozed(_) => {
-                    state.snoozed_open = !state.snoozed_open;
-                    ctx.request_frame();
+                    actions.push(Action::Snoozed(
+                        snoozed
+                            .iter()
+                            .filter_map(|row| {
+                                let remaining = row.snooze_wake_at? - now;
+                                Some((
+                                    row.source.clone(),
+                                    format!("{} · {}", row.title, snooze_countdown(remaining)),
+                                ))
+                            })
+                            .collect(),
+                    ));
                 }
                 Content::Drawer { .. } => {
                     state.merged_open = !state.merged_open;
@@ -953,16 +1002,29 @@ fn header(
                     ctx.text(format!("+{}", others + 1)).dim().truncate();
                     break;
                 }
-                let status = if env.online { "●" } else { "○" };
-                let text = super::elide(
-                    &format!("{status} {} {}", env.badge, env.label),
-                    remaining - suffix_reserve,
+                let icon = &env.badge;
+                let label = super::elide(
+                    &env.label,
+                    remaining.saturating_sub(suffix_reserve + icon.width() + 3),
                 );
-                let cells = text.width();
-                ctx.text(text).w(cells as u32).fg(if env.online {
-                    theme.success
-                } else {
-                    theme.text_dim
+                let cells = icon.width() + label.width() + 3;
+                ctx.container().w(cells as u32).gap(0).row(|ctx| {
+                    ctx.text("[").fg(theme.border);
+                    ctx.text(icon).fg(if env.online {
+                        theme.success
+                    } else {
+                        theme.border
+                    });
+                    ctx.text(format!(" {label}"))
+                        .fg(if env.online {
+                            theme.text
+                        } else {
+                            theme.text_dim
+                        })
+                        .with_if(!env.online, |text| {
+                            text.dim();
+                        });
+                    ctx.text("]").fg(theme.border);
                 });
                 remaining = remaining.saturating_sub(cells + 2);
             }
@@ -976,7 +1038,6 @@ fn draw_panel_row<'a>(
     width: u32,
     selection: Option<Entry<'_>>,
     framed: bool,
-    now: OffsetDateTime,
 ) -> Option<Entry<'a>> {
     let draw = |ctx: &mut Context, width: u32| {
         let selected =
@@ -985,16 +1046,16 @@ fn draw_panel_row<'a>(
             let moon_width = 9.min(width.saturating_sub(6));
             let mut pressed = None;
             ctx.container().w(width).h(1).row(|ctx| {
-                if draw_entry(ctx, entry, width - moon_width, selected(entry), now) {
+                if draw_entry(ctx, entry, width - moon_width, selected(entry)) {
                     pressed = Some(entry);
                 }
-                if moon_width > 0 && draw_entry(ctx, moon, moon_width, selected(moon), now) {
+                if moon_width > 0 && draw_entry(ctx, moon, moon_width, selected(moon)) {
                     pressed = Some(moon);
                 }
             });
             pressed
         } else {
-            draw_entry(ctx, entry, width, selected(entry), now).then_some(entry)
+            draw_entry(ctx, entry, width, selected(entry)).then_some(entry)
         }
     };
     if !framed {
@@ -1020,13 +1081,7 @@ fn draw_panel_row<'a>(
     pressed
 }
 
-fn draw_entry(
-    ctx: &mut Context,
-    entry: Entry<'_>,
-    width: u32,
-    selected: bool,
-    now: OffsetDateTime,
-) -> bool {
+fn draw_entry(ctx: &mut Context, entry: Entry<'_>, width: u32, selected: bool) -> bool {
     let theme = *ctx.theme();
     match entry.content {
         Content::Bottom => false,
@@ -1051,6 +1106,7 @@ fn draw_entry(
                 ctx.text(section.icon()).fg(match section {
                     Section::Active => theme.success,
                     Section::Attention => theme.warning,
+                    Section::Pins => theme.accent,
                     _ => theme.primary,
                 });
                 ctx.text(title).bold().truncate().grow(1);
@@ -1065,8 +1121,6 @@ fn draw_entry(
             ctx.text("WEEK").bold().fg(theme.primary).truncate();
             if width >= 18 {
                 ctx.text(" · next runs").fg(theme.text_dim);
-            } else if width >= 20 {
-                ctx.text(" · time / runs").fg(theme.text_dim);
             }
         }),
         Content::WeekDays(start) => {
@@ -1162,32 +1216,27 @@ fn draw_entry(
                 if entry.section == Section::Active && width >= 8 {
                     ctx.text("◉ ").fg(theme.success);
                 }
+                if entry.section == Section::Attention {
+                    let (icon, color) = match row.action_label.as_str() {
+                        "Approval" => ("▣", theme.warning),
+                        "Secret" => ("⚿", theme.accent),
+                        "Child request" => ("↳", theme.secondary),
+                        "Plan review" => ("≡", theme.secondary),
+                        _ => ("◈", theme.primary),
+                    };
+                    ctx.text(format!("{icon} ")).fg(color);
+                }
                 ctx.text(&row.title).grow(1).truncate().fg(if selected {
                     theme.selected_fg
                 } else {
                     theme.text
                 });
-                if entry.section == Section::Attention && width >= 16 {
-                    let label = super::elide(&row.action_label, (width / 3) as usize);
-                    ctx.text(format!("  {label}"))
-                        .w(label.width() as u32 + 2)
-                        .fg(theme.warning);
-                }
-                if entry.section == Section::Snoozed
-                    && width >= 12
-                    && let Some(at) = row.snooze_wake_at
-                {
-                    ctx.text(format!("  {}", snooze_countdown(at - now)))
-                        .fg(theme.secondary);
-                }
                 let active = entry.section == Section::Active;
                 if active && width >= 16 && row.subagent_count > 0 {
                     let badge = format!("  ↳ {}", row.subagent_count);
                     ctx.text(&badge).w(badge.width() as u32).dim().truncate();
                 }
-                if (active
-                    || row.host_badge
-                    || matches!(entry.section, Section::Hubs | Section::Snoozed))
+                if (active || row.host_badge || entry.section == Section::Hubs)
                     && width >= 16
                     && !row.source.environment_badge.is_empty()
                 {
@@ -1256,7 +1305,7 @@ fn draw_pr_row(
         Some(CiStatus::Failed) => ("× ", theme.error),
         Some(CiStatus::Pending) => ("◷ ", theme.warning),
         Some(CiStatus::NoChecks) => ("— ", theme.text_dim),
-        Some(CiStatus::Unknown) => ("? ", theme.text_dim),
+        Some(CiStatus::Unknown) => ("· ", theme.text_dim),
         None => ("  ", theme.text_dim),
     };
     ctx.text(ci).w(2).fg(color);
@@ -1297,6 +1346,9 @@ fn pr_title(title: &str, width: usize) -> String {
         }
         result.push_str(word);
         used = next;
+    }
+    if result.is_empty() {
+        return super::elide(title, width);
     }
     result.push('…');
     result
@@ -1347,9 +1399,9 @@ mod tests {
                 environment: environment.into(),
                 environment_label: environment.into(),
                 environment_badge: if environment == "Remote" {
-                    "☁"
+                    "\u{f17c}"
                 } else {
-                    "▣"
+                    "\u{f179}"
                 }
                 .into(),
                 thread: id.into(),
@@ -1396,12 +1448,12 @@ mod tests {
             environments: vec![
                 ui::EnvironmentStatus {
                     label: "Desk".into(),
-                    badge: "▣".into(),
+                    badge: "\u{f179}".into(),
                     online: true,
                 },
                 ui::EnvironmentStatus {
                     label: "Remote".into(),
-                    badge: "☁".into(),
+                    badge: "\u{f17c}".into(),
                     online: false,
                 },
             ],
@@ -1436,8 +1488,8 @@ mod tests {
         settle(&mut backend, &view, &mut state);
         backend.assert_contains("1 running · Needs you 1 · PRs waiting – · Schedules ON –");
         backend.assert_contains("1/2 online");
-        backend.assert_contains("● ▣ Desk");
-        backend.assert_contains("○ ☁ Remote");
+        backend.assert_contains("\u{f179} Desk");
+        backend.assert_contains("\u{f17c} Remote");
         let (hub_x, hub_y) = backend.find_text("Build hub").expect("visible hub");
         let (pin_x, pin_y) = backend.find_text("Release notes").expect("visible pin");
         let (agent_x, agent_y) = backend.find_text("Compile").expect("visible active agent");
@@ -1450,7 +1502,7 @@ mod tests {
             request_x > hub_x && request_y == hub_y,
             "queue starts at the top of the right column"
         );
-        backend.assert_contains("Approval");
+        backend.assert_contains("▣ Publish");
         let theme = backend.buffer();
         assert_eq!(theme.get(agent_x - 2, agent_y).symbol, "◉");
         let (env_x, env_y) = backend.find_text("Remote").expect("environment legend");
@@ -1460,7 +1512,7 @@ mod tests {
             .map(|x| theme.get(x, agent_y).symbol.as_str())
             .collect();
         assert!(
-            agent_badge.contains("☁") && !agent_badge.contains("Remote"),
+            agent_badge.contains("\u{f17c}") && !agent_badge.contains("Remote"),
             "active row carries its own environment label"
         );
         assert!(backend.find_text("Old request").is_none());
@@ -1489,12 +1541,32 @@ mod tests {
         let (agent_x, agent_y) = backend.find_text("Compile").expect("visible active agent");
         let (request_x, request_y) = backend.find_text("Publish").expect("visible request");
         assert!(
-            agent_x == request_x + 2 && request_y > agent_y,
+            agent_x == request_x && request_y > agent_y,
             "stacked activity"
         );
         backend.assert_contains("/ Find");
         backend.assert_contains("Actions");
         backend.assert_contains("Threads");
+    }
+
+    #[test]
+    fn wide_launcher_uses_the_right_edge_and_metrics_do_not_open_cards() {
+        let view = ui::View::default();
+        for width in [96, 180] {
+            let mut backend = TestBackend::new(width, 32);
+            let mut state = SurfaceState::new();
+            settle(&mut backend, &view, &mut state);
+            let (_, header) = backend.find_text("WEEK").unwrap();
+            assert_eq!(backend.buffer().get(width - 3, header).symbol, "╮");
+            for label in ["0 running", "Needs you 0", "PRs waiting", "Schedules ON"] {
+                let (x, y) = backend.find_text(label).unwrap();
+                let mut actions = Vec::new();
+                backend.run_with_events(EventBuilder::new().click(x, y).build(), |ctx| {
+                    draw(ctx, &view, &mut state, &mut actions);
+                });
+                assert!(actions.is_empty(), "{label} is telemetry");
+            }
+        }
     }
 
     #[test]
@@ -1621,7 +1693,7 @@ mod tests {
         assert_eq!(pr_title("Fix delayed status", 13), "Fix delayed…");
         assert_eq!(pr_title("修正 delayed status", 11), "修正…");
         assert_eq!(pr_title("Fix status", 10), "Fix status");
-        assert_eq!(pr_title("Unbreakable", 4), "…");
+        assert_eq!(pr_title("Unbreakable", 4), "Unb…");
     }
 
     #[test]
@@ -1654,8 +1726,8 @@ mod tests {
                 &state,
                 "Empty",
                 &queue,
-                &[],
-                OffsetDateTime::UNIX_EPOCH,
+                week(&queue, 0, OffsetDateTime::UNIX_EPOCH),
+                16,
             );
             let visible: Vec<_> = rows
                 .iter()
@@ -1742,7 +1814,7 @@ mod tests {
                 .number_days_from_monday() as usize;
             let day = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"][weekday];
             let (x, day_y) = backend.find_text(day).expect("current local weekday");
-            assert_eq!(day_y, y + 1);
+            assert!(day_y > y);
             let mut actions = Vec::new();
             backend.run_with_events(EventBuilder::new().click(x, day_y).build(), |ctx| {
                 draw(ctx, &view, &mut state, &mut actions);
@@ -1765,7 +1837,7 @@ mod tests {
     }
 
     #[test]
-    fn snoozed_drawer_hides_sleeping_pins_and_opens_the_exact_source() {
+    fn snoozed_modal_receives_sleeping_pins_with_the_exact_source() {
         let now = OffsetDateTime::now_utc();
         let wake = now + time::Duration::seconds(2_730);
         let sleeper = ui::ThreadView {
@@ -1790,56 +1862,12 @@ mod tests {
         let (x, y) = backend.find_text("☾ 1").expect("moon control");
         let (week_x, week_y) = backend.find_text("WEEK").expect("schedule grid");
         assert!(x > week_x && y == week_y);
+        let mut actions = Vec::new();
         backend.run_with_events(EventBuilder::new().click(x, y).build(), |ctx| {
-            draw(ctx, &view, &mut state, &mut Vec::new());
+            draw(ctx, &view, &mut state, &mut actions);
         });
-        settle(&mut backend, &view, &mut state);
-        backend.assert_contains("Snoozed");
-        backend.assert_contains("45m");
-        let (thread_x, thread_y) = backend.find_text("Sleeping pin").expect("snoozed row");
-        assert!(thread_x > backend.find_text("Ready pin").unwrap().0);
-        let mut actions = Vec::new();
-        backend.run_with_events(
-            EventBuilder::new().click(thread_x, thread_y).build(),
-            |ctx| {
-                draw(ctx, &view, &mut state, &mut actions);
-            },
-        );
-        assert!(
-            matches!(actions.as_slice(), [Action::OpenSource(source)] if source == &sleeper.source)
-        );
-    }
-
-    #[test]
-    fn snoozed_can_be_opened_and_activated_from_the_week_with_the_keyboard() {
-        let sleeper = ui::ThreadView {
-            snooze_wake_at: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
-            ..thread("Remote", "sleep", "Sleeping thread")
-        };
-        let view = ui::View {
-            rows: vec![sleeper.clone()].into(),
-            ..Default::default()
-        };
-        let mut state = SurfaceState::new();
-        let mut backend = TestBackend::new(40, 20);
-        settle(&mut backend, &view, &mut state);
-        let mut actions = Vec::new();
-        for code in [
-            KeyCode::Home,
-            KeyCode::Right,
-            KeyCode::Enter,
-            KeyCode::Down,
-            KeyCode::Enter,
-        ] {
-            backend.run_with_events(EventBuilder::new().key_code(code).build(), |ctx| {
-                draw(ctx, &view, &mut state, &mut actions);
-            });
-        }
-        backend.assert_contains("Sleeping thread");
-        assert!(
-            matches!(actions.as_slice(), [Action::OpenSource(source)] if source == &sleeper.source),
-            "{actions:?}"
-        );
+        assert!(matches!(actions.as_slice(), [Action::Snoozed(rows)]
+            if rows.len() == 1 && rows[0].0 == sleeper.source && rows[0].1.contains("45m")));
     }
 
     #[test]

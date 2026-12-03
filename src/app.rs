@@ -265,6 +265,7 @@ impl Choice {
 }
 #[derive(Clone, Debug)]
 pub(super) enum DialogKind {
+    ThreadList,
     Menu,
     Question,
     Palette,

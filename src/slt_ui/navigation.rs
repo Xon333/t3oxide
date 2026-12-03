@@ -22,6 +22,7 @@ pub(super) struct State {
     collapsed: BTreeSet<String>,
     list: ListState,
     keys: Vec<String>,
+    section_gap: u32,
     displayed: Option<(String, String, String, String)>,
     content_geometry: Option<(u32, u32)>,
     list_scroll: ScrollState,
@@ -44,7 +45,7 @@ impl Entry {
     fn starts_section(&self) -> bool {
         matches!(
             self,
-            Self::Heading(_) | Self::Attention(_) | Self::Projects(_) | Self::Project { .. }
+            Self::Heading(_) | Self::Attention(_) | Self::Projects(_)
         )
     }
 }
@@ -95,7 +96,7 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
         entries.extend(pinned_hubs);
     }
     if !pinned_threads.is_empty() {
-        entries.push(Entry::Heading("PINNED THREADS"));
+        entries.push(Entry::Heading("PINNED"));
         if browse && pinned_threads.len() > PIN_PREVIEW {
             let remaining = pinned_threads.split_off(PIN_PREVIEW);
             entries.extend(pinned_threads);
@@ -190,6 +191,7 @@ pub(super) fn draw_navigator(
                     ctx.text(&view.lane).dim().truncate();
                 }
             });
+            ctx.text("─".repeat(row_width as usize)).fg(theme.border);
             let entries = entries(view, state);
             let keys: Vec<_> = entries.iter().map(|entry| entry_key(entry, view)).collect();
             let layout_changed = keys != state.navigation.keys;
@@ -234,14 +236,30 @@ pub(super) fn draw_navigator(
                     .navigation
                     .list
                     .set_selected_index(selected.unwrap_or(0));
+                state.navigation.keys = keys;
+            }
+            let section_gap = if height >= 36 { 2 } else { 1 };
+            let spacing = |index: usize| {
+                let Some(previous) = index.checked_sub(1).map(|previous| &entries[previous]) else {
+                    return (false, false);
+                };
+                let divider = entries[index].starts_section();
+                let after_hub = matches!(previous, Entry::Thread(row) if view.rows[*row].hub);
+                let between_projects = matches!(entries[index], Entry::Project { .. })
+                    && !matches!(previous, Entry::Projects(_));
+                let blank = (divider && (section_gap == 2 || after_hub)) || between_projects;
+                (blank, divider)
+            };
+            if layout_changed || section_gap != state.navigation.section_gap {
+                state.navigation.section_gap = section_gap;
                 state.navigation.list.set_item_heights(
-                    entries
-                        .iter()
-                        .enumerate()
-                        .map(|(index, entry)| 1 + u32::from(index > 0 && entry.starts_section()))
+                    (0..entries.len())
+                        .map(|index| {
+                            let (blank, divider) = spacing(index);
+                            1 + u32::from(blank) + u32::from(divider)
+                        })
                         .collect(),
                 );
-                state.navigation.keys = keys;
             }
             let clicked = Cell::new(None);
             let selected = state.navigation.list.selected_index();
@@ -254,15 +272,23 @@ pub(super) fn draw_navigator(
                 &mut state.navigation.list,
                 height.saturating_sub(4).max(2),
                 |ctx, index| {
-                    if index > 0 && entries[index].starts_section() {
+                    let (blank, divider) = spacing(index);
+                    if blank {
                         ctx.text(" ");
+                    }
+                    if divider {
+                        ctx.text("─".repeat(row_width as usize)).fg(theme.border);
                     }
                     let key = &state.navigation.keys[index];
                     let selected = focused && selected == Some(index);
                     let clicked_row = match &entries[index] {
                         Entry::Heading(title) => {
                             ctx.text(format!("  {title}"))
-                                .fg(theme.text_dim)
+                                .fg(if *title == "PINNED HUBS" {
+                                    theme.secondary
+                                } else {
+                                    theme.text_dim
+                                })
                                 .bold()
                                 .truncate();
                             false
@@ -700,6 +726,73 @@ mod tests {
         toggle_project(&mut state.navigation, "a\0same");
         assert_eq!(entries(&view, &state), before);
     }
+    #[test]
+    fn navigator_divides_sections_and_spaces_projects() {
+        let view = ui::View {
+            lane: "Browse".into(),
+            rows: [
+                ("Hub", "a", true, false, false),
+                ("Pin", "a", false, true, false),
+                ("Request", "a", false, false, true),
+                ("First thread", "a", false, false, false),
+                ("Second thread", "b", false, false, false),
+            ]
+            .into_iter()
+            .map(|(title, project, hub, pinned, needs_you)| ui::ThreadView {
+                key: title.into(),
+                title: title.into(),
+                hub,
+                pinned,
+                needs_you,
+                source: Source {
+                    project_id: project.into(),
+                    project: format!("Project {project}"),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .collect(),
+            ..Default::default()
+        };
+        let mut state = SurfaceState::new();
+        state.navigation.projects_expanded = true;
+        let mut backend = slt::TestBackend::new(32, 24);
+        backend.render(|ctx| draw_navigator(ctx, &view, &mut state, 32, 24, &mut Vec::new()));
+        let screen = backend.to_string_trimmed();
+        let rows: Vec<_> = screen
+            .lines()
+            .map(|line| line.trim_matches([' ', '│']))
+            .collect();
+        let dividers: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row.starts_with("────"))
+            .map(|(index, _)| rows[index - 1])
+            .collect();
+        assert_eq!(
+            dividers,
+            ["Threads", "", "▪ Pin", "▸ NEEDS YOU (1)"],
+            "{screen}"
+        );
+        let hubs = rows.iter().position(|row| row.ends_with("◆ Hub")).unwrap();
+        assert_eq!(rows[hubs + 1], "", "{screen}");
+        let project_section = rows
+            .iter()
+            .position(|row| *row == "▾ PROJECTS (2)")
+            .unwrap();
+        assert_eq!(
+            &rows[project_section + 1..project_section + 6],
+            [
+                "▾ Project a",
+                "First thread",
+                "",
+                "▾ Project b",
+                "Second thread"
+            ],
+            "{screen}"
+        );
+    }
+
     #[test]
     fn question_reading_resets_by_source_revision_and_owns_only_plain_keys() {
         use slt::{EventBuilder, KeyModifiers, TestBackend};

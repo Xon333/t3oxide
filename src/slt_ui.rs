@@ -52,7 +52,7 @@ pub struct AttentionItem {
 pub enum Action {
     Highlight(Source),
     OpenSource(Source),
-    OpenThreadLink(String),
+    OpenLink(String),
     Command(String),
     ReviewRequest(String),
     Answer(AttentionItem),
@@ -68,6 +68,7 @@ pub enum Action {
     CopyId,
     Scratchpad(crate::scratchpad::Intent),
     QueueDetail(String, String),
+    Snoozed(Vec<(Source, String)>),
 }
 
 /// Presentation state survives mode switches; native and durable state stays elsewhere.
@@ -170,7 +171,7 @@ pub fn draw(
     state: &mut SurfaceState,
 ) -> Vec<Action> {
     let mut actions = Vec::new();
-    ctx.capture_link_scheme("t3-thread");
+    ctx.capture_all_links();
     ctx.set_status(state.program_status.clone());
     state.transcript_layout = None;
     let source_changed = state.composer_key != state.active_key;
@@ -301,7 +302,8 @@ pub fn draw(
                             .grow(1)
                             .col(|ctx| {
                                 ctx.container().px(1).gap(1).row(|ctx| {
-                                    ctx.text(&view.title).bold().truncate().grow(1);
+                                    let accent = ctx.theme().primary;
+                                    ctx.text(&view.title).fg(accent).bold().truncate().grow(1);
                                     let browse_label = if state.navigator_shown {
                                         "F3 Hide Threads"
                                     } else {
@@ -444,21 +446,24 @@ pub fn draw(
             });
         }
     }
-    actions.extend(
-        ctx.take_activated_links()
-            .into_iter()
-            .map(Action::OpenThreadLink),
-    );
+    actions.extend(ctx.take_activated_links().into_iter().map(Action::OpenLink));
     actions
 }
 
-fn sheet(ctx: &mut Context, width: u32, height: u32, draw: impl FnOnce(&mut Context)) {
-    let background = ctx.theme().bg;
-    ctx.container()
-        .w(width.max(1))
-        .h(height.max(1))
-        .bg(background)
+fn floating_panel<'a>(ctx: &'a mut Context, id: &str, width: u32) -> slt::ContainerBuilder<'a> {
+    let theme = crate::theme::floating_card_theme(*ctx.theme());
+    ctx.group(id)
+        .theme(theme)
+        .w(width)
+        .fg(theme.text)
+        .bg(theme.surface)
         .border(Border::Rounded)
+        .border_fg(theme.border)
+}
+
+fn sheet(ctx: &mut Context, width: u32, height: u32, draw: impl FnOnce(&mut Context)) {
+    floating_panel(ctx, "t3oxide.sheet", width.max(1))
+        .h(height.max(1))
         .px(1)
         .col(draw);
 }
@@ -617,37 +622,30 @@ fn draw_completion(
     let selected = state.command_selected.min(indices.len() - 1);
     let width = pane_width(ctx.width(), state);
     let x = ctx.width().saturating_sub(width);
-    let theme = crate::theme::floating_card_theme(*ctx.theme());
     ctx.overlay_at_offset(Anchor::BottomLeft, x as i32, bottom as i32, |ctx| {
-        ctx.group(COMPLETION_PANEL)
-            .theme(theme)
-            .w(width)
-            .bg(theme.surface)
-            .border(Border::Rounded)
-            .border_fg(theme.border)
-            .col(|ctx| {
-                for (position, &index) in indices
-                    .iter()
-                    .enumerate()
-                    .skip(selected.saturating_sub(limit - 1))
-                    .take(limit)
-                {
-                    let action = &domain::ACTIONS[index];
-                    let label = format!("/{}  {}", action.name, action.label);
-                    if choice_row(
-                        ctx,
-                        action.name,
-                        &label,
-                        width.saturating_sub(2),
-                        position == selected,
-                    ) {
-                        actions.push(Action::Command(action.name.into()));
-                        state.command_escape = Some(state.composer.value());
-                        state.command_open = false;
-                        ctx.request_frame();
-                    }
+        floating_panel(ctx, COMPLETION_PANEL, width).col(|ctx| {
+            for (position, &index) in indices
+                .iter()
+                .enumerate()
+                .skip(selected.saturating_sub(limit - 1))
+                .take(limit)
+            {
+                let action = &domain::ACTIONS[index];
+                let label = format!("/{}  {}", action.name, action.label);
+                if choice_row(
+                    ctx,
+                    action.name,
+                    &label,
+                    width.saturating_sub(2),
+                    position == selected,
+                ) {
+                    actions.push(Action::Command(action.name.into()));
+                    state.command_escape = Some(state.composer.value());
+                    state.command_open = false;
+                    ctx.request_frame();
                 }
-            });
+            }
+        });
     });
 }
 
@@ -904,6 +902,12 @@ fn global_actions(
                 Some(Action::Command("latest".into()))
             }
             KeyCode::Esc if modal => Some(Action::CloseModal),
+            KeyCode::Esc if state.scratchpad.expanded() => {
+                state.scratchpad.collapse();
+                ctx.request_frame();
+                consumed.push(index);
+                continue;
+            }
             KeyCode::Esc if state.pane != crate::rex::PaneView::Conversation => {
                 Some(Action::Command("quit".into()))
             }

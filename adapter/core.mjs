@@ -246,7 +246,12 @@ export function requests(p) {
   const hidden = thread?.archivedAt || thread?.deletedAt || thread?.settledOverride === 'settled' ||
     (thread && effectiveSnoozeUntil(thread, false, Date.now()));
   const nested = thread?.lineage?.relationshipToParent === 'subagent' || thread?.lineage?.sideChat || thread?.delegatedFrom;
-  return p.runtimeRequests.filter(r => r.status === 'pending').slice(0, 8).map(r => {
+  // Share the previous eight-offer byte budget across the page. A single large
+  // question can use spare capacity without growing the transport frame.
+  const pending = p.runtimeRequests.filter(r => r.status === 'pending').slice(0, 8);
+  const reservedPerOffer = 12 * 1024;
+  let formBudget = 8 * reservedPerOffer;
+  return pending.map((r, index) => {
     const item = candidates.get(r.id);
     const complete = { request: r, item: item ?? null };
     const questions = item?.questions ?? [];
@@ -259,16 +264,21 @@ export function requests(p) {
     const supported = ['live', 'message'].includes(r.responseCapability?.type) && item &&
       ['approval_request', 'user_input_request'].includes(item.type) &&
       (item.type !== 'approval_request' || options.length > 0);
-    const tooLarge = Buffer.byteLength(JSON.stringify({ options, questions })) > 12 * 1024;
+    const formBytes = Buffer.byteLength(JSON.stringify({ options, questions }));
+    const available = formBudget - (pending.length - index - 1) * reservedPerOffer;
+    const tooLarge = formBytes > Math.min(LIMIT.prompt, available);
+    if (!tooLarge) formBudget -= formBytes;
+    // A clipped preview can still point to the full prompt on its question page.
+    const missingPrompt = short.truncated && !(item?.type === 'user_input_request' && body === firstQuestion);
     const safeOptions = options.filter(o => DECISIONS.has(o.decision)).map(o => ({ decision: o.decision, label: o.label, ...(o.warning ? {warning: o.warning} : {}) }));
     return { id: r.id, revision: hash(complete), kind: item?.type ?? r.kind,
       ...(hidden || (nested && (item?.type !== 'approval_request' || !childRunLive(thread) ||
         thread.creationSource === 'provider')) ? {hiddenFromOwnerQueue:true} : {}),
-      prompt: short.text, supported: Boolean(supported && !short.truncated && !tooLarge),
+      prompt: short.text, supported: Boolean(supported && !missingPrompt && !tooLarge),
       options: tooLarge ? [] : safeOptions,
       questions: tooLarge ? [] : questions,
       limitation: !supported ? 'Use full T3 for this request type.' :
-        short.truncated || tooLarge ? 'Full request exceeds this compact view; review in T3.' : null };
+        missingPrompt || tooLarge ? 'Full request exceeds this compact view; review in T3.' : null };
   });
 }
 // Native provider children do not necessarily own an app run. Display their

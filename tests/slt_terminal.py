@@ -576,6 +576,12 @@ def question_card_and_modal(binary, directory):
     request = next(item for item in projection["turnItems"] if item.get("requestId") == "request-question")
     request.pop("prompt")
     request["questions"][0]["options"][0]["description"] = "Continue"
+    for i in range(1, 10):
+        request["questions"].append({
+            "id": f"field-{i}", "header": f"Field {i}", "question": f"Choose value {i}",
+            "options": [{"label": f"Value {n}", "description": "Review this offered value"}
+                        for n in range(30 if i == 9 else 2)],
+        })
     projection["visibleTurnItems"].append({
         "sourceThreadId": "thread-question", "sourceItemId": request["id"],
         "visibility": "local", "position": 3, "item": request,
@@ -594,11 +600,11 @@ def question_card_and_modal(binary, directory):
         assert "Review this request in T3." not in terminal.text
         terminal.pump(0.2)
         click(terminal, "Review", last=True)
-        terminal.wait("Question 1 / 1")
+        terminal.wait("Question 1 / 10")
         terminal.wait("2.  Review")
         assert terminal.text.count("Continue") == 1, terminal.text
         assert "1.  Continue" in terminal.text
-        modal_top = next(y for y, line in enumerate(terminal.lines) if "Question 1 / 1" in line)
+        modal_top = next(y for y, line in enumerate(terminal.lines) if "Question 1 / 10" in line)
         prompt_y, prompt_x = next((y, line.index("What should happen next?"))
                                   for y, line in enumerate(terminal.lines)
                                   if y > modal_top and "What should happen next?" in line)
@@ -607,9 +613,21 @@ def question_card_and_modal(binary, directory):
         assert prompt.bold and blank.data == " " and blank.bg == prompt.bg
         assert blank.bg != terminal.screen.buffer[prompt_y][0].bg
         assert "X" not in terminal.lines[prompt_y + 1][prompt_x:prompt_x + 20]
-        terminal.send(ESC)
-        terminal.wait("Request · Question")
+        click(terminal, "1.  Continue")
+        for i in range(1, 9):
+            terminal.wait(f"Question {i + 1} / 10")
+            click(terminal, "2.  Value 1")
+        terminal.wait("Question 10 / 10")
+        terminal.paste("Value 29")
+        terminal.wait("30.  Value 29")
+        click(terminal, "30.  Value 29")
+        terminal.wait("Review answers")
         assert not native_payloads(paths)
+        terminal.send(ENTER)
+        wait_file(terminal, paths["native"], lambda value: value["effects"] == 1)
+        answers = {"choice": "Continue", **{f"field-{i}": "Value 1" for i in range(1, 9)},
+                   "field-9": "Value 29"}
+        assert [p["answers"] for p in native_payloads(paths)] == [answers]
         assert terminal.close() == 0
     finally:
         terminal.close()
@@ -710,7 +728,7 @@ def prompt_recall(binary, directory):
         terminal.paste("Next unsent draft")
         terminal.command("recall")
         terminal.wait("Prompt recall")
-        click(terminal, "Earlier human prompt", last=True)
+        click(terminal, "▎ Earlier human prompt")
         source = draft_key("fixture-env", "thread-a")
         saved = wait_file(terminal, paths["state"], lambda value:
                           value.get("drafts", {}).get(source) == "Earlier human prompt")
@@ -755,22 +773,22 @@ def browse_and_themes(binary, directory):
                         view="browse", environment=environment)
     try:
         terminal.wait("NEEDS YOU (2)")
-        assert "PINNED HUBS" in terminal.lines[1], terminal.text
+        assert "PINNED HUBS" in terminal.lines[2], terminal.text
         for index in range(1, 6):
-            assert f"Hub {index}" in terminal.lines[1 + index], terminal.text
-        assert "PINNED THREADS" in terminal.text and "Ordinary pin 1" in terminal.text
+            assert f"Hub {index}" in terminal.lines[2 + index], terminal.text
+        assert any(line.strip(" │") == "PINNED" for line in terminal.lines) and "Ordinary pin 1" in terminal.text
         assert "Ordinary pin 08" in terminal.text and "Failed fixture" not in terminal.text
-        active = terminal.screen.buffer[2]
+        active = terminal.screen.buffer[3]
         assert active[0].data == "▎" and active[0].fg == "brightcyan"
         assert active[2].data == "◆" and active[6].bg == "default"
         assert active[terminal.columns - 3].bg == "default"
         assert active[terminal.columns - 2].bg == "default"
         assert active[terminal.columns - 1].data == "│"
-        threads = next(row for row, line in enumerate(terminal.lines) if "PINNED THREADS" in line)
-        assert not terminal.lines[threads - 1][:-1].strip()
+        threads = next(row for row, line in enumerate(terminal.lines) if line.strip(" │") == "PINNED")
+        assert "────" in terminal.lines[threads - 1]
         assert terminal.screen.buffer[threads + 1][2].data == "▪"
         attention = next(row for row, line in enumerate(terminal.lines) if "NEEDS YOU (2)" in line)
-        assert not terminal.lines[attention - 1][:-1].strip()
+        assert "────" in terminal.lines[attention - 1]
         assert terminal.screen.buffer[attention][4].fg == "brightbrown"
         assert terminal.screen.buffer[0][terminal.columns - 1].bg == "default"
 
@@ -830,7 +848,7 @@ def browse_and_themes(binary, directory):
                             view="browse", theme=theme)
         try:
             reopened.wait("Ordinary pin 1")
-            assert "PINNED THREADS" in reopened.lines[1], reopened.text
+            assert "PINNED" in reopened.lines[2], reopened.text
             assert "Failed fixture" not in reopened.text
             assert reopened.screen.buffer[0][reopened.columns - 1].bg == background
             assert reopened.close() == 0
@@ -880,7 +898,9 @@ def launcher_and_native_card(binary, directory):
         assert "▾" in terminal.lines[row], terminal.text
         # The card grows below its header. A short viewport may need to scroll
         # to reach the result at the bottom of the expanded card.
-        if "fixture tests passed" not in terminal.text:
+        for _ in range(5):
+            if "fixture tests passed" in terminal.text:
+                break
             terminal.send(b"\x1b[<65;12;16M")
         terminal.wait("fixture tests passed")
         row = next(y for y, line in enumerate(terminal.lines) if "▾" in line)
@@ -948,6 +968,14 @@ def thread_links_and_input(binary, directory):
         ]:
             target = f"https://t3.example.test/client/fixture-env/{route}"
             terminal.wait_bytes(b"\x1b]8;;" + target.encode() + b"\x1b\\" + label.encode() + b"\x1b]8;;\x1b\\")
+        for label, ansi in [("Literal identity", "brightmagenta"), ("t3#101", "brightblue"),
+                            ("fixture file", "green")]:
+            y, x = next((y, line.index(label)) for y, line in enumerate(terminal.lines) if label in line)
+            assert terminal.screen.buffer[y][x].fg == ansi, (label, terminal.screen.buffer[y][x])
+        click(terminal, "fixture file")
+        terminal.wait("/work/report notes.md")
+        assert any("/work/report notes.md" in line for line in terminal.lines[-3:]), terminal.text
+        assert "Could not open link" not in terminal.text
         click(terminal, "Literal identity")
         terminal.wait("Inspect Identity fixture.")
         assert not native_payloads(paths)

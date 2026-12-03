@@ -27,7 +27,7 @@ Usage: t3oxide [COMMAND] [OPTIONS]
 Rex options:
   --session LABEL     session label (default: t3oxide)
   --client ID         show the session on this connected Rex client
-  --placement NAME    tab, split or float (default: tab)
+  --placement NAME    tab, split or float (scratchpad defaults to float)
   --view NAME         conversation, browse, details, activity or scratchpad
   --title TITLE       human-readable title for a new tab or pane
 
@@ -121,6 +121,7 @@ impl Default for Args {
 impl Args {
     pub fn parse(args: Vec<String>) -> Result<Self> {
         let mut result = Self::default();
+        let mut explicit_placement = false;
         let mut i = 0;
         let mut words = Vec::new();
         while i < args.len() {
@@ -164,7 +165,10 @@ impl Args {
                         "--session" => result.rex_session = Some(value),
                         "--client" => result.rex_client = Some(value),
                         "--title" => result.rex_title = Some(value),
-                        "--placement" => result.rex_placement = value.parse()?,
+                        "--placement" => {
+                            explicit_placement = true;
+                            result.rex_placement = value.parse()?;
+                        }
                         "--view" => result.rex_view = value.parse()?,
                         _ => unreachable!(),
                     }
@@ -236,6 +240,10 @@ impl Args {
                     && result.rex_placement == Placement::Tab),
             "Rex placement options require the rex command"
         );
+        if result.command == "rex" && result.rex_view == PaneView::Scratchpad && !explicit_placement
+        {
+            result.rex_placement = Placement::Float;
+        }
         for value in [&result.rex_session, &result.rex_client, &result.rex_title]
             .into_iter()
             .flatten()
@@ -541,6 +549,21 @@ mod tests {
     fn exact_source_required() {
         assert!(parse(&["--thread", "x"]).is_err());
         assert!(parse(&["inspect", "--env", "a", "--thread", "t"]).is_err());
+    }
+    #[test]
+    fn scratchpad_float_default_respects_explicit_placement() {
+        assert_eq!(
+            parse(&["rex", "--view", "scratchpad"])
+                .unwrap()
+                .rex_placement,
+            Placement::Float
+        );
+        assert_eq!(
+            parse(&["rex", "--placement", "tab", "--view", "scratchpad"])
+                .unwrap()
+                .rex_placement,
+            Placement::Tab
+        );
     }
     #[test]
     fn bounds_are_enforced() {

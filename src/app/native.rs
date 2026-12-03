@@ -1011,7 +1011,6 @@ impl App {
                 self.menu("Native approval", string(&request, "prompt"), choices);
             }
             "user_input_request" => {
-                validate_questions(&request)?;
                 let active = self.active.as_ref().context("Conversation closed")?;
                 let form = crate::attention::Form::from_request(
                     &self.environments[active.profile].environment_id,
@@ -1345,40 +1344,6 @@ fn validate_selection(selection: &Value, catalog: &Value) -> Result<()> {
     }
     Ok(())
 }
-fn validate_questions(request: &Value) -> Result<()> {
-    let questions = array(request, "questions");
-    ensure!(
-        !questions.is_empty() && questions.len() <= 8,
-        "Question form exceeds supported bounds"
-    );
-    let mut ids = HashSet::new();
-    for q in questions {
-        let id = string(q, "id");
-        ensure!(
-            domain::valid_id(&id) && id.len() <= 128 && ids.insert(id),
-            "Question identities are missing or duplicated"
-        );
-        ensure!(
-            array(q, "options").len() <= 24,
-            "Question has too many options"
-        );
-        for flag_name in ["required", "multiSelect", "allowCustomAnswer"] {
-            ensure!(
-                q.get(flag_name).is_none_or(Value::is_boolean),
-                "Unsupported question flag"
-            );
-        }
-        for o in array(q, "options") {
-            ensure!(
-                o["label"]
-                    .as_str()
-                    .is_some_and(|s| !s.is_empty() && s.len() <= 256),
-                "Unsupported question option"
-            );
-        }
-    }
-    Ok(())
-}
 fn offered_answer(q: &Value, text: &str) -> bool {
     array(q, "options").iter().any(|o| {
         o["value"]
@@ -1447,7 +1412,7 @@ fn validate_answer(q: &Value, answer: Option<&Value>) -> Result<()> {
             "{header} requires an answer"
         );
         let mut seen = HashSet::new();
-        ensure!(values.len() <= 32, "Too many answer selections");
+        ensure!(values.len() <= 128, "Too many answer selections");
         for v in values {
             let s = v.as_str().context("Invalid answer type")?;
             ensure!(

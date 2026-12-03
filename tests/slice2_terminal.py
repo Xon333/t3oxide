@@ -20,6 +20,7 @@ from rust_terminal import native_calls
 from slt_terminal import CTRL_ENTER, ESC, Terminal, click, fixture, native_payloads, private_json, wait_file
 
 
+LOCAL_ICON = "\uf179" if sys.platform == "darwin" else "\uf17c"
 PIN_COUNT = 36
 HUB_THREAD = "b-1"
 REVIEW = "Review fixture schema"
@@ -230,8 +231,8 @@ def dashboard_queue(binary, primary, secondary, routing):
         assert "hidden-deleted" not in terminal.text
         assert DISABLED not in terminal.text
         assert REVIEW not in terminal.text
-        assert any("Desk hub" in line and "▣1" in line and "Desk T3" not in line for line in terminal.lines)
-        assert any("Remote hub" in line and "▣2" in line and "Remote T3" not in line for line in terminal.lines)
+        assert any("Desk hub" in line and f"{LOCAL_ICON}1" in line and "Desk T3" not in line for line in terminal.lines)
+        assert any("Remote hub" in line and f"{LOCAL_ICON}2" in line and "Remote T3" not in line for line in terminal.lines)
         assert native_calls(primary, "scheduledTasks.subscribe")
         wait_native_call(terminal, secondary, "scheduledTasks.subscribe")
         assert ENABLED not in terminal.text
@@ -239,6 +240,7 @@ def dashboard_queue(binary, primary, secondary, routing):
         click(terminal, "WEEK")
         for label in [ENABLED, "14:37", "↑↓ scroll"]:
             terminal.wait(label)
+        assert "Desk T3 · Desk T3" not in terminal.text
         terminal.send(b"\x1b[F")  # End reaches the remaining schedule details.
         for label in ["Upcoming sync 4", "Remote T3 · schedules unsupported"]:
             terminal.wait(label)
@@ -251,9 +253,9 @@ def dashboard_queue(binary, primary, secondary, routing):
             terminal.wait(label)
         terminal.wait("2/2 online")
         assert "Hidden child needle" not in terminal.text and "Nested remote worker" not in terminal.text
-        assert "● ▣1 Desk T3" in terminal.text and "● ▣2 Remote T3" in terminal.text
+        assert f"{LOCAL_ICON}1 Desk T3" in terminal.text and f"{LOCAL_ICON}2 Remote T3" in terminal.text
         line = next(line for line in terminal.lines if "◉ Active implementation" in line)
-        assert "↳ 2" in line and "▣1" in line and "Desk T3" not in line
+        assert "↳ 2" in line and f"{LOCAL_ICON}1" in line and "Desk T3" not in line
         assert "Completed helper question" not in terminal.text
         assert "Loaded" not in terminal.lines[1]
         for metric, color in [("1 running", "brightgreen"), ("Needs you", "brightbrown"),
@@ -283,7 +285,7 @@ def dashboard_queue(binary, primary, secondary, routing):
         click(terminal, "☾ 1")
         terminal.wait("hidden-snoozed")
         assert any("hidden-snoozed" in line and "4h" in line for line in terminal.lines)
-        click(terminal, "☾ 1")
+        terminal.send(ESC)
         assert "hidden-snoozed" not in terminal.text
         for heading in ["Needs you", "Pull requests", "Active agents"]:
             assert any(f"{heading} ─" in line for line in terminal.lines), terminal.text
@@ -446,10 +448,11 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
         terminal.wait("⌘B Backlog (0)")
         count_y = next(i for i, line in enumerate(terminal.lines) if "⌘B Backlog (0)" in line)
         empty_color = terminal.screen.buffer[count_y][terminal.lines[count_y].index("(0)")].fg
-        terminal.wait("~~~           ~~~~~")
+        body = terminal.lines[count_y + 2:-1]
+        assert not any("/" in line or "\\" in line for line in body), terminal.text
         terminal.send(b"\x1b[98;9:1u\x1b[98;9:3u")
         terminal.wait("Backlog is empty")
-        assert "~~~           ~~~~~" not in terminal.text
+        assert not any(line.count("/") + line.count("\\") > 10 for line in terminal.lines)
         click(terminal, "Dashboard")
         terminal.wait("Active agents")
         assert "/backlog" not in terminal.text, terminal.text

@@ -100,7 +100,7 @@ function validateQuestionAnswers(action, projection) {
     'The request changed or is unsupported. Refresh and review it.', 'stale');
   if (current.kind !== 'user_input_request') return;
   const questions = current.questions, ids = new Set();
-  requireThat(Array.isArray(questions) && questions.length > 0 && questions.length <= 8,
+  requireThat(Array.isArray(questions) && questions.length > 0 && questions.length <= 64,
     'Review this native question form in full T3.', 'unsupported');
   requireThat(action.answers && typeof action.answers === 'object' && !Array.isArray(action.answers), 'Missing answers.');
   for (const question of questions) {
@@ -109,13 +109,13 @@ function validateQuestionAnswers(action, projection) {
     for (const flag of ['required','multiSelect','allowCustomAnswer'])
       requireThat(question[flag] === undefined || typeof question[flag] === 'boolean', 'Unsupported native question flag.', 'unsupported');
     const options = question.options ?? [];
-    requireThat(Array.isArray(options) && options.length <= 24, 'Unsupported native question choices.', 'unsupported');
+    requireThat(Array.isArray(options) && options.length <= 128, 'Unsupported native question choices.', 'unsupported');
     const offered = new Set(), choiceIds = new Set();
     for (const option of options) {
       requireThat(option && typeof option === 'object' && !Array.isArray(option), 'Unsupported native question choice.', 'unsupported');
       requireThat(option.value === undefined || typeof option.value === 'string', 'Unsupported native question value type.', 'unsupported');
       const value = option.value === undefined ? option.label : option.value;
-      requireThat(typeof option.label === 'string' && option.label.length > 0 && option.label.length <= 256 &&
+      requireThat(typeof option.label === 'string' && option.label.length > 0 && Buffer.byteLength(option.label) <= 4096 &&
         typeof value === 'string' && value.trim().length > 0 && !offered.has(value), 'Invalid or duplicate native question choice.', 'unsupported');
       if (option.id !== undefined) {
         identifier(option.id, 'choice id');
@@ -130,7 +130,7 @@ function validateQuestionAnswers(action, projection) {
     const allowed = value => typeof value === 'string' && Buffer.byteLength(value) <= LIMIT.prompt &&
       (custom || offered.has(value));
     if (question.multiSelect === true && options.length > 0) {
-      requireThat(Array.isArray(answer) && answer.length <= 32 && (!required || answer.length > 0) &&
+      requireThat(Array.isArray(answer) && answer.length <= 128 && (!required || answer.length > 0) &&
         answer.every(value => allowed(value) && value.trim().length > 0) && new Set(answer).size === answer.length,
       `Invalid selections: ${question.header ?? question.id}`);
     } else requireThat(allowed(answer) && (!required || answer.trim().length > 0), `Invalid answer: ${question.header ?? question.id}`);

@@ -438,6 +438,13 @@ impl Thread {
         }
         let label = match self.human_request() {
             Some((_, "approval")) => "Approval",
+            None if self.inbox()["pendingRequestType"] == "secret"
+                && self.inbox()["pendingRequestId"]
+                    .as_str()
+                    .is_some_and(valid_id) =>
+            {
+                "Secret"
+            }
             Some(_) => "Question",
             None if flag(self.inbox(), "pendingChildRequest") => "Child request",
             None if flag(self.inbox(), "pendingReview") => "Plan review",

@@ -292,6 +292,7 @@ impl Context {
             scroll_pos,
             scroll_delta_frame,
             prev_modal_active: focus.prev_modal_active,
+            capture_all_links: false,
             app_link_scheme: None,
             activated_links: Vec::new(),
             clipboard_text: None,

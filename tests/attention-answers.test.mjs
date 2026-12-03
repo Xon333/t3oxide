@@ -77,3 +77,23 @@ test('unsupported native choice types do not fall back to labels or dispatch',as
     finally {server.close();}
   }
 });
+
+test('a large paged form dispatches all reviewed answers in one native command', async () => {
+  const {server, projection, calls, action} = fixture();
+  try {
+    const questions = Array.from({length: 12}, (_, field) => ({
+      id: `field-${field}`, question: `Choose for field ${field}`,
+      options: Array.from({length: 30}, (_, i) => ({label: `Option ${i}`, description: 'A longer explanation'}))
+    }));
+    questions[0].question = 'A long prompt. '.repeat(1000);
+    projection.turnItems[0].questions = questions;
+    action.answers = Object.fromEntries(questions.map(q => [q.id, 'Option 29']));
+    const [offer] = requests(projection);
+    assert.ok(offer.supported);
+    assert.equal(offer.questions[0].question, questions[0].question);
+    action.revision = offer.revision;
+    await server.act('answer', action);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].answers, action.answers);
+  } finally {server.close();}
+});

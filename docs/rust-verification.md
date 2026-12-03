@@ -1,3 +1,33 @@
+# Threads and compact Scratchpad
+
+On M1 Pro ARM64, formatting, strict Clippy, rustdoc and all 237 Rust tests
+passed. The adapter checks passed all 288 Node tests and five Python tests.
+The rebuilt release passed code-signature verification, all 31 SLT PTY checks
+and the Slice 2 PTY suite. The color checks ran with `NO_COLOR` unset.
+
+SLT render tests checked that Threads keeps top-level dividers, gives pinned
+hubs space and separates projects with a blank row. Compact Scratchpad tests
+covered 16, 24 and 34 columns. They checked the full, clickable help label
+and the clean body. The PTY checks used synthetic profiles and temporary state.
+
+# Native Rex launcher and request forms
+
+The M1 Pro ARM64 release passed 235 Rust tests, 288 Node tests and five Python
+tests. Formatting, strict Clippy, rustdoc and code-signature verification passed.
+The HTTP/WebSocket loopback fixture passed all 12 crash-recovery cases.
+
+Both release PTY suites passed. The SLT suite opened a ten-question offer,
+filtered thirty choices on the final page and checked the exact answers in one
+native submission. An adapter fixture covered twelve questions, thirty choices
+per question and a prompt longer than the queue preview. File-link clicks kept
+the source path in the status bar. Thread-link clicks opened the exact source.
+
+Launcher fixtures checked the right edge at 96 and 180 columns, display-only
+counts, schedule locations and the Snoozed picker. An isolated native Rex
+session on M1 Pro opened Scratchpad from the launcher in a floating layer.
+Esc closed the layer and returned to the same launcher. The checks used
+synthetic profiles and temporary state.
+
 # WEEK, pull requests and Threads
 
 The macOS ARM64 release passed 234 Rust tests, 287 Node tests and five Python
