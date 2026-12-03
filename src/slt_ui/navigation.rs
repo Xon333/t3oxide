@@ -9,7 +9,7 @@ use std::{
 };
 use unicode_width::UnicodeWidthStr;
 
-const PIN_PREVIEW: usize = 3;
+use super::PIN_PREVIEW;
 const PIN_PAGE_SIZE: usize = 4;
 
 #[derive(Debug, Default)]
@@ -79,7 +79,7 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
             };
             if row.project_host_badge {
                 title.push_str(" · ");
-                title.push_str(&row.source.environment_label);
+                title.push_str(&row.source.environment_badge);
             }
             groups.push((key, title, Vec::new()));
             groups.len() - 1
@@ -182,7 +182,7 @@ pub(super) fn draw_navigator(
         })
         .col(|ctx| {
             ctx.container().px(2).row(|ctx| {
-                ctx.text("Browse").fg(theme.primary).bold().grow(1);
+                ctx.text("Threads").fg(theme.primary).bold().grow(1);
                 if !view.lane.is_empty() && view.lane != "Browse" {
                     ctx.text(&view.lane).dim().truncate();
                 }
@@ -289,7 +289,7 @@ pub(super) fn draw_navigator(
                                     title.bold();
                                 }
                                 if row.host_badge {
-                                    let host = &row.source.environment_label;
+                                    let host = &row.source.environment_badge;
                                     let host_width = (row_width / 3).max(1) as usize;
                                     let host = super::elide(host, host_width);
                                     ctx.text(format!(" {host} "))
@@ -566,9 +566,6 @@ pub(super) fn draw_attention(
                                 && question.supporting_markdown.trim() != question.summary.trim()
                             {
                                 ctx.separator();
-                                if question.supporting_truncated {
-                                    ctx.text("Excerpt").dim();
-                                }
                                 state.reports.draw(
                                     ctx,
                                     &question.supporting_source_key,
@@ -577,6 +574,9 @@ pub(super) fn draw_attention(
                                     geometry,
                                     &question.supporting_links,
                                 );
+                                if question.supporting_truncated {
+                                    ctx.text("…").dim();
+                                }
                             }
                         });
                     ctx.row(|ctx| {

@@ -57,7 +57,7 @@ Options:
   --activity-cursor C activity: opaque earlier page cursor
   --version / --help
 
-F1 Actions · F3 Browse · F4 Details · F5 Activity
+F1 Actions · F3 Threads · F4 Details · F5 Activity
 Enter opens the selected conversation or inserts a newline in the prompt.
 Ctrl+] send · Ctrl+S Stop + queue hold · Ctrl+Y requests · Ctrl+Q exit.
 Drafts survive exit. Accepted native work continues.

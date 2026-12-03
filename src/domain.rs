@@ -51,6 +51,13 @@ pub struct ScheduledTask {
     pub blocked: bool,
 }
 
+/// Show an instant in the client’s local time zone when its offset is available.
+pub(crate) fn local_schedule_time(at: OffsetDateTime) -> Option<OffsetDateTime> {
+    time::UtcOffset::local_offset_at(at)
+        .ok()
+        .and_then(|offset| at.checked_to_offset(offset))
+}
+
 /// The last read state for a profile's scheduled tasks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScheduledTaskStatus {
@@ -377,25 +384,54 @@ impl Thread {
                     && self.inbox()["activeRunId"].as_str().is_some_and(valid_id)
             })
     }
+    fn nested_agent(&self) -> bool {
+        self.kind() == "subagent"
+            || flag(&self.raw, "delegated")
+            || flag(&self.raw, "delegatedUnderParent")
+            || flag(&self.raw["lineage"], "sideChat")
+    }
+    pub(crate) fn dashboard_working(&self) -> bool {
+        !self.nested_agent() && !self.archived_or_deleted() && !self.reviewed() && self.working()
+    }
     pub fn attention(&self) -> bool {
         self.inbox()["pendingRequestCount"].as_u64().unwrap_or(0) > 0
             || flag(self.inbox(), "pendingChildRequest")
             || flag(self.inbox(), "pendingReview")
             || self.status == "failed"
     }
+    pub(crate) fn owner_queue_allows(&self, approval: bool) -> bool {
+        !self.reviewed()
+            && !self.archived_or_deleted()
+            && !self.later()
+            && (!self.nested_agent()
+                || approval
+                    && matches!(
+                        self.status.as_str(),
+                        "preparing" | "starting" | "running" | "waiting"
+                    ))
+    }
     pub fn human_request(&self) -> Option<(&str, &str)> {
         let id = self.inbox()["pendingRequestId"]
             .as_str()
             .filter(|id| valid_id(id))?;
-        let kind = self.inbox()["pendingRequestType"].as_str()?;
-        matches!(kind, "approval" | "user_input").then_some((id, kind))
+        match self.inbox()["pendingRequestType"].as_str()? {
+            "user_input" => Some((id, "user_input")),
+            "approval" | "command" | "file-read" | "file-change" | "permission" => {
+                Some((id, "approval"))
+            }
+            _ => None,
+        }
     }
     /// The owner can act on a pending native request, child request or plan review.
     pub fn needs_you(&self) -> bool {
         self.action_label_at(OffsetDateTime::now_utc()).is_some()
     }
     pub(crate) fn action_label_at(&self, now: OffsetDateTime) -> Option<&'static str> {
-        if self.reviewed() || self.archived_or_deleted() || self.snoozed_at(now) {
+        if self.nested_agent()
+            || self.reviewed()
+            || self.archived_or_deleted()
+            || self.snoozed_at(now)
+        {
             return None;
         }
         let label = match self.human_request() {
@@ -504,11 +540,17 @@ impl Thread {
         self.snoozed_at(OffsetDateTime::now_utc())
     }
     fn snoozed_at(&self, now: OffsetDateTime) -> bool {
+        self.snooze_wake_at().is_some_and(|at| at > now)
+    }
+
+    /// The native wake time after applying any newer wake condition.
+    pub(crate) fn snooze_wake_at(&self) -> Option<OffsetDateTime> {
         self.inbox()["effectiveSnoozeUntil"]
             .as_str()
             .or_else(|| self.inbox()["snoozedUntil"].as_str())
-            .is_some_and(|value| OffsetDateTime::parse(value, &Rfc3339).is_ok_and(|at| at > now))
+            .and_then(|value| OffsetDateTime::parse(value, &Rfc3339).ok())
     }
+
     pub fn lane(&self) -> &'static str {
         if self.inbox().is_null() {
             "Unknown"
@@ -801,7 +843,7 @@ pub const ACTIONS: &[Action] = &[
     Action {
         name: "views",
         label: "Conversation filters",
-        description: "Browse, unread, active, pinned and settled",
+        description: "Threads, unread, active, pinned and settled",
         key: "",
     },
     Action {
@@ -1010,7 +1052,7 @@ pub const ACTIONS: &[Action] = &[
     },
     Action {
         name: "browse",
-        label: "Browse",
+        label: "Threads",
         description: "Open pinned hubs, requests and projects",
         key: "F3",
     },
@@ -1289,7 +1331,7 @@ mod tests {
     }
 
     #[test]
-    fn browse_keeps_native_pin_order_and_reaches_attention_under_collapsed_parents() {
+    fn browse_keeps_pin_order_and_keeps_child_questions_inside_the_thread() {
         let mut rows = vec![
             thread(0, "parent", None),
             thread(0, "legacy", Some("parent")),
@@ -1306,9 +1348,19 @@ mod tests {
         rows[5].raw["inbox"] = json!({"settled":true});
         assert_eq!(
             visible_threads(&rows, "", "Browse", "all", None, &HashSet::new()),
-            vec![(3, 0), (2, 0), (4, 0), (0, 0)]
+            vec![(3, 0), (2, 0), (0, 0)]
         );
-        rows[4].raw["inbox"]["pendingRequestType"] = json!("auth_refresh");
+        assert_eq!(rows[4].human_request(), Some(("q", "user_input")));
+        assert_eq!(
+            visible_threads(&rows, "", "Needs you", "all", None, &HashSet::new()),
+            vec![]
+        );
+        rows[0].raw["inbox"] = rows[4].raw["inbox"].clone();
+        assert_eq!(
+            visible_threads(&rows, "", "Needs you", "all", None, &HashSet::new()),
+            vec![(0, 0)]
+        );
+        rows[0].raw["inbox"]["pendingRequestId"] = json!("");
         assert_eq!(
             visible_threads(&rows, "", "Needs you", "all", None, &HashSet::new()),
             vec![]

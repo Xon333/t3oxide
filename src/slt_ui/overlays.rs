@@ -89,7 +89,7 @@ pub(super) fn draw_help(ctx: &mut Context, help: &mut Help, composer: bool) {
                             ("? / F8", "Help (F8 while typing)"),
                             ("F1 / Ctrl+P", "Actions"),
                             ("Ctrl+F", "Switch conversations"),
-                            ("F2 / F3", "Needs you / Browse"),
+                            ("F2 / F3", "Needs you / Threads"),
                             ("F4 / F5", "Details / Activity"),
                             ("Ctrl+R", "Refresh"),
                             ("Ctrl+S", "Stop"),

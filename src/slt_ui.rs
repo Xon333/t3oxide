@@ -2,6 +2,8 @@
 //! Controller actions retain native source identities; a widget never acknowledges a write.
 
 mod dashboard;
+
+const PIN_PREVIEW: usize = 8;
 mod navigation;
 mod overlays;
 pub(crate) mod scratchpad;
@@ -301,9 +303,9 @@ pub fn draw(
                                 ctx.container().px(1).gap(1).row(|ctx| {
                                     ctx.text(&view.title).bold().truncate().grow(1);
                                     let browse_label = if state.navigator_shown {
-                                        "F3 Hide Browse"
+                                        "F3 Hide Threads"
                                     } else {
-                                        "F3 Browse"
+                                        "F3 Threads"
                                     };
                                     if control(ctx, browse_label) {
                                         actions.push(Action::Command("browse".into()));
@@ -1492,7 +1494,13 @@ pub(crate) mod tests {
                     draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
                 });
             }
-            for label in ["Browse", "Actions", PROMPT_GLYPH, "Model", "retained draft"] {
+            for label in [
+                "Threads",
+                "Actions",
+                PROMPT_GLYPH,
+                "Model",
+                "retained draft",
+            ] {
                 backend.assert_contains(label);
             }
             backend.assert_contains(" Model ");
@@ -1977,6 +1985,7 @@ pub(crate) mod tests {
             thread: "source-thread".into(),
             environment: "native-environment".into(),
             environment_label: "Environment".into(),
+            environment_badge: "▣".into(),
             project_id: "project-id".into(),
             project: "Project".into(),
         };
@@ -2067,7 +2076,7 @@ pub(crate) mod tests {
             });
         }
         backend.assert_contains(PROMPT_GLYPH);
-        backend.assert_contains("Browse");
+        backend.assert_contains("Threads");
         backend.assert_contains("Ctrl+Enter send");
         state.attention_mode = true;
         state.questions.push(AttentionItem {
@@ -2146,7 +2155,7 @@ pub(crate) mod tests {
         backend.assert_contains("Question changed");
         backend.assert_contains("Original question wording");
         backend.assert_contains("Retained native evidence");
-        backend.assert_contains("Excerpt");
+        backend.assert_contains("…");
         let (x, y) = backend
             .find_text("Answer")
             .expect("disabled answer stays visible");

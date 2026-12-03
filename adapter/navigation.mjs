@@ -1,7 +1,7 @@
 // Bounded thread navigation, derived only from T3's authoritative lineage.
-import { childRunLive, clip, identifier, isActiveRunStatus, LIMIT, navigationPinned, requireThat, shellRuntime } from './core.mjs';
+import { childRunLive, effectiveSnoozeUntil, clip, identifier, isActiveRunStatus, LIMIT, navigationPinned, requireThat, shellRuntime } from './core.mjs';
 import { lineage, providerIdentity } from './models.mjs';
-import { effectiveSnoozeUntil, inboxMetadata, meaningfulActivity, safePath } from './native.mjs';
+import { inboxMetadata, meaningfulActivity, safePath } from './native.mjs';
 
 export function threadType(thread) {
   const l = lineage(thread.lineage);
@@ -11,15 +11,17 @@ export function threadType(thread) {
   return l.parentThreadId === null ? 'main' : 'unknown';
 }
 
-function humanRequest(request) {
-  return typeof request?.id === 'string' && request.id.length > 0 &&
-    (request.kind === 'approval' || request.kind === 'user_input');
+function humanRequestKind(request) {
+  if (typeof request?.id !== 'string' || request.id.length === 0) return null;
+  if (request.kind === 'user_input') return 'user_input';
+  return ['approval', 'command', 'file-read', 'file-change', 'permission'].includes(request.kind) ? 'approval' : null;
 }
 
 function childRequestParents(threads, now) {
   const byID=new Map(threads.map(t=>[t.id,t])), pending=new Set();
   for (const t of threads) {
-    if (threadType(t)!=='subagent' || !humanRequest(t.pendingRuntimeRequest) ||
+    // The coordinator owns child questions. Only approvals need the human.
+    if (threadType(t)!=='subagent' || humanRequestKind(t.pendingRuntimeRequest) !== 'approval' ||
         t.creationSource==='provider' || !childRunLive(t) || t.settledOverride === 'settled' ||
         effectiveSnoozeUntil(t, false, now)) continue;
     const seen=new Set([t.id]); let parent=lineage(t.lineage)?.parentThreadId;
@@ -181,8 +183,9 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
   const browseRank = t => {
     if (!priority.has(t)) {
       const runtime = shellRuntime(t, pendingChildRequests.has(t.id));
-      const action = t.settledOverride !== 'settled' && !snoozeFor(t) &&
-        (runtime.pendingReview || pendingChildRequests.has(t.id) || humanRequest(t.pendingRuntimeRequest));
+      const nested = threadType(t) === 'subagent' || delegatedParent(t) !== null || t.lineage?.sideChat === true;
+      const action = !nested && t.settledOverride !== 'settled' && !snoozeFor(t) &&
+        (runtime.pendingReview || pendingChildRequests.has(t.id) || humanRequestKind(t.pendingRuntimeRequest) !== null);
       const isPin = pinned(t);
       let rank;
       if (isPin && hubTitles.get(t.projectId)?.has(t.title)) {
@@ -191,9 +194,10 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
         const at = Date.parse(activityFor(t).at || t.updatedAt);
         const running = Boolean(t.activeRunId) && ['preparing', 'starting', 'running'].includes(runtime.status);
         if (action && (running || !Number.isFinite(at) || at >= cutoff)) rank = 1;
-        else if (runtime.working) rank = 2;
+        else if (!nested && runtime.working) rank = 2;
         else if (isPin) rank = 3;
-        else rank = 4;
+        else if (t.settledOverride !== 'settled' && snoozeFor(t)) rank = 4;
+        else rank = 5;
       } else {
         rank = isPin ? 1 : action ? 2 : t.settledOverride !== 'settled' ? 3 : 4;
       }
@@ -296,6 +300,7 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     const row = { id: t.id, title: clip(t.title,512).text,
       ...(typeof t.createdAt==='string' ? {createdAt:clip(t.createdAt,64).text} : {}),
       ...(typeof t.updatedAt==='string' ? {updatedAt:clip(t.updatedAt,64).text} : {}),
+      ...(delegatedParent(t) ? {delegated:true} : {}),
       ...(underParent(t) ? {delegatedUnderParent:true} : {}),
       ...(inbox ? {inbox} : {}),
       ...(t.projectId == null ? {} : { projectId: identifier(t.projectId, 'project id') }),

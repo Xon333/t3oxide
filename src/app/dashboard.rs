@@ -1,16 +1,17 @@
 //! Project read-only launcher data and route explicitly activated pointers.
 use super::*;
 use crate::{
-    github_queue::{GithubQueue, QueueKind, QueueState},
+    github_queue::{CiStatus, GithubQueue, QueueKind, QueueState},
     scratchpad::Intent as Pointer,
     slt_ui::SurfaceState,
-    ui::{DashboardQueue, QueueRow},
+    ui::{DashboardQueue, PullRequestRow, QueueRow, ScheduleRow},
 };
 
 impl DashboardQueue {
     pub(super) fn update_github(&mut self, github: &GithubQueue) {
-        use QueueKind::{FailingCi, RecentlyMerged, ReviewRequested};
+        use QueueKind::{AuthoredOpen, FailingCi, RecentlyMerged, ReviewRequested};
         self.review_count = github.state(ReviewRequested).live_count();
+        self.authored_open_count = github.state(AuthoredOpen).live_count();
         self.merged_total = github
             .state(RecentlyMerged)
             .last_success()
@@ -18,7 +19,8 @@ impl DashboardQueue {
         let mut status = Vec::new();
         for (kind, label, rows) in [
             (ReviewRequested, "Review requested", &mut self.reviews),
-            (FailingCi, "Failing CI", &mut self.failures),
+            (AuthoredOpen, "My open PRs", &mut self.authored_open),
+            (FailingCi, "CI failures", &mut self.failures),
             (RecentlyMerged, "Recently merged", &mut self.merged),
         ] {
             let category = github.state(kind);
@@ -42,11 +44,22 @@ impl DashboardQueue {
                 }
                 for pr in &snapshot.rows {
                     let meta = format!("{}#{}", pr.repository, pr.number);
+                    let ci = matches!(kind, AuthoredOpen | FailingCi).then_some(match category {
+                        QueueState::Live(_) if kind == FailingCi => CiStatus::Failed,
+                        QueueState::Live(_) => pr.ci,
+                        _ => CiStatus::Unknown,
+                    });
+                    let status = ci.map_or(String::new(), |ci| format!(" · {}", ci.label()));
                     rows.push(QueueRow {
                         key: pr.url.clone(),
                         title: pr.title.clone(),
-                        meta: meta.clone(),
-                        detail: format!("{label} · {meta}\n{}\n{}", pr.title, pr.url),
+                        detail: format!("{label} · {meta}{status}\n{}\n{}", pr.title, pr.url),
+                        meta,
+                        pr: Some(PullRequestRow {
+                            number: pr.number,
+                            repository: pr.repository.clone(),
+                            ci,
+                        }),
                     });
                 }
             }
@@ -56,22 +69,26 @@ impl DashboardQueue {
 
     fn pr_report(&self, query: &str) -> String {
         let (scope, search) = query.split_once(char::is_whitespace).unwrap_or((query, ""));
-        let (indices, search): (&[usize], &str) = match scope {
-            "open" => (&[0, 1], search),
-            "waiting" | "reviews" => (&[0], search),
-            "ci" | "failures" => (&[1], search),
-            "merged" => (&[2], search),
-            _ => (&[0, 1, 2], query),
+        use QueueKind::{AuthoredOpen, FailingCi, RecentlyMerged, ReviewRequested};
+        let (groups, search): (&[QueueKind], &str) = match scope {
+            "open" => (&[AuthoredOpen, ReviewRequested, FailingCi], search),
+            "waiting" | "reviews" => (&[ReviewRequested], search),
+            "ci" | "failures" => (&[FailingCi], search),
+            "merged" => (&[RecentlyMerged], search),
+            _ => (
+                &[ReviewRequested, AuthoredOpen, FailingCi, RecentlyMerged],
+                query,
+            ),
         };
         let term = search.trim().to_lowercase();
         let mut sections = Vec::new();
-        let groups = [
-            ("PRs waiting", &self.reviews),
-            ("CI failures", &self.failures),
-            ("Recently merged", &self.merged),
-        ];
-        for index in indices {
-            let (label, rows) = groups[*index];
+        for group in groups {
+            let (label, rows) = match group {
+                ReviewRequested => ("PRs waiting", &self.reviews),
+                FailingCi => ("CI failures", &self.failures),
+                AuthoredOpen => ("My open PRs", &self.authored_open),
+                RecentlyMerged => ("Recently merged", &self.merged),
+            };
             let matches: Vec<_> = rows
                 .iter()
                 .filter(|row| row.detail.to_lowercase().contains(&term))
@@ -85,7 +102,7 @@ impl DashboardQueue {
             sections.push("No matching PRs in the loaded queue.".into());
         }
         if let Some(total) = self.merged_total
-            && indices.contains(&2)
+            && groups.contains(&RecentlyMerged)
             && total > self.merged.len() as u64
         {
             sections.push(format!("Recently merged: {} of {total}", self.merged.len()));
@@ -126,34 +143,40 @@ impl App {
                 let next = if task.blocked {
                     "Blocked".into()
                 } else if let Some(at) = task.next_run_at {
-                    match time::UtcOffset::local_offset_at(at)
-                        .ok()
-                        .and_then(|offset| at.checked_to_offset(offset))
-                    {
-                        Some(local) => {
-                            format!("{} {:02}:{:02}", local.date(), local.hour(), local.minute())
-                        }
-                        None => format!("{} {:02}:{:02} UTC", at.date(), at.hour(), at.minute()),
-                    }
+                    let local = domain::local_schedule_time(at);
+                    let suffix = if local.is_some() { "" } else { " UTC" };
+                    let at = local.unwrap_or(at);
+                    format!("{} {:02}:{:02}{suffix}", at.date(), at.hour(), at.minute())
                 } else {
                     "Next run pending".into()
                 };
                 let hub = self.scheduled_task_hub(profile, task).unwrap_or(&env.label);
-                queue.schedules.push(QueueRow {
-                    key: format!("{}\0{}", env.id, task.id),
-                    title: task.title.clone(),
-                    meta: if feed.status == ScheduledTaskStatus::Ready {
-                        next.clone()
-                    } else {
-                        format!("cached · {next}")
+                queue.schedules.push(ScheduleRow {
+                    next_run_at: task.next_run_at.filter(|_| !task.blocked),
+                    row: QueueRow {
+                        pr: None,
+                        key: format!("{}\0{}", env.id, task.id),
+                        title: task.title.clone(),
+                        meta: if feed.status == ScheduledTaskStatus::Ready {
+                            next.clone()
+                        } else {
+                            format!("cached · {next}")
+                        },
+                        detail: format!(
+                            "{} · {}\n{}\nSchedule ON · {}\nNext run: {next}",
+                            env.label, hub, task.title, task.schedule_kind
+                        ),
                     },
-                    detail: format!(
-                        "{} · {}\n{}\nSchedule ON · {}\nNext run: {next}",
-                        env.label, hub, task.title, task.schedule_kind
-                    ),
                 });
             }
         }
+        queue.schedules.sort_by(|left, right| {
+            (left.next_run_at.is_none(), left.next_run_at, &left.row.key).cmp(&(
+                right.next_run_at.is_none(),
+                right.next_run_at,
+                &right.row.key,
+            ))
+        });
         queue.schedules_status = notes.join(" · ");
     }
 

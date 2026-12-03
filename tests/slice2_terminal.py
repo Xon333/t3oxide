@@ -6,7 +6,7 @@ python tests/slice2_terminal.py --binary target/debug/t3oxide.
 """
 import argparse
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import re
 from pathlib import Path
@@ -32,14 +32,19 @@ DRAFT = "Scratch draft · 日本語"
 
 
 def build_profiles(directory):
+    tomorrow = (datetime.now(timezone.utc) + timedelta(days=1)).replace(hour=14, minute=37, second=0, microsecond=0)
     enabled = {
         "id": "fixture-on", "title": ENABLED, "projectId": "project-a",
         "threadId": None, "enabled": True, "schedule": {"type": "fixed_time", "timeOfDay": "14:37"},
-        "nextRunAt": "2099-01-03T14:37:00.000Z",
+        "nextRunAt": tomorrow.isoformat(),
     }
     primary = fixture(
         directory / "desk", stream=False, browseFixture=True, persistInitialState=True,
-        scheduledTasks=[enabled, {**enabled, "id": "fixture-off", "title": DISABLED, "enabled": False}],
+        scheduledTasks=[enabled, *[
+            {**enabled, "id": f"job-{i}", "title": f"Upcoming sync {i}",
+             "nextRunAt": (tomorrow + timedelta(days=i)).isoformat()}
+            for i in range(1, 5)
+        ], {**enabled, "id": "fixture-off", "title": DISABLED, "enabled": False}],
     )
     secondary = fixture(
         directory / "remote", stream=False, browseFixture=True,
@@ -79,9 +84,26 @@ def build_profiles(directory):
                 # Shelf navigation only needs the exact native attach and an empty transcript.
                 pin.update(visibleTurnItems=[], turnItems=[], runs=[])
                 rows[thread_id] = pin
+            # Match the compact native watch receipt: a URL summary and an omitted output body.
+            thread = rows["thread-a"]
+            item = {"type": "dynamic_tool", "toolName": "watch_pull_request", "id": "watch",
+                    "threadId": "thread-a", "runId": "run-thread-a", "status": "completed",
+                    "input": {"url": "https://github.com/example/synthetic/pull/42"}, "outputOmitted": True}
+            thread["visibleTurnItems"].append({"sourceThreadId": "thread-a", "sourceItemId": "watch",
+                "visibility": "local", "position": 3, "item": item})
+            thread["turnItems"].append(item)
+            # A remote delegate can lack local lineage and a pin.
+            rows["remote-delegate"] = deepcopy(rows["thread-a"])
+            rows["remote-delegate"]["thread"].update(id="remote-delegate", title="Nested remote worker",
+                delegatedFrom={"environmentId": "fixture-remote", "threadId": HUB_THREAD})
+            closed = deepcopy(rows["thread-question"])
+            closed["thread"].update(id="child-question", title="Completed helper question", status="completed",
+                activeRunId=None, lineage={"rootThreadId": "thread-a", "parentThreadId": "thread-a",
+                                          "relationshipToParent": "subagent"})
+            rows["child-question"] = closed
             # These still carry a native pin, and each has an older pending question.
             for rationale, fields in [
-                ("snoozed", {"snoozedAt": observed_now, "snoozedUntil": "2099-01-03T14:37:00.000Z"}),
+                ("snoozed", {"snoozedAt": observed_now, "snoozedUntil": (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()}),
                 ("archived", {"archivedAt": observed_now}),
                 ("deleted", {"deletedAt": observed_now}),
                 ("settled", {"settledOverride": "settled"}),
@@ -122,11 +144,18 @@ def fake_github(directory):
         args = sys.argv[1:]
         with (root / "gh-calls.ndjson").open("a") as log:
             print(json.dumps(args), file=log)
-        if len(args) < 6 or args[:5] != ["api", "--hostname", "github.com", "--method", "GET"]:
+        if len(args) < 6 or args[:4] != ["api", "--hostname", "github.com", "--method"]:
             sys.exit("Unexpected fixture gh invocation")
         if (root / "gh-offline").exists():
             sys.exit("network is unreachable")
-        if args[5] == "user":
+        if args[4:6] == ["POST", "graphql"]:
+            assert args[7].startswith("query={{") and "mutation" not in args[7]
+            commit = {{"oid": "fixture-head", "statusCheckRollup": {{"state": "FAILURE"}}}}
+            pr = {{"headRefOid": "fixture-head", "commits": {{"nodes": [{{"commit": commit}}]}}}}
+            print(json.dumps({{"data": {{"p0": {{"pullRequest": pr}}}}}}))
+        elif args[4] != "GET":
+            sys.exit("Unexpected fixture method")
+        elif args[5] == "user":
             # PTY startup and schedules must remain usable while this call is pending.
             while not (root / "gh-release").exists():
                 time.sleep(0.01)
@@ -139,9 +168,12 @@ def fake_github(directory):
                 ("review-requested:fixture-reviewer", 41, {REVIEW!r}),
                 ("status:failure", 42, {FAILING!r}),
                 ("merged:>=", 43, {MERGED!r}),
+                ("is:open author:", 42, {FAILING!r}),
             ]:
                 if qualifier in query:
                     total = 267 if number == 43 else 1
+                    if number == 41 and (root / "no-reviews").exists():
+                        total = 0
                     limit = int(next(arg.split("=")[1] for arg in args[6:] if arg.startswith("per_page=")))
                     items = [
                         {{
@@ -186,29 +218,51 @@ def dashboard_queue(binary, primary, secondary, routing):
                       "Permission needed", "Schedules ON", ENABLED, "14:37"]:
             terminal.wait(label)
         assert not (root / "gh-release").exists()
-        terminal.wait("33 more pins")
+        terminal.wait("28 more pins")
         assert "hidden-snoozed" not in terminal.text
         assert "hidden-settled" not in terminal.text
         assert "hidden-archived" not in terminal.text
         assert "hidden-deleted" not in terminal.text
         assert DISABLED not in terminal.text
         assert REVIEW not in terminal.text
-        assert any("Desk hub" in line and "Desk T3" in line for line in terminal.lines)
-        assert any("Remote hub" in line and "Remote T3" in line for line in terminal.lines)
+        assert any("Desk hub" in line and "▣1" in line and "Desk T3" not in line for line in terminal.lines)
+        assert any("Remote hub" in line and "▣2" in line and "Remote T3" not in line for line in terminal.lines)
         assert native_calls(primary, "scheduledTasks.subscribe")
         wait_native_call(terminal, secondary, "scheduledTasks.subscribe")
         terminal.wait("Remote T3 · schedules unsupported")
 
         (root / "gh-release").touch()
-        for label in ["2 running · Needs you 2 · PRs waiting 1 · Schedules ON 1",
-                      "Pull requests", REVIEW, "CI failures", FAILING, "Recently merged (25 of 267)"]:
+        for label in ["1 running · Needs you 2 · PRs waiting 1 · Schedules ON 5",
+                      "Pull requests", REVIEW, "Open PRs", FAILING, "Recently merged (6 of 267)"]:
             terminal.wait(label)
         terminal.wait("2/2 online")
-        for title in ["Active implementation", "Hidden child needle"]:
-            agent_y = next(row for row, line in enumerate(terminal.lines) if f"◉ {title}" in line)
-            line = terminal.lines[agent_y]
-            assert "Desk T3" in line, terminal.text
-            assert terminal.screen.buffer[agent_y][line.index("◉")].fg == "brightgreen"
+        assert "Hidden child needle" not in terminal.text and "Nested remote worker" not in terminal.text
+        assert "● ▣1 Desk T3" in terminal.text and "● ▣2 Remote T3" in terminal.text
+        line = next(line for line in terminal.lines if "◉ Active implementation" in line)
+        assert "↳ 2" in line and "▣1" in line and "Desk T3" not in line
+        assert "Completed helper question" not in terminal.text
+        assert "Loaded" not in terminal.lines[1]
+        for metric, color in [("1 running", "brightgreen"), ("Needs you", "brightbrown"),
+                              ("PRs waiting", "brightgreen"), ("Schedules ON", "brightblue")]:
+            x = terminal.lines[1].index(metric)
+            assert terminal.screen.buffer[1][x].fg == color, (metric, terminal.screen.buffer[1][x])
+        y = next(i for i, line in enumerate(terminal.lines) if FAILING in line)
+        line = terminal.lines[y]
+        assert re.search(r"#42 +example/synthe.*? +Repair fixture CI", line), line
+        assert terminal.screen.buffer[y][line.rindex("●")].fg == "brightgreen"
+        assert terminal.screen.buffer[y][line.index("×")].fg == "brightred"
+        week = next(line for line in terminal.lines if all(day in line for day in ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")))
+        assert week.count("●") == 5, week
+        terminal.wait("▸ 2 more schedules")
+        assert "Upcoming sync 3" not in terminal.text
+        click(terminal, "2 more schedules")
+        terminal.wait("Upcoming sync 4")
+        click(terminal, "Fewer schedules")
+        click(terminal, "▸ Snoozed (1)")
+        terminal.wait("hidden-snoozed")
+        assert any("hidden-snoozed" in line and "4h" in line for line in terminal.lines)
+        click(terminal, "▾ Snoozed (1)")
+        assert "hidden-snoozed" not in terminal.text
         for heading in ["Needs you", "Pull requests", "Schedules ON", "Active agents"]:
             assert any(f"{heading} ─" in line for line in terminal.lines), terminal.text
         pr_y = next(row for row, line in enumerate(terminal.lines) if "Pull requests ─" in line)
@@ -218,28 +272,36 @@ def dashboard_queue(binary, primary, secondary, routing):
         assert "╭" in terminal.lines[pr_y] and "╮" in terminal.lines[pr_y]
         assert "╰" in terminal.lines[schedules_y - 1] and "╯" in terminal.lines[schedules_y - 1]
         assert terminal.text.count("Recently merged") == 1, terminal.text
-        terminal.resize(54, 32)
-        terminal.wait("2 run · 2 act · 1 PR · 1 ON")
+        terminal.resize(54, 44)
+        terminal.wait("1 run · 2 act · 1 PR · 5 ON")
         terminal.wait("F1 Actions")
-        terminal.wait("F3 Browse")
+        terminal.wait("F3 Threads")
         assert "Pull requests ─" in terminal.text, terminal.text
         terminal.resize(150, 40)
         terminal.wait("Pull requests ─")
-        assert MERGED not in terminal.text
+        assert "#43" not in terminal.text
         click(terminal, "Recently merged")
-        terminal.wait(MERGED)
+        terminal.wait("#43")
+        y = next(i for i, line in enumerate(terminal.lines) if "#43" in line)
+        assert terminal.screen.buffer[y][terminal.lines[y].rindex("●")].fg == "brightmagenta"
+        assert sum("Other merged change" in line for line in terminal.lines) == 5
         click(terminal, "Recently merged")
-        assert MERGED not in terminal.text
+        assert "#43" not in terminal.text
+
+        (root / "no-reviews").touch()
+        terminal.send(b"\x12")
+        terminal.wait("PRs waiting 0")
+        assert FAILING in terminal.text and REVIEW not in terminal.text
+        assert terminal.screen.buffer[1][terminal.lines[1].index("PRs waiting")].fg == "white"
 
         # Force the normal refresh while this process still owns its in-memory cache.
         (root / "gh-offline").touch()
         terminal.send(b"\x12")
         terminal.wait("Review requested cached")
         terminal.wait("PRs waiting –")
-        terminal.wait(REVIEW)
         terminal.wait(FAILING)
         click(terminal, "Recently merged")
-        terminal.wait(MERGED)
+        terminal.wait("#43")
         assert terminal.close() == 0
     finally:
         (root / "gh-release").touch()
@@ -247,12 +309,38 @@ def dashboard_queue(binary, primary, secondary, routing):
 
     cold = start(binary, primary, routing)
     try:
+        (root / "no-reviews").unlink()
         cold.wait("GitHub is unreachable")
         cold.wait(ENABLED)
         assert REVIEW not in cold.text and FAILING not in cold.text and MERGED not in cold.text
         assert cold.close() == 0
     finally:
         cold.close()
+
+
+def transcript_cards(binary, primary, routing):
+    terminal = start(binary, primary, routing)
+    try:
+        terminal.wait("Active implementation")
+        click(terminal, "Active implementation")
+        terminal.wait("Pull request · Watch pull request")
+        y = next(i for i, line in enumerate(terminal.lines) if "Watch pull request" in line)
+        assert "▸" not in terminal.lines[y] and "▾" not in terminal.lines[y]
+        url = "https://github.com/example/synthetic/pull/42"
+        terminal.wait_bytes(b"\x1b]8;;" + url.encode())
+        assert url in terminal.text and "…" in terminal.lines[y + 3]
+        assert "Excerpt" not in terminal.text and "Expand" not in terminal.text
+        tool = next(line for line in terminal.lines if "⚒" in line)
+        assert tool.count("▸") == 1
+        click(terminal, "▸")
+        terminal.wait("fixture tests passed")
+        assert next(line for line in terminal.lines if "⚒" in line).count("▾") == 1
+        terminal.send(b"\x1bOQ")  # F2 opens the full Needs you list.
+        terminal.wait("Question to answer")
+        assert "Completed helper question" not in terminal.text and "hidden-snoozed" not in terminal.text
+        assert terminal.close() == 0
+    finally:
+        terminal.close()
 
 
 def wait_native_call(terminal, paths, name, *, since=0):
@@ -286,15 +374,15 @@ def dashboard_pins_and_hubs(binary, primary, secondary, routing):
         assert "Shelf pin 36" not in terminal.text
         click(terminal, "more pins")
         first_page = re.findall(r"Shelf pin \d{2}", terminal.text)
-        assert first_page == [f"Shelf pin {index:02}" for index in range(1, 10)], terminal.text
+        assert first_page == [f"Shelf pin {index:02}" for index in range(1, 15)], terminal.text
         click(terminal, "Next pins")
         assert "Previous pins" in terminal.text
         click(terminal, "Previous pins")
         assert re.findall(r"Shelf pin \d{2}", terminal.text) == first_page
-        for _ in range((PIN_COUNT - 4) // 6):
+        for _ in range((PIN_COUNT - 9) // 6):
             click(terminal, "Next pins")
         terminal.wait("Shelf pin 36")
-        assert sum("Shelf pin" in line for line in terminal.lines) <= 9, terminal.text
+        assert sum("Shelf pin" in line for line in terminal.lines) <= 14, terminal.text
         prior = len(native_calls(primary, "orchestration.subscribeThread"))
         click(terminal, "Shelf pin 36")
         call = wait_native_call(terminal, primary, "orchestration.subscribeThread", since=prior)
@@ -314,6 +402,8 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
     (routing.parent / "gh-offline").unlink()
     terminal = start(binary, primary, routing)
     try:
+        terminal.wait("2/2 online")
+        terminal.wait(REVIEW)
         terminal.wait("Scratchpad")
         click(terminal, "Scratchpad")
         terminal.wait("⌘B Backlog")
@@ -411,12 +501,15 @@ def main():
         primary, secondary, routing = build_profiles(root)
         fake_github(root)
         dashboard_queue(binary, primary, secondary, routing)
+        transcript_cards(binary, primary, routing)
         dashboard_pins_and_hubs(binary, primary, secondary, routing)
         scratchpad_roundtrip(binary, primary, secondary, routing)
         calls = [json.loads(line) for line in (root / "gh-calls.ndjson").read_text().splitlines()]
         assert calls and all(
-            args[:5] == ["api", "--hostname", "github.com", "--method", "GET"]
-            and args[5] in {"user", "search/issues"} for args in calls
+            args[:4] == ["api", "--hostname", "github.com", "--method"]
+            and ((args[4] == "GET" and args[5] in {"user", "search/issues"})
+                 or (args[4:6] == ["POST", "graphql"] and args[7].startswith("query={")
+                     and "mutation" not in args[7])) for args in calls
         ), calls
         for paths in [primary, secondary]:
             assert not native_payloads(paths)

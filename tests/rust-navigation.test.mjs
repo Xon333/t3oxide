@@ -178,7 +178,7 @@ test('Browse brings old pins and recorded questions forward before cutting a pag
     { ...thread('earlier-key', 'Earlier key'), pinnedAt: stamp, pinOrderKey: 'g' },
     { ...thread('keyless', 'Keyless pin'), pinnedAt: stamp },
     { ...thread('legacy-child', 'Legacy pin', 'subagent'), tags: ['t3oxide:navigation-pin'], settledOverride: 'settled' },
-    { ...thread('formal-question', 'Native question', 'subagent', 'running'),
+    { ...thread('formal-question', 'Native question', null, 'running'),
       activeRunId: 'active-run', pendingRuntimeRequest: {
         id: 'question', kind: 'user_input', blocking: false, createdAt: '2026-09-01T00:00:00Z',
       } },
@@ -239,5 +239,5 @@ test('active shelves match listed native pins before pagination and wake snoozed
   assert.equal(threadList(data, '', pins).nextSnoozeWakeAt, null);
   assert.equal(threadList(data, '', browse).threads[0].id, 'early');
   assert.ok(threadList(data, '', browse).threads.some(row => row.id === 'asleep'));
-  assert.equal(threadList(data, '', { ...browse, threadId: 'parent' }).threads[0].inbox.pendingChildRequest, true);
+  assert.equal(threadList(data, '', { ...browse, threadId: 'parent' }).threads[0].inbox.pendingChildRequest, false);
 });

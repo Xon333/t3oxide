@@ -88,12 +88,29 @@ impl Row<'_> {
             )
     }
 
+    fn summary_link(&self) -> Option<&str> {
+        let summary = self.message.card.as_ref()?.summary.trim();
+        if !(summary.starts_with("https://") || summary.starts_with("http://"))
+            || summary.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return None;
+        }
+        Some(summary)
+    }
+
     fn can_toggle(&self) -> bool {
-        !self.tools.is_empty()
-            || self.message.card.is_some()
-                && !is_tool(self.message)
-                && !self.message.text.is_empty()
-                && !self.is_reviewable_question()
+        if !self.tools.is_empty() {
+            return true;
+        }
+        if self.message.card.is_none() || is_tool(self.message) || self.is_reviewable_question() {
+            return false;
+        }
+        let link = self.summary_link();
+        self.message
+            .text
+            .lines()
+            .map(str::trim)
+            .any(|line| !line.is_empty() && line != "…" && Some(line) != link)
     }
 }
 
@@ -752,7 +769,7 @@ fn draw_card(
                     heading.bold();
                 }
                 if row.can_toggle() {
-                    let label = if row.expanded { "Fold" } else { "Expand" };
+                    let label = if row.expanded { "▾" } else { "▸" };
                     ctx.group(&row.toggle_group()).row(|ctx| {
                         ctx.text(label).fg(theme.primary).truncate();
                     });
@@ -770,7 +787,12 @@ fn draw_card(
                     .truncate();
             }
             if !collapsed_tools && !row.expanded && !card.summary.is_empty() {
-                let summary = ctx.text(&card.summary).w(inner_width);
+                let summary = if let Some(url) = row.summary_link() {
+                    ctx.link(super::elide(url, inner_width as usize), url)
+                } else {
+                    ctx.text(&card.summary)
+                }
+                .w(inner_width);
                 if row.is_reviewable_question() {
                     summary.fg(theme.text).wrap();
                 } else {
@@ -781,7 +803,7 @@ fn draw_card(
                 ctx.text(row.message.text.as_ref()).w(inner_width).wrap();
             }
             if row.message.truncated && (row.tools.is_empty() || row.expanded) {
-                ctx.text("Excerpt").dim();
+                ctx.text("…").dim();
             }
         });
 }
@@ -845,7 +867,7 @@ pub(super) fn draw_message(
             &message.links,
         );
         if message.truncated {
-            ctx.text("Excerpt").dim();
+            ctx.text("…").dim();
         }
         if message.streaming {
             ctx.spinner(&state.spinner);
@@ -999,7 +1021,7 @@ mod tests {
 
         let (x, y) = transcript
             .backend
-            .find_text("Fold")
+            .find_text("▾")
             .expect("visible fold control");
         transcript.frame(EventBuilder::new().click(x, y).build(), false);
         transcript.settle();
@@ -1021,28 +1043,19 @@ mod tests {
         transcript.view.transcript_scroll = transcript.layout().max;
         transcript.settle();
 
-        let (x, y) = transcript
-            .backend
-            .find_text("Expand")
-            .expect("visible expand");
+        let (x, y) = transcript.backend.find_text("▸").expect("visible expand");
         transcript.frame(EventBuilder::new().click(x, y).build(), false);
         transcript.settle();
-        let (x, fold_y) = transcript.backend.find_text("Fold").expect("visible fold");
+        let (x, fold_y) = transcript.backend.find_text("▾").expect("visible fold");
         assert_eq!(fold_y, y, "expansion keeps the header under the pointer");
 
         // Follow the expanded card down, then fold while its header is still visible.
         transcript.view.transcript_scroll = transcript.layout().max;
         transcript.settle();
-        let (_, fold_y) = transcript
-            .backend
-            .find_text("Fold")
-            .expect("header near top");
+        let (_, fold_y) = transcript.backend.find_text("▾").expect("header near top");
         transcript.frame(EventBuilder::new().click(x, fold_y).build(), false);
         transcript.settle();
-        let (_, expand_y) = transcript
-            .backend
-            .find_text("Expand")
-            .expect("visible expand");
+        let (_, expand_y) = transcript.backend.find_text("▸").expect("visible expand");
         assert_eq!(
             expand_y, fold_y,
             "folding preserves the row even at the end"
@@ -1066,7 +1079,7 @@ mod tests {
             .backend
             .assert_contains("Run the TinyCast checks?");
         transcript.backend.assert_contains("Review");
-        transcript.backend.assert_not_contains("Expand");
+        transcript.backend.assert_not_contains("▸");
         transcript.backend.assert_not_contains("Details");
     }
 

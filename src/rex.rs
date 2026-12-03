@@ -73,7 +73,7 @@ impl PaneView {
     fn fallback_title(self) -> &'static str {
         match self {
             Self::Conversation => "Conversations",
-            Self::Browse => "Browse",
+            Self::Browse => "Threads",
             Self::Details => "Details",
             Self::Activity => "Activity",
             Self::Scratchpad => "Scratchpad",

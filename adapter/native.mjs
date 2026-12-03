@@ -116,20 +116,6 @@ export function meaningfulActivity(t) {
   return {at:dates[0] ?? '',eventAt:current?.at ?? '',generation:current ? hash({threadId:t.id,kind:current.kind,...current.identity}) : null,
     kind:current?.kind ?? null};
 }
-// Mirror T3's snooze wake rules using the authoritative shell fields.
-export function effectiveSnoozeUntil(t, childRequest, now) {
-  const wake = Date.parse(t.snoozedUntil);
-  if (!(wake > now)) return '';
-  const request = t.pendingRuntimeRequest;
-  if (childRequest || t.pendingGuestMessageCount > 0) return '';
-  if (request && (request.kind !== 'user_input' ||
-      !(Date.parse(request.createdAt) <= Date.parse(t.snoozedAt)))) return '';
-  const status = t.activityRunStatus ?? t.status;
-  const failedAt = t.status === 'failed' ? t.latestRunCompletedAt : t.updatedAt;
-  if (['error','failed'].includes(status) &&
-      (t.snoozedAt == null || Date.parse(failedAt) > Date.parse(t.snoozedAt))) return '';
-  return t.snoozedUntil;
-}
 export function inboxMetadata(t, extra = {}, activity) {
   // Unknown older shells stay readable but cannot offer a revision-bound action.
   if (typeof t.updatedAt !== 'string' || !Number.isFinite(Date.parse(t.updatedAt))) return undefined;

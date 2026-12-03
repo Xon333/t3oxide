@@ -109,6 +109,7 @@ impl App {
                 repo.as_deref().filter(|value| !value.is_empty()),
             );
             let mut schedules_changed = true;
+            let mut schedule_scope = None;
             let mut next_github_refresh = Instant::now();
             let mut next_dashboard_refresh = Instant::now() + dashboard_interval;
             let session = runtime.block_on(async {
@@ -183,8 +184,10 @@ impl App {
                             {
                                 ui.request_frame_after(delay);
                             }
-                            if std::mem::take(&mut schedules_changed) {
+                            if std::mem::take(&mut schedules_changed) || schedule_scope != app.scope
+                            {
                                 app.update_dashboard_schedules(&mut surface.queue);
+                                schedule_scope = app.scope;
                             }
                             match &mut github {
                                 Ok(queue) => {
@@ -446,7 +449,7 @@ impl App {
         let mut choices: Vec<_> = matches
             .into_iter()
             .map(|(_, _, row)| {
-                let environment = &self.environments[row.profile];
+                let badge = self.environment_badge(row.profile);
                 let mut choice = Choice::new(
                     if row.title.is_empty() {
                         "Untitled conversation".into()
@@ -454,7 +457,7 @@ impl App {
                         row.title.clone()
                     },
                     if title_hosts.get(row.title.as_str()) == Some(&None) {
-                        [row.project.as_str(), environment.label.as_str()]
+                        [row.project.as_str(), badge.as_str()]
                             .into_iter()
                             .filter(|part| !part.is_empty())
                             .collect::<Vec<_>>()
@@ -494,7 +497,7 @@ impl App {
         });
         for source in projects {
             let env = &self.environments[source.profile];
-            choices.push(Choice::new(source.project, env.label.clone(), Intent::Workspace(workspace::WorkspaceAction::SearchScope(Some(
+            choices.push(Choice::new(source.project, source.environment_badge, Intent::Workspace(workspace::WorkspaceAction::SearchScope(Some(
                 json!({"profileId":env.id,"environmentId":env.environment_id,"projectId":source.project_id})
             )))));
         }
@@ -513,6 +516,28 @@ impl App {
         self.menu("Search · project", "", choices);
     }
 
+    pub(super) fn environment_badge(&self, profile: usize) -> String {
+        let remote = self.environments[profile].ssh_destination.is_some();
+        let symbol = if remote { "☁" } else { "▣" };
+        let same_route = |env: &crate::config::Environment| env.ssh_destination.is_some() == remote;
+        if self
+            .environments
+            .iter()
+            .filter(|env| same_route(env))
+            .count()
+            > 1
+        {
+            let number = self.environments[..profile]
+                .iter()
+                .filter(|env| same_route(env))
+                .count()
+                + 1;
+            format!("{symbol}{number}")
+        } else {
+            symbol.into()
+        }
+    }
+
     pub(super) fn row_source(&self, row: &Thread) -> ui::Source {
         let env = &self.environments[row.profile];
         ui::Source {
@@ -520,6 +545,7 @@ impl App {
             thread: row.id.clone(),
             environment: env.environment_id.clone(),
             environment_label: env.label.clone(),
+            environment_badge: self.environment_badge(row.profile),
             project_id: row.project_id.clone(),
             project: row.project.clone(),
         }
@@ -554,6 +580,7 @@ impl App {
             thread: thread.into(),
             environment: env.environment_id.clone(),
             environment_label: env.label.clone(),
+            environment_badge: self.environment_badge(profile),
             project_id,
             project,
         }
@@ -568,6 +595,7 @@ impl App {
                     thread: String::new(),
                     environment: self.environments[profile].environment_id.clone(),
                     environment_label: self.environments[profile].label.clone(),
+                    environment_badge: self.environment_badge(profile),
                     project_id: string(project, "id"),
                     project: string(project, "title"),
                 };
@@ -675,6 +703,7 @@ impl App {
         surface.questions = crate::attention::project_queue(&self.threads)
             .into_iter()
             .flat_map(|group| group.items)
+            .filter(|item| self.hosts[item.profile].error.is_empty())
             .map(|item| {
                 let source = self.source(item.profile, &item.thread_id);
                 let full = self
@@ -750,17 +779,26 @@ impl App {
                 surface.questions.retain(|question| {
                     question.source.profile != active.profile
                         || question.source.thread != active.thread
-                        || active
-                            .requests
-                            .iter()
-                            .any(|request| request["id"] == question.request["id"])
+                        || active.requests.iter().any(|request| {
+                            request["id"] == question.request["id"]
+                                && request["hiddenFromOwnerQueue"] != true
+                        })
                 });
             }
+            let shell = self
+                .threads
+                .iter()
+                .find(|row| row.profile == active.profile && row.id == active.thread);
             for request in &active.requests {
-                if !matches!(
-                    request["kind"].as_str(),
-                    Some("user_input_request" | "approval_request")
-                ) {
+                if request["hiddenFromOwnerQueue"] == true
+                    || shell.is_some_and(|row| {
+                        !row.owner_queue_allows(request["kind"] == "approval_request")
+                    })
+                    || !matches!(
+                        request["kind"].as_str(),
+                        Some("user_input_request" | "approval_request")
+                    )
+                {
                     continue;
                 }
                 let key = format!(
@@ -872,7 +910,7 @@ impl App {
         self.rex_pool.submit(move || {
             let title = match pane {
                 PaneView::Conversation => source.as_ref().map_or("T3oxide", |(_, _, title)| title),
-                PaneView::Browse => "Browse",
+                PaneView::Browse => "Threads",
                 PaneView::Details => "Details",
                 PaneView::Activity => "Activity",
                 PaneView::Scratchpad => "Scratchpad",

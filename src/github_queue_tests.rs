@@ -5,7 +5,12 @@ use std::{fs, os::unix::fs::PermissionsExt};
 const MOCK_GH: &str = r#"#!/bin/sh
 set -eu
 [ "$#" -ge 6 ]
-[ "$1 $2 $3 $4 $5" = "api --hostname github.com --method GET" ]
+[ "$1 $2 $3 $4" = "api --hostname github.com --method" ]
+if [ "$6" = "graphql" ]; then
+    [ "$5" = "POST" ]
+else
+    [ "$5" = "GET" ]
+fi
 [ "$GH_PROMPT_DISABLED" = "1" ]
 cd -- "${0%/*}"
 mode=$(cat mode)
@@ -33,7 +38,7 @@ case "$6" in
             'q=is:pr is:open review-requested:fixture-user'*)
                 if [ "$mode" = "partial" ]; then
                     echo '{"total_count":8,"incomplete_results":true,"items":[]}'
-                elif [ "$mode" = "empty" ]; then
+                elif [ "$mode" = "empty" ] || [ "$mode" = "ci-error" ]; then
                     echo '{"total_count":0,"incomplete_results":false,"items":[]}'
                 else
                     printf '{"total_count":42,"incomplete_results":false,"items":['
@@ -45,14 +50,50 @@ case "$6" in
                     printf ']}'
                 fi
                 ;;
+            'q=is:pr is:open author:fixture-user'|'q=is:pr is:open author:fixture-user repo:example/repo')
+                printf '{"total_count":26,"incomplete_results":false,"items":['
+                sep=
+                number=8
+                while [ "$number" -le 32 ]; do
+                    printf '%s{"repository_url":"https://api.github.com/repos/example/repo","number":%s,"title":"Fix\\u001b CI"}' "$sep" "$number"
+                    sep=,
+                    number=$((number + 1))
+                done
+                printf ']}'
+                ;;
             'q=is:pr is:open author:fixture-user status:failure'*)
-                echo '{"total_count":1,"incomplete_results":false,"items":[{"repository_url":"https://api.github.com/repos/example/repo","number":8,"title":"Fix\u001b CI"}]}'
+                echo '{"total_count":1,"incomplete_results":false,"items":[{"repository_url":"https://api.github.com/repos/example/repo","number":90,"title":"Fix failed workflow"}]}'
                 ;;
             'q=is:pr author:fixture-user merged:>='????-??-??T??:??:??Z*)
                 echo '{"total_count":0,"incomplete_results":false,"items":[]}'
                 ;;
             *) exit 8 ;;
         esac
+        ;;
+    graphql)
+        [ "$7" = "-f" ]
+        case "$8" in
+            *'p0: repository(owner:"example", name:"repo")'*'pullRequest(number:8)'*'statusCheckRollup { state }'*'p24: repository(owner:"example", name:"repo")'*'pullRequest(number:32)'*) ;;
+            *) exit 10 ;;
+        esac
+        [ "$mode" != "ci-error" ] || exit 1
+        printf '{"data":{'
+        sep=
+        index=0
+        for state in FAILURE SUCCESS PENDING null EXPECTED ERROR; do
+            oid=head
+            if [ "$index" = 5 ]; then oid=old; fi
+            rollup=null
+            if [ "$state" != "null" ]; then rollup=$(printf '{"state":"%s"}' "$state"); fi
+            printf '%s"p%s":{"pullRequest":{"headRefOid":"head","commits":{"nodes":[{"commit":{"oid":"%s","statusCheckRollup":%s}}]}}}' "$sep" "$index" "$oid" "$rollup"
+            sep=,
+            index=$((index + 1))
+        done
+        while [ "$index" -lt 25 ]; do
+            printf ',"p%s":{"pullRequest":{"headRefOid":"head","commits":{"nodes":[{"commit":{"oid":"head","statusCheckRollup":null}}]}}}' "$index"
+            index=$((index + 1))
+        done
+        printf '}}'
         ;;
     *) exit 9 ;;
 esac
@@ -109,13 +150,57 @@ fn scoped_success_has_distinct_counts_and_bounded_rows() {
         reviews.last_success().expect("review snapshot").rows.len(),
         25
     );
-    let failing = queue.state(QueueKind::FailingCi);
-    assert_eq!(failing.live_count(), Some(1));
-    let row = &failing.last_success().expect("failing CI snapshot").rows[0];
+    let authored = queue.state(QueueKind::AuthoredOpen);
+    assert_eq!(authored.live_count(), Some(26));
+    let rows = &authored.last_success().expect("authored PR snapshot").rows;
+    assert_eq!(rows.len(), 25);
+    assert_eq!(
+        rows[..6].iter().map(|row| row.ci).collect::<Vec<_>>(),
+        [
+            CiStatus::Failed,
+            CiStatus::Passed,
+            CiStatus::Pending,
+            CiStatus::NoChecks,
+            CiStatus::Pending,
+            CiStatus::Unknown,
+        ]
+    );
+    let row = &rows[0];
     assert_eq!(row.repository, "example/repo");
     assert_eq!(row.title, "Fix CI");
     assert_eq!(row.url, "https://github.com/example/repo/pull/8");
+    let failures = queue.state(QueueKind::FailingCi);
+    assert_eq!(failures.live_count(), Some(1));
+    let failure = &failures.last_success().expect("failing CI search").rows[0];
+    assert_eq!(failure.url, "https://github.com/example/repo/pull/90");
+    assert!(
+        rows.iter().all(|row| row.url != failure.url),
+        "the separate search finds failures outside the authored page"
+    );
     assert_eq!(queue.state(QueueKind::RecentlyMerged).live_count(), Some(0));
+}
+
+#[test]
+fn authored_rows_remain_live_when_no_reviews_or_ci_lookup_fails() {
+    let mock = MockGh::new();
+    mock.mode("ci-error");
+    let mut queue = mock.queue(Some("example/repo"));
+    refresh(&mut queue);
+
+    assert_eq!(
+        queue.state(QueueKind::ReviewRequested).live_count(),
+        Some(0)
+    );
+    let authored = queue.state(QueueKind::AuthoredOpen);
+    assert_eq!(authored.live_count(), Some(26));
+    assert!(
+        authored
+            .last_success()
+            .expect("authored PR snapshot")
+            .rows
+            .iter()
+            .all(|row| row.ci == CiStatus::Unknown)
+    );
 }
 
 #[test]
@@ -163,7 +248,7 @@ fn failed_refreshes_retain_cache_until_success_or_account_change() {
             }
         );
     }
-    assert_eq!(queue.state(QueueKind::FailingCi).live_count(), Some(1));
+    assert_eq!(queue.state(QueueKind::AuthoredOpen).live_count(), Some(26));
 
     mock.mode("empty");
     refresh(&mut queue);

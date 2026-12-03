@@ -1,6 +1,7 @@
 //! Read-only GitHub search with bounded background refreshes and an in-memory cache.
 
 use std::{
+    collections::HashMap,
     fmt, io,
     io::Read,
     os::{fd::AsFd, unix::process::CommandExt},
@@ -27,18 +28,26 @@ const MAX_STDERR: usize = 16 * 1024;
 pub enum QueueKind {
     /// Open PRs that directly request a review from the authenticated account.
     ReviewRequested,
-    /// Open PRs authored by the authenticated account with a failing commit status.
+    /// All open PRs authored by the authenticated account.
+    AuthoredOpen,
+    /// Open authored PRs with a failing commit status in GitHub Search.
     FailingCi,
     /// PRs authored by the authenticated account that merged in the past seven days.
     RecentlyMerged,
 }
 
 impl QueueKind {
-    const ALL: [Self; 3] = [Self::ReviewRequested, Self::FailingCi, Self::RecentlyMerged];
+    const ALL: [Self; 4] = [
+        Self::ReviewRequested,
+        Self::AuthoredOpen,
+        Self::FailingCi,
+        Self::RecentlyMerged,
+    ];
 
     fn query(self, login: &str, merged_since: &str) -> String {
         match self {
             Self::ReviewRequested => format!("is:pr is:open review-requested:{login}"),
+            Self::AuthoredOpen => format!("is:pr is:open author:{login}"),
             Self::FailingCi => format!("is:pr is:open author:{login} status:failure"),
             Self::RecentlyMerged => format!("is:pr author:{login} merged:>={merged_since}"),
         }
@@ -56,6 +65,37 @@ pub struct QueuePr {
     pub title: String,
     /// Canonical GitHub pull request URL.
     pub url: String,
+    /// Latest commit status for an authored open PR.
+    pub ci: CiStatus,
+}
+
+/// Combined GitHub check runs and commit statuses for a pull request head.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum CiStatus {
+    /// GitHub reported success.
+    Passed,
+    /// GitHub reported a failure or error.
+    Failed,
+    /// GitHub is waiting for checks.
+    Pending,
+    /// GitHub reported no status rollup for the current head.
+    NoChecks,
+    /// The head status could not be determined.
+    #[default]
+    Unknown,
+}
+
+impl CiStatus {
+    /// Short check status for the PR detail.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Passed => "CI passed",
+            Self::Failed => "CI failed",
+            Self::Pending => "CI pending",
+            Self::NoChecks => "No CI checks",
+            Self::Unknown => "CI status unknown",
+        }
+    }
 }
 
 /// A complete count and a bounded list from one successful GitHub search.
@@ -167,7 +207,7 @@ pub struct GithubQueue {
     gh: PathBuf,
     timeout: Duration,
     account: Option<String>,
-    states: [QueueState; 3],
+    states: [QueueState; QueueKind::ALL.len()],
     pending: Option<Receiver<Result<Refresh, QueueError>>>,
 }
 
@@ -267,7 +307,7 @@ impl GithubQueue {
 #[derive(Debug)]
 struct Refresh {
     account: String,
-    results: [Result<QueueSnapshot, QueueError>; 3],
+    results: [Result<QueueSnapshot, QueueError>; QueueKind::ALL.len()],
 }
 
 #[derive(Deserialize)]
@@ -322,7 +362,11 @@ fn fetch(gh: &Path, repo: Option<&str>, timeout: Duration) -> Result<Refresh, Qu
             query.push_str(" repo:");
             query.push_str(repo);
         }
-        search(gh, &query, timeout)
+        let mut snapshot = search(gh, &query, timeout)?;
+        if kind == QueueKind::AuthoredOpen {
+            update_ci(gh, &mut snapshot.rows, timeout);
+        }
+        Ok(snapshot)
     });
     Ok(Refresh {
         account: login,
@@ -368,6 +412,7 @@ fn search(gh: &Path, query: &str, timeout: Duration) -> Result<QueueSnapshot, Qu
                 number,
                 title: item.title.replace(char::is_control, ""),
                 url: format!("https://{HOST}/{repository}/pull/{number}"),
+                ci: CiStatus::Unknown,
             })
         })
         .collect::<Result<_, _>>()?;
@@ -378,14 +423,116 @@ fn search(gh: &Path, query: &str, timeout: Duration) -> Result<QueueSnapshot, Qu
     })
 }
 
+#[derive(Deserialize)]
+struct CiResponse {
+    data: HashMap<String, Option<CiRepository>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CiRepository {
+    pull_request: Option<CiPullRequest>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CiPullRequest {
+    head_ref_oid: String,
+    commits: CiCommits,
+}
+
+#[derive(Deserialize)]
+struct CiCommits {
+    nodes: Vec<CiCommitNode>,
+}
+
+#[derive(Deserialize)]
+struct CiCommitNode {
+    commit: CiCommit,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CiCommit {
+    oid: String,
+    status_check_rollup: Option<CiRollup>,
+}
+
+#[derive(Deserialize)]
+struct CiRollup {
+    state: String,
+}
+
+impl CiPullRequest {
+    fn status(&self) -> CiStatus {
+        let Some(node) = self.commits.nodes.last() else {
+            return CiStatus::Unknown;
+        };
+        if node.commit.oid != self.head_ref_oid {
+            return CiStatus::Unknown;
+        }
+        match node
+            .commit
+            .status_check_rollup
+            .as_ref()
+            .map(|rollup| rollup.state.as_str())
+        {
+            Some("SUCCESS") => CiStatus::Passed,
+            Some("FAILURE" | "ERROR") => CiStatus::Failed,
+            Some("PENDING" | "EXPECTED") => CiStatus::Pending,
+            Some(_) => CiStatus::Unknown,
+            None => CiStatus::NoChecks,
+        }
+    }
+}
+
+fn update_ci(gh: &Path, rows: &mut [QueuePr], timeout: Duration) {
+    use std::fmt::Write as _;
+
+    if rows.is_empty() {
+        return;
+    }
+    let mut query = String::from("query={");
+    for (index, row) in rows.iter().enumerate() {
+        // Search already validated both repository name components.
+        let (owner, name) = row
+            .repository
+            .split_once('/')
+            .expect("validated repository");
+        let number = row.number;
+        write!(
+            query,
+            r#"p{index}: repository(owner:"{owner}", name:"{name}") {{
+                pullRequest(number:{number}) {{
+                    headRefOid commits(last:1) {{ nodes {{ commit {{ oid statusCheckRollup {{ state }} }} }} }}
+                }}
+            }}"#,
+        )
+        .expect("writing to a String succeeds");
+    }
+    query.push('}');
+    if let Ok(CiResponse { data }) = api(gh, "graphql", &["-f", &query], timeout) {
+        for (index, row) in rows.iter_mut().enumerate() {
+            if let Some(pr) = data
+                .get(&format!("p{index}"))
+                .and_then(Option::as_ref)
+                .and_then(|repo| repo.pull_request.as_ref())
+            {
+                row.ci = pr.status();
+            }
+        }
+    }
+}
+
 fn api<T: serde::de::DeserializeOwned>(
     gh: &Path,
     endpoint: &str,
     args: &[&str],
     timeout: Duration,
 ) -> Result<T, QueueError> {
+    let method = if endpoint == "graphql" { "POST" } else { "GET" };
     let child = Command::new(gh)
-        .args(["api", "--hostname", HOST, "--method", "GET", endpoint])
+        .args(["api", "--hostname", HOST, "--method", method, endpoint])
         .args(args)
         .env("GH_PROMPT_DISABLED", "1")
         .env("GH_NO_UPDATE_NOTIFIER", "1")

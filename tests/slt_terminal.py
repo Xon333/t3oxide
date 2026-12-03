@@ -131,13 +131,13 @@ def commands_pointer_and_copy(binary, directory):
     terminal = Terminal(binary, paths["config"], paths["state"], columns=86, rows=31)
     try:
         terminal.wait("Ready for review")
-        terminal.wait("F3 Browse")
+        terminal.wait("F3 Threads")
         assert "PROJECTS" not in terminal.text
         terminal.send(F3)
-        for label in ["F3 Hide Browse", "PROJECTS", "F1 Actions", "Stop"]:
+        for label in ["F3 Hide Threads", "PROJECTS", "F1 Actions", "Stop"]:
             terminal.wait(label)
         terminal.send(F3)
-        terminal.wait("F3 Browse")
+        terminal.wait("F3 Threads")
         assert "PROJECTS" not in terminal.text
         for label, color in [("F1 Actions", "brightcyan"), ("fixture-model", "brightmagenta"),
                              ("medium", "brightblue"), ("Delivery · Auto", "brightblue"),
@@ -590,7 +590,7 @@ def question_card_and_modal(binary, directory):
     try:
         terminal.wait("What should happen next?")
         header = next(line for line in terminal.lines if "Request · Question" in line)
-        assert header.count("Review") == 1 and "Expand" not in header and "Details" not in header
+        assert header.count("Review") == 1 and "▸" not in header and "Details" not in header
         assert "Review this request in T3." not in terminal.text
         terminal.pump(0.2)
         click(terminal, "Review", last=True)
@@ -738,7 +738,7 @@ def browse_and_themes(binary, directory):
     native = json.loads(paths["native"].read_text())
     for i in range(1, 5):
         native["projections"][f"a-{i}"]["thread"]["pinOrderKey"] = f"a{i:02}"
-    for i in range(5, 11):
+    for i in range(5, 16):
         thread = native["projections"]["a-4"]["thread"].copy()
         thread.update(id=f"extra-pin-{i}", title=f"Ordinary pin {i:02}", pinOrderKey=f"a{i:02}")
         native["projections"][thread["id"]] = {"thread": thread}
@@ -751,7 +751,7 @@ def browse_and_themes(binary, directory):
         "projects": {"fixture": {"id": "project-a", "environment": "fixture"}},
     })
     environment = {"T3OXIDE_HUB_ROUTING": str(routing)}
-    terminal = Terminal(binary, config, state, thread=None, columns=60, rows=22,
+    terminal = Terminal(binary, config, state, thread=None, columns=60, rows=32,
                         view="browse", environment=environment)
     try:
         terminal.wait("NEEDS YOU (2)")
@@ -759,7 +759,7 @@ def browse_and_themes(binary, directory):
         for index in range(1, 6):
             assert f"Hub {index}" in terminal.lines[1 + index], terminal.text
         assert "PINNED THREADS" in terminal.text and "Ordinary pin 1" in terminal.text
-        assert "Ordinary pin 4" not in terminal.text and "Failed fixture" not in terminal.text
+        assert "Ordinary pin 08" in terminal.text and "Failed fixture" not in terminal.text
         active = terminal.screen.buffer[2]
         assert active[0].data == "▎" and active[0].fg == "brightcyan"
         assert active[2].data == "◆" and active[6].bg == "default"
@@ -775,14 +775,14 @@ def browse_and_themes(binary, directory):
         assert terminal.screen.buffer[0][terminal.columns - 1].bg == "default"
 
         click(terminal, "More pins (7)")
-        terminal.wait("Ordinary pin 4")
-        terminal.wait("Ordinary pin 07")
-        assert "Ordinary pin 08" not in terminal.text
+        terminal.wait("Ordinary pin 09")
+        terminal.wait("Ordinary pin 12")
+        assert "Ordinary pin 13" not in terminal.text
         click(terminal, "Next pins")
-        terminal.wait("Ordinary pin 10")
-        assert "Ordinary pin 4" not in terminal.text
+        terminal.wait("Ordinary pin 15")
+        assert "Ordinary pin 09" not in terminal.text
         terminal.send(ENTER)  # Focus moves to the remaining paging control.
-        terminal.wait("Ordinary pin 4")
+        terminal.wait("Ordinary pin 09")
         click(terminal, "More pins (7)")
         terminal.wait("▸ More pins (7)")
         click(terminal, "NEEDS YOU (2)")
@@ -872,21 +872,21 @@ def launcher_and_native_card(binary, directory):
         terminal.wait("Active implementation")
         terminal.send(ENTER)
         terminal.wait("Ready for review")
-        terminal.wait("Expand")
+        terminal.wait("▸")
         assert "fixture tests passed" not in terminal.text
-        row = next(y for y, line in enumerate(terminal.lines) if "Expand" in line)
-        click(terminal, "Expand")
-        terminal.wait("Fold")
-        assert "Fold" in terminal.lines[row], terminal.text
+        row = next(y for y, line in enumerate(terminal.lines) if "▸" in line)
+        click(terminal, "▸")
+        terminal.wait("▾")
+        assert "▾" in terminal.lines[row], terminal.text
         # The card grows below its header. A short viewport may need to scroll
         # to reach the result at the bottom of the expanded card.
         if "fixture tests passed" not in terminal.text:
             terminal.send(b"\x1b[<65;12;16M")
         terminal.wait("fixture tests passed")
-        row = next(y for y, line in enumerate(terminal.lines) if "Fold" in line)
-        click(terminal, "Fold")
-        terminal.wait("Expand")
-        assert "Expand" in terminal.lines[row], terminal.text
+        row = next(y for y, line in enumerate(terminal.lines) if "▾" in line)
+        click(terminal, "▾")
+        terminal.wait("▸")
+        assert "▸" in terminal.lines[row], terminal.text
         assert "fixture tests passed" not in terminal.text
         assert not native_payloads(paths)
         assert terminal.close() == 0

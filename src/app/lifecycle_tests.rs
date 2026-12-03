@@ -277,6 +277,60 @@ fn settle_aliases_dispatch_exact_native_revision_and_refresh_visibility() {
 }
 
 #[test]
+fn dashboard_lists_top_level_work_and_only_current_user_questions() {
+    let mut fixture = Fixture::new(0);
+    fixture.app.lane = "Browse".into();
+    let question = json!({
+        "pendingRequestId":"q", "pendingRequestType":"user_input", "pendingRequestCount":1
+    });
+    let child = json!({"parentThreadId":"root","relationshipToParent":"subagent"});
+    let mut settled = question.clone();
+    settled["settled"] = json!(true);
+    let mut asleep = question.clone();
+    asleep["effectiveSnoozeUntil"] = json!("2099-12-03T12:00:00Z");
+    let mut answered = question.clone();
+    answered["pendingRequestId"] = json!("");
+    answered["pendingRequestCount"] = json!(0);
+    fixture.app.hosts[0].page.threads = [
+        json!({"id":"root", "status":"running", "knownChildCount":7, "loadedChildCount":2}),
+        json!({"id":"active-child", "status":"running", "lineage":child}),
+        json!({"id":"side-chat", "status":"running", "lineage":{"sideChat":true}}),
+        json!({"id":"delegate", "status":"running", "delegatedUnderParent":true}),
+        json!({"id":"finished-child", "status":"completed", "lineage":child, "inbox":question}),
+        json!({"id":"direct", "status":"waiting", "inbox":question}),
+        json!({"id":"archived", "archivedAt":"2026-12-03T12:00:00Z", "inbox":question}),
+        json!({"id":"deleted", "deletedAt":"2026-12-03T12:00:00Z", "inbox":question}),
+        json!({"id":"settled", "inbox":settled}),
+        json!({"id":"snoozed", "inbox":asleep}),
+        json!({"id":"answered", "inbox":answered}),
+    ]
+    .into_iter()
+    .map(|row| Thread::parse(0, row).unwrap())
+    .collect();
+    fixture.app.rebuild();
+    let rows = &fixture.app.browse.rows;
+    let working: Vec<_> = rows
+        .iter()
+        .filter(|row| row.working)
+        .map(|row| (row.source.thread.as_str(), row.subagent_count))
+        .collect();
+    assert_eq!(working, [("root", 7)]);
+    let actions: Vec<_> = rows
+        .iter()
+        .filter(|row| row.needs_you)
+        .map(|row| (row.source.thread.as_str(), row.action_label.as_str()))
+        .collect();
+    assert_eq!(actions, [("direct", "Question")]);
+    let child = fixture
+        .app
+        .threads
+        .iter()
+        .find(|row| row.id == "finished-child")
+        .unwrap();
+    assert_eq!(child.human_request(), Some(("q", "user_input")));
+}
+
+#[test]
 fn unread_and_completed_use_durable_source_generations_and_independent_running_state() {
     let mut fixture = Fixture::new(0);
     fixture.app.lane = "Open".into();

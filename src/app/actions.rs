@@ -334,7 +334,11 @@ impl App {
                 let choices = ["Browse", "Open", "Running", "Pins", "Settled"]
                     .into_iter()
                     .map(|name| {
-                        Choice::new(name, "Native conversation state", Intent::Lane(name.into()))
+                        Choice::new(
+                            if name == "Browse" { "Threads" } else { name },
+                            "Native conversation state",
+                            Intent::Lane(name.into()),
+                        )
                     })
                     .collect();
                 self.menu("Conversation filters", "", choices);

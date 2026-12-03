@@ -160,3 +160,58 @@ test('dashboard admits active agents and current requests before pin overflow', 
   assert.deepEqual(ids(page), ['fresh', 'running', 'pin-0']);
   assert.equal(page.nextCursor, 3);
 });
+
+test('dashboard reserves loaded rows for snoozed threads before ordinary activity', t => {
+  const now = '2026-12-03T12:00:00Z';
+  const wake = '2026-12-03T14:00:00Z';
+  t.mock.method(Date, 'now', () => Date.parse(now));
+  const idle = {...thread('idle'), updatedAt: now};
+  const sleeping = {...thread('sleeping'), pinnedAt: now,
+    snoozedAt: '2026-12-01T12:00:00Z', snoozedUntil: wake};
+  const page = threadList(shell([idle, sleeping]), '', {
+    lifecycle: 'all', includeChildren: true, browsePriority: true, dashboardPriority: true, limit: 1,
+  });
+  assert.deepEqual(ids(page), ['sleeping']);
+  assert.equal(page.threads[0].inbox.effectiveSnoozeUntil, wake);
+  assert.equal(page.nextSnoozeWakeAt, wake);
+});
+
+test('dashboard ranks live top-level offers and work before children', t => {
+  const now = '2026-12-03T12:00:00Z';
+  t.mock.method(Date, 'now', () => Date.parse(now));
+  const root = {...thread('root', null, null, 'running'), updatedAt: now, activeRunId: 'root-run'};
+  const question = {id: 'question', kind: 'user_input', createdAt: now, blocking: false};
+  const offer = (id, fields = {}) => ({...thread(id), updatedAt: now, pendingRuntimeRequest: question, ...fields});
+  const child = (id, status, parent = root.id, fields = {}) =>
+    ({...thread(id, 'subagent', parent, status), updatedAt: now, latestRunId: `run-${id}`, ...fields});
+  const options = {lifecycle: 'all', includeChildren: true, browsePriority: true, dashboardPriority: true};
+  const data = shell([
+    root,
+    offer('direct'),
+    {...root, id: 'remote-delegate', delegatedFrom: {environmentId: 'other', threadId: 'unloaded-parent'}},
+    offer('answered', {pendingRuntimeRequest: null}),
+    offer('archived', {archivedAt: now}),
+    offer('deleted', {deletedAt: now}),
+    offer('settled', {settledOverride: 'settled'}),
+    offer('sleeping', {snoozedAt: now, snoozedUntil: '2026-12-04T12:00:00Z'}),
+    child('active', 'running'),
+    child('live-question', 'waiting', root.id, {pendingRuntimeRequest: question}),
+    child('finished-question', 'completed', root.id, {pendingRuntimeRequest: question}),
+    child('grandchild', 'running', 'active'),
+    child('archived-child', 'running', root.id, {archivedAt: now}),
+    child('deleted-child', 'running', root.id, {deletedAt: now}),
+    thread('fork', 'fork', root.id),
+  ]);
+  const first = threadList(data, '', {...options, limit: 2});
+  assert.deepEqual(ids(first), ['direct', 'root']);
+  assert.equal(first.threads[1].inbox.working, true);
+  assert.equal(first.threads[1].inbox.pendingChildRequest, false);
+  assert.equal(first.threads[1].knownChildCount, 3);
+  assert.equal(first.threads[1].loadedChildCount, 0);
+  const rows = new Map(threadList(data, '', options).threads.map(row => [row.id, row]));
+  assert.equal(rows.get('remote-delegate').delegated, true);
+  assert.equal(rows.get('answered').inbox.pendingRequestId, '');
+  assert.equal(rows.get('archived'), undefined);
+  assert.equal(rows.get('deleted'), undefined);
+  assert.equal(rows.get('finished-question').inbox.pendingRequestId, question.id);
+});

@@ -56,6 +56,20 @@ export function childRunLive(t) {
   return isLiveRunStatus(t.activityRunStatus === undefined ? t.status : t.activityRunStatus);
 }
 
+// Mirror T3's snooze wake rules using the authoritative shell fields.
+export function effectiveSnoozeUntil(t, childRequest, now) {
+  const wake = Date.parse(t.snoozedUntil);
+  if (!(wake > now)) return '';
+  const request = t.pendingRuntimeRequest;
+  if (childRequest || t.pendingGuestMessageCount > 0) return '';
+  if (request && (request.kind !== 'user_input' ||
+      !(Date.parse(request.createdAt) <= Date.parse(t.snoozedAt)))) return '';
+  const status = t.activityRunStatus ?? t.status;
+  const failedAt = t.status === 'failed' ? t.latestRunCompletedAt : t.updatedAt;
+  if (['error','failed'].includes(status) &&
+      (t.snoozedAt == null || Date.parse(failedAt) > Date.parse(t.snoozedAt))) return '';
+  return t.snoozedUntil;
+}
 // T3-owned navigation intent is independent of native shelf disposition.
 export const NAVIGATION_PIN_TAG = 't3oxide:navigation-pin';
 export const navigationPinned = t => Array.isArray(t.tags) && t.tags.includes(NAVIGATION_PIN_TAG);
@@ -228,6 +242,10 @@ const DECISIONS = new Set(['accept', 'acceptForSession', 'acceptAlways', 'declin
 export function requests(p) {
   const candidates = new Map([...(p.turnItems ?? []), ...p.visibleTurnItems.map(r => r.item)]
     .filter(i => i?.requestId).map(i => [i.requestId, i]));
+  const thread = p.thread;
+  const hidden = thread?.archivedAt || thread?.deletedAt || thread?.settledOverride === 'settled' ||
+    (thread && effectiveSnoozeUntil(thread, false, Date.now()));
+  const nested = thread?.lineage?.relationshipToParent === 'subagent' || thread?.lineage?.sideChat || thread?.delegatedFrom;
   return p.runtimeRequests.filter(r => r.status === 'pending').slice(0, 8).map(r => {
     const item = candidates.get(r.id);
     const complete = { request: r, item: item ?? null };
@@ -244,6 +262,8 @@ export function requests(p) {
     const tooLarge = Buffer.byteLength(JSON.stringify({ options, questions })) > 12 * 1024;
     const safeOptions = options.filter(o => DECISIONS.has(o.decision)).map(o => ({ decision: o.decision, label: o.label, ...(o.warning ? {warning: o.warning} : {}) }));
     return { id: r.id, revision: hash(complete), kind: item?.type ?? r.kind,
+      ...(hidden || (nested && (item?.type !== 'approval_request' || !childRunLive(thread) ||
+        thread.creationSource === 'provider')) ? {hiddenFromOwnerQueue:true} : {}),
       prompt: short.text, supported: Boolean(supported && !short.truncated && !tooLarge),
       options: tooLarge ? [] : safeOptions,
       questions: tooLarge ? [] : questions,

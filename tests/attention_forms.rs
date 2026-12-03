@@ -13,7 +13,7 @@ fn request() -> Value {
 fn only_native_human_requests_enter_project_queue() {
     let rows: Vec<_> = [
         ("question", "user_input", "request-question", "failed"),
-        ("approval", "approval", "request-approval", "running"),
+        ("approval", "command", "request-approval", "running"),
         ("auth", "auth_refresh", "request-auth", "waiting"),
         ("failed", "", "", "failed"),
     ]
@@ -43,6 +43,30 @@ fn only_native_human_requests_enter_project_queue() {
             .collect::<Vec<_>>(),
         vec!["question", "approval"]
     );
+    for fields in [
+        json!({"lineage":{"relationshipToParent":"subagent","parentThreadId":"parent"}}),
+        json!({"delegated":true}),
+        json!({"archivedAt":"2026-01-01T12:00:00Z"}),
+        json!({"deletedAt":"2026-01-01T12:00:00Z"}),
+        json!({"inbox":{"settled":true}}),
+        json!({"inbox":{"effectiveSnoozeUntil":"2099-01-01T12:00:00Z"}}),
+    ] {
+        let mut hidden = rows[0].clone();
+        for (key, value) in fields.as_object().unwrap() {
+            if key == "inbox" {
+                hidden.raw[key]
+                    .as_object_mut()
+                    .unwrap()
+                    .extend(value.as_object().unwrap().clone());
+            } else {
+                hidden.raw[key] = value.clone();
+            }
+        }
+        assert!(
+            project_queue(&[hidden]).is_empty(),
+            "excluded disposition: {fields}"
+        );
+    }
     let mut other_environment = rows[0].clone();
     other_environment.profile = 1;
     let both = project_queue(&[rows[0].clone(), other_environment]);

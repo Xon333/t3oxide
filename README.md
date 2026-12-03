@@ -4,7 +4,7 @@ A native terminal workspace for T3 Code. Keep conversations open side by side in
 
 [Install](NATIVE.md) · [Build and connect](#build-and-connect) · [Work in Rex](#work-in-rex) · [Shortcuts](docs/shortcuts.md)
 
-![t3oxide with the Rex Native theme, pinned hubs at the top of Browse, and two Rex tabs with sample conversations](docs/screenshots/rex-native/rex-window.png)
+![t3oxide with the Rex Native theme, pinned hubs at the top of Threads, and two Rex tabs with sample conversations](docs/screenshots/rex-native/rex-window.png)
 
 T3 Code owns runs and orchestration. t3oxide provides the Rust terminal client. SLT v0.26.0 handles terminal input and rendering, and the Node adapter connects the client to native T3 data and durable operations.
 
@@ -22,9 +22,9 @@ Use a current stable Rust toolchain (declared minimum 1.92), existing environmen
 
 ## Work in Rex
 
-`t3oxide rex` opens or reuses the dedicated local Rex session. Use `--session` to name another workspace, `--client` to select a Rex display explicitly, and `--placement split|float` to choose where a conversation opens. Browse and Switch open native tabs. Selecting an already writable source focuses its existing pane by environment and thread ID. Rex owns tab placement, splits, floats, focus and close.
+`t3oxide rex` opens or reuses the dedicated local Rex session. Use `--session` to name another workspace, `--client` to select a Rex display explicitly, and `--placement split|float` to choose where a conversation opens. Threads and Switch open native tabs. Selecting an already writable source focuses its existing pane by environment and thread ID. Rex owns tab placement, splits, floats, focus and close.
 
-The Launcher shows online environments and live counts above the queue. Pins and running agents share the left column. The right column groups native requests, pull requests and enabled schedules. Expand **Recently merged** in Pull requests to see your PRs merged in the past seven days. Select a queue row for details. Press `/` to find a thread, `?` outside an editor for help, or F8 while typing. The launcher refreshes about once a minute. Ctrl+R refreshes it on demand.
+The Launcher shows online environments and live counts above the queue. Pins and running agents share the left column. The right column shows open requests and your open PRs with CI status. Expand **Recently merged** for up to six recent merges. The seven-day strip groups enabled schedules by their next known run. Expand **Snoozed** for thread wake times. Select a queue row for details. Press `/` to find a thread, `?` outside an editor for help, or F8 while typing. The launcher refreshes about once a minute. Ctrl+R refreshes it on demand.
 
 GitHub reads use the local `gh` login. Set `T3OXIDE_GITHUB_REPO=owner/repo` to limit the scope. The queue keeps up to 25 rows per category. If a refresh fails, the open pane can still show its cached rows. A dash in the header marks an unknown count. A host without schedule support shows its status in the queue.
 
@@ -32,9 +32,9 @@ The scratchpad under the launcher shares one draft and local backlog across tabs
 
 Requests on inactive threads with more than 14 days since their last known native activity stay available in the request list.
 
-Browse starts with pinned hubs and up to three other pinned threads. Expand **More pins** or **Needs you** to see the remaining loaded pins or attention rows. Expand **Projects** to see individual project groups. Needs you shows native questions, approvals, child requests and plans awaiting review. A failed run stays in its project unless it also has an open action. Pins follow the native T3 shelf order. The active shelf skips archived, deleted, settled and snoozed conversations. Subagents appear under their parents. Legacy navigation tags remain available through their own actions. Point `T3OXIDE_HUB_ROUTING` at Fleet's existing manifest or place `hub-routing.json` alongside the profiles to give known hubs their own shelf. Host labels disambiguate equal titles.
+The Threads panel starts with pinned hubs and up to eight other pinned threads. Expand **More pins** or **Needs you** to see the remaining loaded pins or attention rows. Expand **Projects** to see individual project groups. Needs you shows native questions, approvals, child requests and plans awaiting review. A failed run stays in its project unless it also has an open action. Pins follow the native T3 shelf order. The active shelf skips archived, deleted, settled and snoozed conversations. Subagents appear under their parents. Legacy navigation tags remain available through their own actions. Point `T3OXIDE_HUB_ROUTING` at Fleet's existing manifest or place `hub-routing.json` alongside the profiles to give known hubs their own shelf. Environment icons distinguish equal titles.
 
-The transcript and composer stay primary at 60 columns and below. Browse starts closed in a conversation. F3 toggles it. F4 opens Details with one copy action for exact source identifiers. F5 opens Activity. In Rex, Details and Activity use read-only native floats. The standalone terminal uses in-pane sheets and menus. Rex uses OSC 7501 records for working, needed input, completion and failure. Rex display preferences govern badges, its activity overlay and banners.
+The transcript and composer stay primary at 60 columns and below. The Threads panel starts closed in a conversation. F3 toggles it. F4 opens Details with one copy action for exact source identifiers. F5 opens Activity. In Rex, Details and Activity use read-only native floats. The standalone terminal uses in-pane sheets and menus. Rex uses OSC 7501 records for working, needed input, completion and failure. Rex display preferences govern badges, its activity overlay and banners.
 
 In conversations, tool calls fold into expandable cards. Delegate, request, handoff, pull request and diff cards use the structured records supplied by the companion. Open a pending request card to review the current native offer.
 

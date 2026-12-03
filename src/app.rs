@@ -856,7 +856,7 @@ impl App {
                     && host.page.query == query
                     && host.page.navigation_pins_only == navigation_pins_only
                     && host.page.browse_priority == browse_priority,
-                "Browse scope changed. Refresh before loading more conversations."
+                "Thread scope changed. Refresh before loading more conversations."
             );
         }
         let cursor = if append {
@@ -1088,12 +1088,14 @@ impl App {
                     source: self.row_source(thread),
                     status: thread.status.clone(),
                     pinned: thread.shelf_pinned_at(now),
+                    snooze_wake_at: thread.snooze_wake_at().filter(|at| *at > now),
                     hub,
                     host_badge: titles.get(title) == Some(&None),
                     project_host_badge: projects.get(thread.project.as_str()) == Some(&None),
                     needs_you: action.is_some(),
                     action_label: action.unwrap_or_default().into(),
-                    working: available && thread.working(),
+                    working: available && thread.dashboard_working(),
+                    subagent_count: thread.child_count().unwrap_or_default(),
                     section: section.into(),
                 }
             })
@@ -1952,11 +1954,11 @@ impl App {
                 .environments
                 .iter()
                 .zip(&self.hosts)
-                .map(|(env, host)| {
-                    (
-                        env.label.clone(),
-                        host.error.is_empty() && !host.page.observed_at.is_empty(),
-                    )
+                .enumerate()
+                .map(|(profile, (env, host))| ui::EnvironmentStatus {
+                    label: env.label.clone(),
+                    badge: self.environment_badge(profile),
+                    online: host.error.is_empty() && !host.page.observed_at.is_empty(),
                 })
                 .collect(),
             selected,
