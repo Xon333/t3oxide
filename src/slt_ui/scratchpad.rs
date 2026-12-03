@@ -168,27 +168,42 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
     } else {
         frame
     };
+    const TITLE: &str = "Scratchpad";
+    const HELP: &str = "? Help";
+    let close = if surface.expanded {
+        "Esc Dashboard"
+    } else {
+        "Esc close"
+    };
+    let close_width = |label: &str| {
+        if surface.expanded {
+            surface_button_width(label)
+        } else {
+            label.width()
+        }
+    };
+    let help_width = surface_button_width(HELP);
+    let close = if inner_width as usize >= TITLE.width() + close_width(close) + help_width + 2 {
+        Some(close)
+    } else if inner_width as usize > close_width("Esc") + help_width + 2 {
+        Some("Esc")
+    } else {
+        None
+    };
     frame.col(|ctx| {
-        ctx.container().gap(1).row(|ctx| {
-            ctx.text("Scratchpad")
-                .bold()
-                .fg(theme.primary)
-                .truncate()
-                .grow(1);
-            if surface.expanded {
-                let back = if inner_width >= 34 {
-                    "Esc Dashboard"
+        ctx.container().w(inner_width).gap(1).row(|ctx| {
+            ctx.text(TITLE).bold().fg(theme.primary).truncate().grow(1);
+            if let Some(close) = close {
+                if surface.expanded {
+                    if button(ctx, close) {
+                        surface.expanded = false;
+                        ctx.request_frame();
+                    }
                 } else {
-                    "Esc Back"
-                };
-                if button(ctx, back) {
-                    surface.expanded = false;
-                    ctx.request_frame();
+                    ctx.text(close).fg(theme.text_dim);
                 }
-            } else {
-                ctx.text("Esc close").fg(theme.text_dim);
             }
-            if button(ctx, "? Help") {
+            if inner_width as usize > help_width && button(ctx, HELP) {
                 intents.push(Intent::Help);
             }
         });
@@ -252,22 +267,6 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
                 });
         } else if surface.backlog {
             draw_backlog(ctx, surface, inner_width, remaining);
-        } else {
-            // The classic 10 PRINT diagonal maze, repeated as a quiet paper texture.
-            // Draw only in spare cells; the editor and review take priority at any size.
-            for y in 0..remaining {
-                let line: String = (0..inner_width)
-                    .map(|x| {
-                        let tile = (x / 4).wrapping_mul(31) ^ y.wrapping_mul(17);
-                        match (tile.count_ones() % 2, x % 4) {
-                            (0, 0) => '/',
-                            (1, 3) => '\\',
-                            _ => ' ',
-                        }
-                    })
-                    .collect();
-                ctx.text(line).fg(theme.border).dim().truncate();
-            }
         }
     });
     intents
@@ -515,6 +514,35 @@ mod tests {
                 draw(ctx);
             });
             backend.assert_not_contains("/backlog");
+        }
+    }
+
+    #[test]
+    fn compact_scratchpad_keeps_hints_inside_a_clean_float() {
+        for width in [16, 24, 34] {
+            let mut backend = TestBackend::new(width, 12);
+            let mut surface = Surface::default();
+            for _ in 0..2 {
+                backend.render(|ctx| {
+                    draw_dedicated(ctx, &mut surface);
+                });
+            }
+            let (x, y) = backend.find_text("? Help").expect("full help hint");
+            let inset = if width >= 24 { 2 } else { 0 };
+            assert!(
+                x + surface_button_width("? Help") as u32 - 1 <= width - inset,
+                "help button fits inside the {width}-column frame"
+            );
+            backend.assert_contains("Esc");
+            backend.assert_not_contains("/");
+            backend.assert_not_contains("\\");
+            if width >= 24 {
+                backend.assert_contains("Run");
+                backend.assert_contains("Backlog (0)");
+            }
+            backend.run_with_events(EventBuilder::new().click(x, y).build(), |ctx| {
+                assert_eq!(draw_dedicated(ctx, &mut surface), vec![Intent::Help]);
+            });
         }
     }
 

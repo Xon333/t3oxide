@@ -1,3 +1,15 @@
+# Threads and compact Scratchpad
+
+On M1 Pro ARM64, formatting, strict Clippy, rustdoc and all 237 Rust tests
+passed. The adapter checks passed all 288 Node tests and five Python tests.
+The rebuilt release passed code-signature verification, all 31 SLT PTY checks
+and the Slice 2 PTY suite. The color checks ran with `NO_COLOR` unset.
+
+SLT render tests checked that Threads keeps top-level dividers, gives pinned
+hubs space and separates projects with a blank row. Compact Scratchpad tests
+covered 16, 24 and 34 columns. They checked the full, clickable help label
+and the clean body. The PTY checks used synthetic profiles and temporary state.
+
 # Native Rex launcher and request forms
 
 The M1 Pro ARM64 release passed 235 Rust tests, 288 Node tests and five Python

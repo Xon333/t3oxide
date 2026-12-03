@@ -448,7 +448,8 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
         terminal.wait("⌘B Backlog (0)")
         count_y = next(i for i, line in enumerate(terminal.lines) if "⌘B Backlog (0)" in line)
         empty_color = terminal.screen.buffer[count_y][terminal.lines[count_y].index("(0)")].fg
-        assert any(line.count("/") + line.count("\\") > 10 for line in terminal.lines)
+        body = terminal.lines[count_y + 2:-1]
+        assert not any("/" in line or "\\" in line for line in body), terminal.text
         terminal.send(b"\x1b[98;9:1u\x1b[98;9:3u")
         terminal.wait("Backlog is empty")
         assert not any(line.count("/") + line.count("\\") > 10 for line in terminal.lines)
