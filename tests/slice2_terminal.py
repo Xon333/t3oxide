@@ -17,7 +17,7 @@ import time
 from textwrap import dedent
 
 from rust_terminal import native_calls
-from slt_terminal import CTRL_ENTER, ESC, Terminal, click, fixture, native_payloads, private_json, wait_file
+from slt_terminal import click_composer, draft_key, CTRL_ENTER, DOWN, ESC, Terminal, click, fixture, native_payloads, private_json, wait_file
 
 
 LOCAL_ICON = "\uf179" if sys.platform == "darwin" else "\uf17c"
@@ -199,12 +199,12 @@ def fake_github(directory):
     executable.chmod(0o700)
 
 
-def start(binary, primary, routing, *, view=None):
+def start(binary, primary, routing, *, view=None, environment=None, thread=None):
     root = routing.parent
     home = root / "home"
     home.mkdir(exist_ok=True, mode=0o700)
     return Terminal(
-        binary, primary["config"], primary["state"], thread=None, profile="",
+        binary, primary["config"], primary["state"], thread=thread, profile="fixture" if thread else "",
         columns=150, rows=40,
         view=view, environment={
             "HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
@@ -212,6 +212,7 @@ def start(binary, primary, routing, *, view=None):
             "PATH": str(root), "REX_BLOCK": "", "T3OXIDE_HUB_ROUTING": str(routing),
             "T3OXIDE_GITHUB_REPO": "example/synthetic", "TZ": "UTC",
             "GH_TOKEN": "", "GITHUB_TOKEN": "", "NODE_OPTIONS": "",
+            "T3OXIDE_LEAF": "", **(environment or {}),
         },
     )
 
@@ -270,11 +271,19 @@ def dashboard_queue(binary, primary, secondary, routing):
         assert terminal.screen.buffer[y][line.index("×")].fg == "brightred"
         click(terminal, FAILING)
         terminal.wait("CI failed")
+        terminal.wait("Open on GitHub")
+        assert "Inspect PR in Leaf" not in terminal.text
         assert "My open PRs" not in terminal.text and "↑↓ scroll" not in terminal.text
         header = next(i for i, line in enumerate(terminal.lines) if FAILING in line and "×  │" in line)
         footer = next(i for i, line in enumerate(terminal.lines) if "Esc close" in line)
         assert sum(line.count(FAILING) for line in terminal.lines[header:footer]) == 1
-        terminal.send(ESC)
+        opener = root / ("open" if sys.platform == "darwin" else "xdg-open")
+        opener.write_text(f"#!{sys.executable}\nimport sys, json\nfrom pathlib import Path\n"
+                          "Path(__file__).with_name('system-browser.json').write_text(json.dumps(sys.argv[1:]))\n")
+        opener.chmod(0o700)
+        click(terminal, "Open on GitHub")
+        wait_file(terminal, root / "system-browser.json",
+                  lambda args: args == ["https://github.com/example/synthetic/pull/42"])
         days_y = next(i for i, line in enumerate(terminal.lines)
                       if all(day in line for day in ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")))
         days = terminal.lines[days_y]
@@ -457,7 +466,7 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
         terminal.wait("Active agents")
         assert "/backlog" not in terminal.text, terminal.text
         focus_scratchpad(terminal, mini=True)
-        terminal.wait("/backlog · /pr · /find · /open")
+        terminal.wait("/backlog · /board · /pr · /find · /open")
         terminal.wait("^⏎ Run")
         assert "[ Run ]" not in terminal.text, terminal.text
         terminal.paste(DRAFT)
@@ -473,7 +482,7 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
         assert "╭" in scratch.lines[0] and "╮" in scratch.lines[0], scratch.text
         assert "/backlog" not in scratch.text, scratch.text
         click(scratch, DRAFT)
-        scratch.wait("/backlog · /pr · /find · /open")
+        scratch.wait("/backlog · /board · /pr · /find · /open")
         scratch.send(b"\x01")  # Select the restored scratchpad draft.
         scratch.paste(f"/backlog {NOTE}")
         scratch.send(CTRL_ENTER)
@@ -537,6 +546,179 @@ def replace_pointer(terminal, text):
     terminal.send(CTRL_ENTER)
 
 
+
+def optional_leaf(binary, primary, routing):
+    root = routing.parent
+    program = root / "leaf ; with spaces"
+    argv_log = root / "leaf-argv.json"
+    program.write_text(f"#!{sys.executable}\n" + dedent("""\
+        import json, sys
+        from pathlib import Path
+        root = Path(__file__).parent
+        args = sys.argv[1:]
+        if "--result" in args:
+            Path(args[2]).write_text(json.dumps({"outcome":"sent", "verdict":"request_changes",
+                "text":"Review the last step."}))
+        (root / "leaf-argv.json").write_text(json.dumps(args))
+        """))
+    program.chmod(0o700)
+    env = {"T3OXIDE_LEAF": str(program)}
+    for present in (False, True):
+        if present:
+            (root / "leaf").symlink_to(program)
+        scratch = start(binary, primary, routing, view="scratchpad")
+        try:
+            replace_pointer(scratch, "/board Release notes")
+            if present:
+                args = wait_file(scratch, argv_log, lambda value: value[0] == "board")
+                path = Path(args[1])
+                assert len(args) == 2 and path.is_absolute() and path.name == "Release notes.excalidraw"
+                assert path.parent.parent == primary["state"].parent and json.loads(path.read_text())["elements"] == []
+                scratch.wait("Scratchpad")
+            else:
+                scratch.wait("Board needs optional Leaf")
+                replace_pointer(scratch, "/backlog")
+                scratch.wait("Backlog")
+        finally:
+            scratch.close()
+
+    url = "https://github.com/example/synthetic/pull/42"
+    thread = "thread-a"
+    key = draft_key("fixture-env", thread)
+    terminal = start(binary, primary, routing, environment=env, thread=thread)
+    try:
+        click_composer(terminal)
+        original = "Keep this draft."
+        terminal.paste(original)
+        wait_file(terminal, primary["state"], lambda state: state["drafts"].get(key) == original)
+        click(terminal, "PR actions")
+        click(terminal, "Inspect PR in Leaf")
+        wait_file(terminal, argv_log, lambda args: args == ["pr", url])
+        click(terminal, "PR actions")
+        click(terminal, "Review PR in Leaf")
+        args = wait_file(terminal, argv_log, lambda args: args[0] == "review")
+        assert args == ["review", "--result", args[2], url]
+        terminal.wait("Insert review into draft")
+        assert json.loads(primary["state"].read_text())["drafts"][key] == original
+        # The result survives a restart and an unrelated writable conversation.
+        terminal.send(ESC)
+    finally:
+        terminal.close()
+
+    native = json.loads(primary["native"].read_text())
+    source = native["projections"]["thread-review"]
+    plan = {"id":"plan-a", "threadId":"thread-review", "type":"proposed_plan", "streaming":False,
+            "updatedAt":"2026-01-02T00:00:00Z", "status":"completed", "markdown":"Plan preview"}
+    source["visibleTurnItems"] = [{"sourceThreadId":"thread-review", "sourceItemId":"plan-a",
+                                    "position":0, "item":plan}]
+    full = "Exact plan\n" + ("- Full step\n" * 2500) + "FINAL STEP\n"
+    source["turnItems"] = [{**plan, "markdown":full}]
+    private_json(primary["native"], native)
+    terminal = start(binary, primary, routing, environment=env, thread="thread-review")
+    try:
+        terminal.wait("Plan preview")
+        terminal.send(b"\x10leaf-returns\r")
+        terminal.wait("No returned Leaf reviews")
+        terminal.send(ESC)
+        click(terminal, "Review plan in Leaf")
+        args = wait_file(terminal, argv_log, lambda args: args[0] == "plan")
+        result = Path(args[2])
+        assert args == ["plan", "--result", str(result), str(result.with_name("plan.md"))]
+        assert result.with_name("plan.md").read_text() == full
+        terminal.wait("Insert review into draft")
+        assert json.loads(primary["state"].read_text())["drafts"][key] == original
+    finally:
+        terminal.close()
+
+    terminal = start(binary, primary, routing, environment=env, thread=thread)
+    try:
+        terminal.wait(original)
+        terminal.send(b"\x10leaf-returns\r")
+        click(terminal, "Insert review into draft")
+        expected = original + "\n\nReview the last step."
+        wait_file(terminal, primary["state"], lambda state: state["drafts"][key] == expected)
+        header = b"diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n"
+        for scope, hunk in [("working tree", b"-old()\n+new()\n"), ("branch range", b"-base()\n+old()\n")]:
+            argv_log.unlink(missing_ok=True)
+            terminal.send(b"\x10review\r")
+            terminal.wait("Review working tree in Leaf")
+            if scope == "branch range":
+                terminal.send(DOWN)
+            click(terminal, f"Review {scope} in Leaf")
+            args = wait_file(terminal, argv_log, lambda args: "--patch" in args)
+            result = Path(args[2])
+            assert args == ["review", "--result", str(result), "--patch", str(result.with_name("change.patch"))]
+            assert result.with_name("change.patch").read_bytes() == header + hunk
+            terminal.wait("Keep for later")
+            terminal.send(ESC)
+    finally:
+        terminal.close()
+
+
+def rex_pr_actions(binary, primary, routing):
+    root = routing.parent
+    rex = root / "rex"
+    block = "block:12345678-1000-4000-8000-0123456789ab"
+    session = "fixture-session"
+    window = "fixture-window"
+    rex.write_text(f"#!{sys.executable}\n" + dedent(f"""\
+        import json, os, sys
+        from pathlib import Path
+        root = Path(__file__).parent
+        args = sys.argv[1:]
+        if "open" in args:
+            (root / "browser.json").write_text(json.dumps(args[args.index("open"):]))
+        elif "target.resolve" in args:
+            print(json.dumps({{"results":[{{"target":{{"session_id":{session!r}, "window_id":{window!r}, "block_id":{block!r}}}}}]}}))
+        elif "session.new_layer" in args:
+            (root / "layer.json").write_text(args[-1])
+            print(json.dumps({{"block_ids":["fixture-leaf"]}}))
+        elif "wait" in args:
+            assert "--json" in args
+            if os.environ["FIXTURE_REX_WAIT"] == "child-exit":
+                print(json.dumps({{"exit_code":3, "error":"exit status 3"}}))
+            sys.exit(3)
+        else:
+            sys.exit(1)
+        """))
+    rex.chmod(0o700)
+    env = {"REX_BLOCK":block, "REX_BIN_DIR":str(root), "REX_SERVER":"unix:///fixture.sock",
+           "T3OXIDE_LEAF":str(root / "leaf ; with spaces")}
+    terminal = start(binary, primary, routing, environment=env)
+    try:
+        click(terminal, FAILING)
+        click(terminal, "Open on GitHub")
+        url = "https://github.com/example/synthetic/pull/42"
+        wait_file(terminal, root / "browser.json", lambda args: args == ["open", "--", url])
+        click(terminal, FAILING)
+        click(terminal, "Inspect PR in Leaf")
+        layer = wait_file(terminal, root / "layer.json", lambda item: item["session_id"] == session)
+        opts = layer["layout"]["block"]["options"]
+        assert layer["window_id"] == window and opts["shell"] == "none"
+        assert opts["command"] == [env["T3OXIDE_LEAF"], "pr", url]
+    finally:
+        terminal.close()
+
+    rex_wait_reports_child_and_transport_failures(binary, primary, routing, env)
+
+
+def rex_wait_reports_child_and_transport_failures(binary, primary, routing, env):
+    # Both processes exit with status 3. Only the child case emits an exit event.
+    for mode, notice in [("child-exit", "Leaf exited with exit status: 3"),
+                         ("missing-block", "Rex wait failed with exit status: 3")]:
+        terminal = start(binary, primary, routing,
+                         environment={**env, "FIXTURE_REX_WAIT": mode}, thread="thread-a")
+        try:
+            click(terminal, "PR actions")
+            click(terminal, "Review PR in Leaf")
+            terminal.wait(notice)
+            assert "Insert review into draft" not in terminal.text
+            if mode == "missing-block":
+                assert "Leaf exited" not in terminal.text
+        finally:
+            terminal.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -549,6 +731,8 @@ def main():
         transcript_cards(binary, primary, routing)
         dashboard_pins_and_hubs(binary, primary, secondary, routing)
         scratchpad_roundtrip(binary, primary, secondary, routing)
+        optional_leaf(binary, primary, routing)
+        rex_pr_actions(binary, primary, routing)
         calls = [json.loads(line) for line in (root / "gh-calls.ndjson").read_text().splitlines()]
         assert calls and all(
             args[:4] == ["api", "--hostname", "github.com", "--method"]
@@ -559,7 +743,7 @@ def main():
         for paths in [primary, secondary]:
             assert not native_payloads(paths)
             assert not native_calls(paths, "orchestration.launchThread")
-    print("Slice 2 PTY passed: dashboard queue, schedules, offline cache, pins, hubs and scratchpad")
+    print("Slice 2 PTY passed: dashboard, Scratchpad, boards, browser open and optional Leaf review returns")
 
 
 if __name__ == "__main__":

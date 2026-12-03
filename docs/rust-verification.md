@@ -1,3 +1,79 @@
+# Optional Leaf reviews and Scratchpad boards
+
+The following checks ran on Apple M1 Pro with `NO_COLOR` unset.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 240 Rust tests and rustdoc passed. |
+| `scripts/check.sh` | Syntax checks, 290 Node tests and five Python tests passed. |
+| `scripts/build-rust.sh` | Built the release binary. macOS code-signature verification passed. |
+| `tests/slt_terminal.py` | All 31 release PTY checks passed. |
+| `tests/slice2_terminal.py` | The release passed the launcher, Scratchpad, browser and Leaf workflows. |
+
+The Slice 2 fixture exercised a missing Leaf, a PATH lookup and an executable
+path with spaces and a shell metacharacter. Command recorders checked the
+GitHub URL, Rex float layout and argument boundaries. Temporary state retained
+the existing draft across a restart and isolated returns from a second thread.
+The plan file matched the full native item, including the last line beyond the
+preview. Adapter tests rejected stale, oversized and incomplete review inputs.
+
+Installed Leaf 0.20.0 reviewed a synthetic plan in a standalone PTY and in a
+real Rex float. Both returned an approval. Selecting **Insert review into
+draft** appended the exact returned text. The fixture recorded zero native sends.
+
+## Leaf review fixes
+
+On Apple M1 Pro ARM64 with `NO_COLOR` unset, `scripts/check-rust.sh`
+passed formatting, strict Clippy, rustdoc and 241 tests.
+`scripts/check.sh` passed syntax checks, 291 Node tests and five Python tests.
+`scripts/build-rust.sh` built t3oxide 0.11.0, and `codesign --verify` passed.
+The release passed all 31 SLT PTY checks and the Slice 2 PTY suite.
+OMV Linux x86-64 passed the same five checks through `t3-check`, with
+`NO_COLOR` unset.
+
+The draft fixture queued an autosave and delayed a send acknowledgement.
+Both preserved the appended Leaf verdict. The workspace fixture checked the
+exact patch bytes for the working tree and branch range. The item fixture
+rejected a multi-file change with a first-file patch. The Rex fixture reported
+exit status 23 when Leaf returned no result file.
+
+## Rex wait events and workspace patch transfer
+
+On OMV Linux x86-64, all five checks passed through `t3-check` with
+`NO_COLOR` unset.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, rustdoc and 242 Rust tests passed. |
+| `scripts/check.sh` | Syntax checks, 291 Node tests and five Python tests passed. |
+| `scripts/build-rust.sh` | Built t3oxide 0.11.0 for release. |
+| `tests/slt_terminal.py` | All 31 release PTY checks passed. |
+| `tests/slice2_terminal.py` | The release passed the full Slice 2 PTY suite. |
+
+An isolated Rex server on OMV returned a JSON event with exit code 23 for a
+synthetic child. A missing block returned status 3 with no JSON event. The
+Slice 2 fixture uses status 3 for both cases and checks each notice.
+
+The Rust fixture sends a large, escape-heavy patch and a branch patch through
+the companion. It checks that both arrive once in full and display in source
+order. The reading-position test checks matching source hashes and rejects
+a changed hash.
+
+## Rex close-tab diagnostic
+
+An isolated M1 Pro Rex session ran each fixture twice. The direct-argv block
+had `t3oxide` as its child. The shell-started block had `login` as its child.
+Both reported `t3oxide` in the foreground and the title `T3oxide`.
+
+| Fixture | Activity record in both blocks |
+| --- | --- |
+| Idle launcher | Empty |
+| Completed conversation | `done` · T3 conversation completed |
+| Pending question | `blocked` · `question` · T3 needs a response |
+
+The read-only process, title and activity records gave no evidence of a false
+t3oxide status transition. The probe did not exercise the Rex close dialog.
+
 # Threads and compact Scratchpad
 
 On M1 Pro ARM64, formatting, strict Clippy, rustdoc and all 237 Rust tests

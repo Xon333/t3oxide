@@ -329,6 +329,16 @@ struct SearchItem {
     title: String,
 }
 
+pub(crate) fn valid_pr_url(url: &str) -> bool {
+    url.strip_prefix("https://github.com/")
+        .and_then(|path| path.rsplit_once("/pull/"))
+        .is_some_and(|(repo, number)| {
+            valid_repo(repo)
+                && number.bytes().all(|b| b.is_ascii_digit())
+                && number.parse::<u64>().is_ok_and(|n| n > 0)
+        })
+}
+
 fn valid_repo(repo: &str) -> bool {
     repo.split_once('/').is_some_and(|(owner, name)| {
         valid_login(owner)

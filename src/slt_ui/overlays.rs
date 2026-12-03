@@ -315,7 +315,6 @@ pub(super) fn draw_modal(
     };
     // A long detail title must stay readable after the launcher shortens it.
     let title_in_body = !has_editor
-        && modal.items.is_empty()
         && !modal.detail.is_empty()
         && modal.title.width() > width.saturating_sub(7) as usize;
     let body_height = height.saturating_sub(reserved + guide_rows).max(1);

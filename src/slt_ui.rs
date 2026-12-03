@@ -68,6 +68,8 @@ pub enum Action {
     CopyId,
     Scratchpad(crate::scratchpad::Intent),
     QueueDetail(String, String),
+    PrDetail(String, String, String),
+    TranscriptReview(String),
     Snoozed(Vec<(Source, String)>),
 }
 

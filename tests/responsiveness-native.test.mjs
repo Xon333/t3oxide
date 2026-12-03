@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {setImmediate as turn} from 'node:timers/promises';
 import {T3, SCHEDULING} from '../adapter/t3.mjs';
-import {Fault, shellRuntime, view} from '../adapter/core.mjs';
+import {Fault, messageRow, shellRuntime, view} from '../adapter/core.mjs';
 import {nativeDefaultsReport, DEFAULTS_WRITE_REASON} from '../adapter/native.mjs';
 import {threadList} from '../adapter/navigation.mjs';
 import {modelView, providerIdentity} from '../adapter/models.mjs';
@@ -331,4 +331,47 @@ test('HTTP rejection preserves authorization failure without prescribing renewal
     return true;
   });
   assert.deepEqual(paths, ['/api/orchestration/shell']);
+});
+
+test('review opens the full settled source at the offered revision', async t => {
+  const f = opening(t);
+  const a = {threadId:'thread-a', itemId:'plan-a', revision:stamp};
+  const item = {threadId:a.threadId, id:a.itemId, type:'proposed_plan', streaming:false,
+    status:'completed', updatedAt:stamp, markdown:'full plan\n'.repeat(4096)};
+  f.server.current = {threadId:a.threadId, items:[{sourceThreadId:a.threadId, itemId:a.itemId,
+    reviewRevision:a.revision, text:'bounded preview'}]};
+  f.server.readCall = (tag, args) => {
+    assert.equal(tag, 'orchestration.getTurnItem');
+    assert.deepEqual(args, a);
+    return {promise:Promise.resolve({item})};
+  };
+  assert.equal((await f.server.reviewItem(a)).content, item.markdown);
+  for (const change of [{streaming:true}, {updatedAt:'newer'}, {threadId:'other'},
+    {markdown:'x'.repeat(400*1024)}, {truncated:true}]) {
+    const original = {...item};
+    Object.assign(item, change);
+    await assert.rejects(f.server.reviewItem(a));
+    Object.assign(item, original, {truncated:false});
+  }
+  Object.assign(item, {type:'file_change', diffStr:'diff --git a/a b/a\n'});
+  assert.equal((await f.server.reviewItem(a)).content, item.diffStr);
+  item.diffStr += '… output truncated for transport';
+  await assert.rejects(f.server.reviewItem(a), {code:'unavailable'});
+});
+
+test('multi-file changes direct users to workspace review and reject an offered fragment', async t => {
+  const f = opening(t);
+  const item = {threadId:'thread-a', id:'change-a', type:'file_change', status:'completed',
+    updatedAt:stamp, diffStr:'diff --git a/a b/a\n', changes:[{path:'a'}]};
+  const row = () => messageRow({item});
+  const oldOffer = row();
+  assert.equal(oldOffer.reviewRevision, stamp);
+  item.changes.push({path:'b'});
+  assert.equal(row().reviewRevision, undefined);
+  assert.match(row().text, /Changes and pull requests for workspace review/);
+  assert.match(row().card.summary, /Changes and pull requests for workspace review/);
+  f.server.current = {threadId:item.threadId, items:[oldOffer]};
+  f.server.readCall = () => ({promise:Promise.resolve({item})});
+  await assert.rejects(f.server.reviewItem({threadId:item.threadId, itemId:item.id, revision:stamp}),
+    {code:'unavailable', message:/Changes and pull requests for workspace review/});
 });

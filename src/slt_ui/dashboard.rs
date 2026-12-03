@@ -842,6 +842,11 @@ pub(super) fn draw(
                     ));
                 }
                 Content::Thread(row) => actions.push(Action::OpenSource(row.source.clone())),
+                Content::Queue(row) if row.pr.is_some() => actions.push(Action::PrDetail(
+                    row.title.clone(),
+                    row.detail.clone(),
+                    row.key.clone(),
+                )),
                 Content::Queue(row) => {
                     actions.push(Action::QueueDetail(row.title.clone(), row.detail.clone()))
                 }
@@ -1682,8 +1687,8 @@ mod tests {
             });
             assert!(matches!(
                 actions.as_slice(),
-                [Action::QueueDetail(title, detail)]
-                    if title == &long_title && detail == "https://github.com/acme/app/pull/8"
+                [Action::PrDetail(title, detail, url)]
+                    if url == detail && title == &long_title && detail == "https://github.com/acme/app/pull/8"
             ));
         }
     }

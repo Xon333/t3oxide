@@ -779,19 +779,36 @@ impl App {
             .and_then(|p| p["offset"].as_u64())
             .unwrap_or(0)
             .min(1_000_000) as usize;
+        let diff = value["diff"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                array(&value, "sources")
+                    .iter()
+                    .map(|source| source["diff"].as_str().unwrap_or_default())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
         let mut text = format!(
-            "Source: {} / {}\nWorkspace: {}\nBranch: {}\n\n{}",
+            "Source: {} / {}\nWorkspace: {}\nBranch: {}\n\n{diff}",
             env.environment_id,
             active.thread,
             string(&value, "workspace"),
             string(&value, "branch"),
-            string(&value, "diff")
         );
         if flag(&value, "diffTruncated") {
             text.push_str("\n\nDiff shortened at native display limit; reading position will not be restored.");
         }
         if !string(&value, "unavailable").is_empty() {
             text.push_str(&format!("\n{}", string(&value, "unavailable")));
+        }
+        for file in array(&value, "files") {
+            text.push_str(&format!(
+                "\n{}  +{} −{}",
+                string(file, "path"),
+                file["additions"],
+                file["deletions"]
+            ));
         }
         for pr in array(&value, "pullRequests") {
             text.push_str(&format!(
@@ -804,7 +821,9 @@ impl App {
         if previous.is_some() && matching_position.is_none() {
             text.push_str("\n\nSaved reading coordinate was not applied: native diff hashes changed or are incomplete.");
         }
+        let choices = self.workspace_review_choices(&value);
         self.detail("Native changes and pull requests", text);
+        self.detail_choices(choices);
         if let Some(hash) = review_digest {
             if let Some(dialog) = &mut self.dialog {
                 dialog.scroll = offset;

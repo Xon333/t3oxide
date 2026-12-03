@@ -333,6 +333,7 @@ impl App {
                     self.model_menu()?;
                 }
             }
+            ReadKind::ReviewItem(source) => self.launch_review_item(source, value)?,
             ReadKind::Review => self.read_review(value)?,
             ReadKind::Activity => {
                 let a = self.active.as_ref().context("Conversation closed")?;

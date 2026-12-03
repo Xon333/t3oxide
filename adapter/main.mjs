@@ -10,7 +10,7 @@ import { T3, readConfig } from './t3.mjs';
 // their input order; in particular no mutation can overtake another mutation.
 const MAX_REGULAR = 8, MAX_STOP = 2, MAX_OUTPUT = 12;
 const MAX_OUTPUT_BYTES = 4 * LIMIT.frame;
-const READS = new Set(['list','scheduled-tasks','models','projects','launch-defaults','native-defaults','thread-preview','thread-review','activity','inspect-item','watch','history']);
+const READS = new Set(['list','scheduled-tasks','models','projects','launch-defaults','native-defaults','thread-preview','thread-review','activity','review-item','inspect-item','watch','history']);
 const NAVIGATION = new Set(['watch', 'history']);
 
 export async function run(argv = process.argv.slice(2), {
@@ -118,6 +118,7 @@ export async function run(argv = process.argv.slice(2), {
         case 'thread-preview': result = await backend.previewThread(a); break;
         case 'thread-review': result = await backend.reviewThread(a); break;
         case 'activity': result = await backend.activity(a.threadId, a.cursor); break;
+        case 'review-item': result = await backend.reviewItem(a); break;
         case 'inspect-item': result = await backend.inspectActivity(a); break;
         case 'watch': result = await backend.watch(a.threadId, a.transcriptCards === true); break;
         case 'history': result = await backend.history(a.cursor); break;

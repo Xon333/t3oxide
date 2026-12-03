@@ -151,6 +151,11 @@ impl App {
                         if let Err(error) = app.open_initial_companion() {
                             app.error(error);
                         }
+                        match app.check_leaf_returns() {
+                            Ok(Some(delay)) => ui.request_frame_after(delay),
+                            Ok(None) => (),
+                            Err(error) => app.error(error),
+                        }
                         let start_attention = app.args.mode == "b";
                         let state = ui.use_state_keyed("t3oxide.surface", || {
                             let mut state = SurfaceState::new();
@@ -299,7 +304,7 @@ impl App {
                                 deadline.saturating_duration_since(Instant::now()),
                             );
                         }
-                        if app.quit || app.pending_external_edit {
+                        if app.quit || app.pending_external_edit || app.foreground_leaf.is_some() {
                             ui.quit();
                         }
                     })?;
@@ -346,10 +351,21 @@ impl App {
                     return Err(error).context("SLT did not return the controller");
                 }
             };
-            if session.is_err() || self.quit || !std::mem::take(&mut self.pending_external_edit) {
+            if session.is_err() || self.quit {
                 break session;
             }
-            if let Err(error) = self.external_editor() {
+            let result = if let Some(command) = self.foreground_leaf.take() {
+                command.foreground().and_then(|mut child| {
+                    let status = self.wait_foreground(&mut child)?;
+                    ensure!(status.success(), "Leaf exited with {status}");
+                    Ok(())
+                })
+            } else if std::mem::take(&mut self.pending_external_edit) {
+                self.external_editor()
+            } else {
+                break session;
+            };
+            if let Err(error) = result {
                 self.error(error);
             }
         };
@@ -1205,6 +1221,8 @@ impl App {
                     dialog.kind = DialogKind::ThreadList;
                 }
             }
+            Action::PrDetail(title, text, url) => self.pr_detail(title, text, &url),
+            Action::TranscriptReview(key) => self.transcript_review(&key)?,
             Action::QueueDetail(title, text) => self.detail(title, text),
             Action::Scratchpad(intent) => {
                 if let Some(intent) = surface.scratchpad.handle_local(intent, &self.state)? {
@@ -1408,12 +1426,12 @@ impl App {
                 | DialogKind::ThreadList
                 | DialogKind::Question
                 | DialogKind::Palette
-                | DialogKind::Switcher => {
+                | DialogKind::Switcher
+                | DialogKind::Detail => {
                     if let Some(choice) = dialog.choices.get(dialog.selected) {
                         self.dispatch(choice.intent.clone())?;
                     }
                 }
-                DialogKind::Detail => {}
             }
         }
         Ok(())

@@ -11,7 +11,7 @@ use unicode_width::UnicodeWidthStr;
 
 pub(crate) const MINI_HEIGHT: u32 = 2;
 const RUN: &str = "^⏎ Run";
-const HINT: &str = "/backlog · /pr · /find · /open";
+const HINT: &str = "/backlog · /board · /pr · /find · /open";
 
 #[derive(Debug)]
 struct Staged {
@@ -343,9 +343,7 @@ fn activate(surface: &mut Surface, text: String, intents: &mut Vec<Intent>) -> b
             return true;
         }
         Pointer::Intent(intent) => intents.push(intent),
-        Pointer::Unknown => {
-            surface.feedback = Some("Unknown pointer · use /backlog, /pr, /find or /open")
-        }
+        Pointer::Unknown => surface.feedback = Some("Unknown pointer · use ? for commands"),
         Pointer::Empty => {}
     }
     false

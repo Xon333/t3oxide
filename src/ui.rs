@@ -126,6 +126,7 @@ pub struct MessageView {
     pub(crate) links: crate::reports::LinkContext,
     pub role: String,
     pub card: Option<NativeCard>,
+    pub(crate) review_label: Option<&'static str>,
     pub time: Option<String>,
     pub text: Arc<str>,
     pub revision: Arc<str>,

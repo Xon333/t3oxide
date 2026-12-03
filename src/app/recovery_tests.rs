@@ -738,6 +738,60 @@ fn native_review_restores_only_matching_source_hashes() {
 }
 
 #[test]
+fn native_review_displays_one_wire_copy_of_each_complete_patch() {
+    let mut fixture = Fixture::new();
+    let config = fixture.directory.join("host.json");
+    let working = format!("+working {} end of working\n", "\x1b".repeat(50_000));
+    let branch = "+branch end\n";
+    let mut host: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    let sources = fixture.directory.join("review-sources.json");
+    fs::write(
+        &sources,
+        json!([
+            {"kind":"working-tree","diff":working,"diffHash":"working-hash","truncated":false},
+            {"kind":"branch-range","diff":branch,"diffHash":"branch-hash","truncated":false},
+        ])
+        .to_string(),
+    )
+    .unwrap();
+    host["fixture"]["reviewSourcesFile"] = json!(sources);
+    fs::write(&config, host.to_string()).unwrap();
+    fixture.app.open(0, "thread-review".into()).unwrap();
+    fixture.until(|app| {
+        app.active
+            .as_ref()
+            .is_some_and(|a| a.navigation.is_none() && a.projection.snapshot().is_some())
+    });
+
+    fixture.app.command("review").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let event = fixture
+            .app
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("workspace review completed");
+        if let Background::Read {
+            kind: ReadKind::Review,
+            result,
+            ..
+        } = &event
+        {
+            let value = result.as_ref().unwrap();
+            assert!(value.get("diff").is_none());
+            assert_eq!(value["diffTruncated"], false);
+            assert_eq!(value["sources"][0]["diff"], working);
+            assert_eq!(value["sources"][1]["diff"], branch);
+            fixture.app.handle(event).unwrap();
+            break;
+        }
+        fixture.app.handle(event).unwrap();
+    }
+    let display = &fixture.app.dialog.as_ref().unwrap().detail;
+    assert!(display.ends_with("\n\n+working  end of working\n\n+branch end\n"));
+}
+
+#[test]
 fn saved_launch_discard_is_explicit_and_cannot_erase_a_newer_edit() {
     let mut fixture = Fixture::new();
     let form_key = fixture.app.launch_form_key(0, &json!({"id":"project-a"}));

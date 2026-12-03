@@ -952,6 +952,12 @@ pub const ACTIONS: &[Action] = &[
         key: "F5",
     },
     Action {
+        name: "leaf-returns",
+        label: "Leaf review returns",
+        description: "Insert a returned review into this conversation’s draft",
+        key: "",
+    },
+    Action {
         name: "review",
         label: "Changes and pull requests",
         description: "Read native workspace diff and linked PRs",

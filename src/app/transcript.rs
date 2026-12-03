@@ -104,6 +104,24 @@ impl App {
                     key,
                     links: links(&row.source_thread_id),
                     role: role.to_owned(),
+                    review_label: if pr_urls(row).next().is_some() {
+                        Some("PR actions")
+                    } else if row.source_thread_id == active.thread
+                        && self.leaf.is_some()
+                        && row
+                            .extra
+                            .get("reviewRevision")
+                            .and_then(Value::as_str)
+                            .is_some()
+                    {
+                        Some(if row.kind == "proposed_plan" {
+                            "Review plan in Leaf"
+                        } else {
+                            "Review patch in Leaf"
+                        })
+                    } else {
+                        None
+                    },
                     card: transcript_card(row, snapshot, &active.thread),
                     time: row
                         .extra
@@ -201,6 +219,16 @@ impl App {
         self.transcript_revision = Some((generation, epoch, attached.directory));
         self.transcript_messages.clone()
     }
+}
+
+pub(super) fn pr_urls(row: &crate::projection::Row) -> impl Iterator<Item = &str> {
+    row.extra
+        .get("card")
+        .and_then(|card| card["prUrls"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|url| crate::github_queue::valid_pr_url(url))
 }
 
 fn source_directory<'a>(

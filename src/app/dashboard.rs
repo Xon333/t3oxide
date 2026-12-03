@@ -212,6 +212,15 @@ impl App {
                     super::thread_link::resolve(&link, None, &self.environments, &self.threads)?;
                 self.open_selected_source(source, surface)?;
             }
+            Pointer::Board(name) => {
+                if self.leaf.is_none() {
+                    surface.scratchpad.session.status = Some("Board needs optional Leaf");
+                    self.notice = "Board needs optional Leaf".into();
+                } else {
+                    let path = crate::scratchpad::board_path(self.state.path(), &name)?;
+                    self.launch_leaf(vec!["board".into(), leaf::path_arg(&path)?], None)?;
+                }
+            }
             Pointer::PullRequests(query) => {
                 self.detail("Pull requests", surface.queue.pr_report(&query))
             }

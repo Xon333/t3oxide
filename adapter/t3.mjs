@@ -4,6 +4,7 @@ import { readFile, lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Journal, journalScope } from './journal.mjs';
 import { Fault, HISTORY_BUDGET, LIMIT, SOURCE, messageRow, pageRows, clip, command, hash, historyAnchor, identifier, requireThat, requests, restoreBoundedSnapshot, targetThread, text, trimView, validateDescriptor, view } from './core.mjs';
+import { multiFileChange, WORKSPACE_REVIEW_HINT } from './transcript-cards.mjs';
 import { connectSocket } from './wire.mjs';
 import { FEATURES, catalog, launchCommand, modelCommand, modelView, sameSelection } from './models.mjs';
 import { linkedPinParents, livePinParents, pinParentRefs, threadList, threadSummary } from './navigation.mjs';
@@ -561,7 +562,7 @@ export class T3 {
     const fresh=await this.exactShell(thread.id);
     const current=fresh.threads?.find(t=>t.id===thread.id && !t.deletedAt && !t.archivedAt);
     requireThat(current && nativeRevision(current)===nativeRevision(thread), 'Thread changed during review; reopen it.', 'stale');
-    return reviewResult(thread,project,result);
+    return reviewResult(thread,project,result,{sourcePatchesOnly:a.sourcePatchesOnly === true});
   }
   async activity(threadId, cursor) {
     identifier(threadId, 'activity thread');
@@ -580,6 +581,33 @@ export class T3 {
     return {threadId, title:clip(projection.thread.title, 512).text, observedAt:new Date().toISOString(),
       activity:activityPage(projection.visibleTurnItems, {sequence:snapshot.snapshotSequence,
         cursor:snapshot.historyCursor, hasMore:snapshot.hasMoreHistory})};
+  }
+  async reviewItem(a) {
+    identifier(a.threadId, 'review thread'); identifier(a.itemId, 'review item');
+    const epoch = this.epoch;
+    const offered = () => !this.closed && this.epoch === epoch && this.current?.threadId === a.threadId &&
+      this.current.items.some(row => row.sourceThreadId === a.threadId && row.itemId === a.itemId &&
+        row.reviewRevision === a.revision);
+    requireThat(typeof a.revision === 'string' && a.revision.length > 0 && offered(),
+      'Select the current review item again.', 'stale');
+    const {item} = await this.readCall('orchestration.getTurnItem',
+      {threadId:a.threadId, itemId:a.itemId, revision:a.revision}).promise;
+    requireThat(offered() && item?.threadId === a.threadId && item.id === a.itemId && item.updatedAt === a.revision,
+      'The reviewed item changed.', 'stale');
+    requireThat(!multiFileChange(item), WORKSPACE_REVIEW_HINT, 'unavailable');
+    const plan = item.type === 'proposed_plan' && item.streaming === false && item.status === 'completed';
+    const diff = item.status === 'completed' && (item.type === 'file_change' ? item.diffStr :
+      item.type === 'dynamic_tool' && item.output?.diff?.truncated === false &&
+      !item.output.diff.nextCursor && !item.input?.cursor && !item.input?.diffCursor &&
+      !item.output.diff.omittedFileStats?.length && item.output.diff.patch);
+    const content = plan ? item.markdown : diff;
+    requireThat(typeof content === 'string' && content.trim() && !item.truncated && !item.diffTruncated && !item.outputOmitted &&
+      !item.output?.truncated && !item.output?.diff?.truncated && !content.endsWith('… output truncated for transport'),
+      'A complete settled plan or patch is unavailable.', 'unavailable');
+    const result = {threadId:a.threadId, itemId:a.itemId, revision:a.revision, kind:plan ? 'plan' : 'patch', content};
+    requireThat(Buffer.byteLength(JSON.stringify(result)) <= LIMIT.frame - 8192,
+      'The complete review exceeds the companion frame limit.', 'too_large');
+    return result;
   }
   async inspectActivity(a) {
     identifier(a.threadId, 'activity source thread'); identifier(a.itemId, 'activity item');
@@ -779,7 +807,7 @@ export class T3 {
       const row = this.current?.items[index];
       const old = ACTIVITY_KINDS.has(payload.type) ? this.current?.activity?.items.find(source) : undefined;
       // The subagent record supplies model information during projection.
-      const inline = row?.card && row.kind === payload.type && payload.type !== 'subagent';
+      const inline = row && (row.card || row.kind === 'proposed_plan') && row.kind === payload.type && payload.type !== 'subagent';
       const projected = prior => ({sourceThreadId:prior.sourceThreadId,
         sourceItemId:prior.itemId, position:prior.position, item:payload});
       if (inline) {

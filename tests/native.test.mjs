@@ -211,11 +211,11 @@ test('actual adapter action journal uses native dispatch and returns post-action
   const {server,state}=backend();
   try{
     const revision=nativeRevision(state.shell.threads[0]);
-    const review=await server.reviewThread({threadId:'thread-a',revision});assert.equal(review.files[0].path,'a.go');assert.match(review.diff,/change/);
+    const review=await server.reviewThread({threadId:'thread-a',revision});assert.equal(review.files[0].path,'a.go');assert.match(review.sources[0].diff,/change/);
     const action=await server.act('thread-action',{id:'reviewed',environmentId:'env-a',threadId:'thread-a',action:'settle',expectedRevision:revision});assert.equal(action.sequence,42);assert.equal(action.threadId,'thread-a');assert.equal(action.action,'settle');assert.notEqual(action.nativeRevision,revision);
     await assert.rejects(server.act('thread-action',{id:'stale-undo',environmentId:'env-a',threadId:'thread-a',action:'unsettle',expectedRevision:revision}),{code:'stale'});
     assert.equal(state.calls.filter(c=>c.tag==='orchestration.dispatchCommand').length,1);
-    const limited=reviewResult(thread(),project,{cwd:'/fixture/tree',sources:[{kind:'working-tree',title:'Changes',diff:'a'.repeat(200000),diffHash:'x',truncated:false}]});assert.equal(limited.diffTruncated,true);assert.ok(Buffer.byteLength(limited.diff)<=128*1024);
+    const limited=reviewResult(thread(),project,{cwd:'/fixture/tree',sources:[{kind:'working-tree',title:'Changes',diff:'a'.repeat(200000),diffHash:'x',truncated:false}]});assert.equal(limited.diffTruncated,true);assert.ok(Buffer.byteLength(limited.sources[0].diff)<=128*1024);
   }finally{server.close()}
 });
 
@@ -445,4 +445,22 @@ test('current helper accepts a legacy decorated ACK without replacing its bound 
     assert.equal((await server.act('thread-action',action)).sequence,42);
     assert.equal(state.calls.length,1,'saved acceptance is not redispatched');
   }finally{server.close();await rm(root,{recursive:true,force:true})}
+});
+
+test('workspace review preserves separate complete native patches', () => {
+  const source = {kind:'working-tree', title:'Changes', diff:'exact', diffHash:'digest', truncated:false};
+  const branch = {...source, kind:'branch-range', diff:'exact branch', diffHash:'branch-digest'};
+  const preview = {cwd:'/fixture/tree', sources:[source]};
+  const review = reviewResult(thread(),project,{...preview,sources:[source,branch]});
+  assert.deepEqual(review.sources.map(({kind,diff,completePatch}) => [kind,diff,completePatch]), [
+    ['working-tree','exact',true], ['branch-range','exact branch',true],
+  ]);
+  assert.equal(review.diff,'exact\nexact branch');
+  assert.equal(review.completePatch,false);
+  const mixed = reviewResult(thread(),project,{...preview,sources:[source,{...branch,patchesDeferred:true}]});
+  assert.deepEqual(mixed.sources.map(s => s.completePatch), [true,false]);
+  for (const partial of [{...preview,incomplete:true}, {...preview,sources:[{...source,truncated:true}]},
+    {...preview,sources:[{...source,patchesDeferred:true}]}, {...preview,sources:[{...source,truncated:undefined}]}]) {
+    assert.equal(reviewResult(thread(),project,partial).sources[0].completePatch,false);
+  }
 });
