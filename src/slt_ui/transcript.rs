@@ -216,7 +216,12 @@ pub(super) fn draw_transcript(
     let width = pane_width(ctx.width(), state);
     let pane_inner_width = width.saturating_sub(TRANSCRIPT_INSET);
     let geometry = reports::Geometry {
-        width: pane_inner_width
+        width: if super::rail_shown(ctx.width(), state) {
+            MESSAGE_WIDTH
+        } else {
+            pane_inner_width.saturating_sub(MESSAGE_INSET).max(1)
+        },
+        prose_width: pane_inner_width
             .saturating_sub(MESSAGE_INSET)
             .clamp(1, MESSAGE_WIDTH),
         height: ctx.height().saturating_sub(14).max(3),
@@ -750,9 +755,14 @@ fn draw_card(
     } else {
         BorderSides::vertical()
     };
-    let inner_width = geometry.width.saturating_sub(1).max(1);
+    let card_width = if card.kind == ui::CardKind::Diff {
+        geometry.width
+    } else {
+        geometry.prose_width
+    };
+    let inner_width = card_width.saturating_sub(1).max(1);
     ctx.container()
-        .w(geometry.width + MESSAGE_INSET)
+        .w(card_width + MESSAGE_INSET)
         .border(Border::Rounded)
         .border_sides(sides)
         .border_fg(color)
@@ -848,6 +858,7 @@ pub(super) fn draw_message(
         geometry.width = card_width
             .saturating_sub(MESSAGE_INSET + CARD_RIGHT_PADDING)
             .max(1);
+        geometry.prose_width = geometry.prose_width.min(geometry.width);
         theme.text = theme.surface_text;
         frame = frame
             .w(card_width)

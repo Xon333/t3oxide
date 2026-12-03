@@ -1,6 +1,6 @@
 // Additive companion-v1 model controls. T3 contract provenance: docs/model-navigation.md.
 // No provider process, credentials, or model catalog is owned by this client.
-import { Fault, activity, clip, command, identifier, launch, requireThat, stable, text, view, navigationPinned } from './core.mjs';
+import { Fault, activity, clip, command, identifier, messageRow, pullRequests, launch, requireThat, stable, text, view, navigationPinned } from './core.mjs';
 import { activityPage } from './activity.mjs';
 
 const ACTIVE = new Set(['preparing', 'starting', 'running', 'waiting']);
@@ -80,11 +80,48 @@ export function runtimeDetails(p) {
     sessionReportedModel: clip(session?.model ?? '', 256).text || null,
   };
 }
+// Keep the current plan and file summary available when paging evicts their transcript rows.
+export function contextExcerpt(row) {
+  const excerpt = clip(row.text, 1024);
+  return {...row, text:excerpt.text, truncated:row.truncated || excerpt.truncated};
+}
+
+function threadContext(p) {
+  const threadId = p.thread.id;
+  const plans = p.plans?.filter(plan => plan.kind === 'proposed_plan' && plan.threadId === threadId);
+  const plan = plans?.findLast(plan => plan.status === 'active') ?? plans?.findLast(plan => plan.status === 'draft');
+  const currentPlan = item => item.type === 'proposed_plan' &&
+    (!plans?.length || (plan && item.planId === plan.id));
+  const files = item => item.type === 'checkpoint' || item.type === 'file_change';
+  const compact = matches => {
+    const visible = p.visibleTurnItems.findLast(row => (row.sourceThreadId ?? row.item?.threadId) === threadId && row.item && matches(row.item));
+    const local = visible ? null : p.turnItems?.findLast(item => item.threadId === threadId && matches(item));
+    if (!visible && !local) return [];
+    const row = messageRow(visible ?? {item:local, sourceThreadId:threadId});
+    return [contextExcerpt(row)];
+  };
+  const planRows = compact(currentPlan), fileRows = compact(files);
+  const context = {contextRows:[...planRows, ...fileRows], pullRequests:pullRequests(p.thread).slice(0, 8)};
+  // A bounded projection can contain an artifact without its turn item. Only
+  // a native turn item supplies the identity/revision needed by item actions.
+  if (!planRows.length && plan) context.planSummary = clip(plan.markdown || 'Proposed plan', 768).text;
+  if (!fileRows.length) {
+    const checkpoint = p.checkpoints?.findLast(entry => entry.threadId === threadId);
+    if (checkpoint && Array.isArray(checkpoint.files)) {
+      const count = checkpoint.filesTotal?.count ?? checkpoint.files.length;
+      const path = clip(checkpoint.files[0]?.path, 512).text;
+      context.fileSummary = [`${count} ${count === 1 ? 'file' : 'files'}`, path].filter(Boolean).join(' · ');
+    }
+  }
+  return context;
+}
+
 export function modelView(snapshot, threadId, identities, includeCards = true) {
   const result = view(snapshot, threadId, includeCards), p = snapshot.projection;
   const current = optionalSelection(p.thread.modelSelection);
   return { ...result, activity: activityPage(p.visibleTurnItems, {sequence: snapshot.snapshotSequence,
     cursor: snapshot.historyCursor, hasMore: snapshot.hasMoreHistory}),
+    ...(includeCards ? threadContext(p) : {}),
     navigationPinned: navigationPinned(p.thread),
     pinnedAt: clip(p.thread.pinnedAt, 64).text,
     pinOrderKey: clip(p.thread.pinOrderKey, 256).text,

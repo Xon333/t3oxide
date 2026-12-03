@@ -153,6 +153,9 @@ export function createFixture(config, emit) {
     log({ native: tag, payload });
     if (tag === 'server.getConfig') return structuredClone(serverConfig);
     if (tag === 'server.getSettings') return structuredClone(serverConfig.settings);
+    if (tag === 'projects.searchEntries') {
+      return {entries: (options.filePaths ?? []).map(path => ({kind:'file', path})), truncated:false};
+    }
     if (tag === 'projects.readFile') return { exists: false, contents: '', truncated: false };
     if (tag === 'vcs.listRefs') return { isRepo: true, refs: [{ name: 'main', current: true, isDefault: true, isRemote: false }] };
     if (tag === 'review.getDiffPreview') return { cwd: payload.cwd, generatedAt: new Date(initialTime).toISOString(),
@@ -294,6 +297,14 @@ export function createFixture(config, emit) {
       };
     },
   });
+  if (options.fileSearch === false) {
+    const probe = backend.probe.bind(backend);
+    backend.probe = async (...args) => {
+      const hello = await probe(...args);
+      delete hello.features.fileSearch;
+      return hello;
+    };
+  }
   if (options.disconnectAfterMs) later(() => process.exit(75), options.disconnectAfterMs);
   return backend;
 }

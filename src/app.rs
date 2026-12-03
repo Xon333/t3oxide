@@ -2,6 +2,7 @@
 //! authority; every write is journaled before it reaches the adapter.
 mod actions;
 mod dashboard;
+mod files;
 mod leaf;
 #[cfg(test)]
 mod lifecycle_tests;
@@ -116,6 +117,10 @@ impl Pool {
 }
 
 pub(super) enum Background {
+    Files {
+        id: String,
+        paths: Vec<String>,
+    },
     Page {
         profile: usize,
         generation: u64,
@@ -402,6 +407,7 @@ pub struct App {
     pub(super) follow: bool,
     transcript_layout: ui::TranscriptLayout,
     transcript_messages: Arc<[ui::MessageView]>,
+    thread_context: Arc<[ui::ContextItem]>,
     transcript_revision: Option<(u64, u64, Option<Arc<str>>)>,
     report_web_urls: Arc<HashMap<String, url::Url>>,
     pub(super) tx: Sender<Background>,
@@ -425,6 +431,8 @@ pub struct App {
     companion_started: bool,
     pub(super) recents: VecDeque<(usize, String)>,
     pub(super) return_positions: HashMap<String, (usize, bool)>,
+    file_read: Option<files::Pending>,
+    file_result: Option<(String, Vec<String>)>,
     pub(super) read_connection: Option<Connection>,
     pub(super) read_cancel: Option<(Connection, String)>,
     pub(super) clipboard_request: Option<String>,
@@ -502,6 +510,7 @@ impl App {
             follow: true,
             transcript_layout: ui::TranscriptLayout::default(),
             transcript_messages: Arc::default(),
+            thread_context: Arc::default(),
             transcript_revision: None,
             report_web_urls: Arc::new(report_web_urls),
             tx,
@@ -522,6 +531,8 @@ impl App {
             recents: VecDeque::new(),
             return_positions: HashMap::new(),
             read_connection: None,
+            file_read: None,
+            file_result: None,
             read_cancel: None,
             clipboard_request: None,
             leaf: rex::leaf_executable(),
@@ -1271,6 +1282,7 @@ impl App {
 
     fn handle(&mut self, event: Background) -> Result<()> {
         match event {
+            Background::Files { id, paths } => self.file_reply(id, paths),
             Background::LeafWaiting(key, path, waiter) => {
                 self.leaf_watch.push((key, path, Some(waiter)));
                 self.next_leaf_check = Instant::now();
@@ -1994,6 +2006,7 @@ impl App {
                 })
                 .collect(),
             selected,
+            context: self.thread_context.clone(),
             messages,
             transcript_scroll: self.transcript_scroll,
             follow: self.follow,

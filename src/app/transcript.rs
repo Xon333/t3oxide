@@ -1,6 +1,10 @@
 //! Build display rows from the exact attached projection.
 use super::*;
-use crate::{projection::Snapshot, reports::LinkContext};
+use crate::{
+    projection::{Row, Snapshot},
+    reports::LinkContext,
+};
+use std::borrow::Cow;
 
 impl App {
     pub(super) fn report_links(
@@ -17,6 +21,176 @@ impl App {
         }
     }
 
+    pub(super) fn thread_context(&self) -> Vec<ui::ContextItem> {
+        use crate::slt_ui::Action;
+        let mut items = Vec::new();
+        let Some((active, snapshot)) = self
+            .active
+            .as_ref()
+            .and_then(|a| Some((a, a.projection.snapshot()?)))
+        else {
+            return items;
+        };
+        let attached_key = |key: &str| {
+            workspace::transcript_key(active.profile, &active.thread, active.generation, key)
+        };
+        if snapshot.is_live() {
+            for offer in array(&snapshot.metadata, "requests") {
+                let Some(id) = offer["id"].as_str().filter(|id| domain::valid_id(id)) else {
+                    continue;
+                };
+                items.push(ui::ContextItem {
+                    heading: "Pending request",
+                    summary: request_preview(offer)
+                        .or_else(|| offer["kind"].as_str())
+                        .unwrap_or("Request")
+                        .chars()
+                        .take(240)
+                        .collect(),
+                    actions: if offer["supported"] == true {
+                        vec![("Review", Action::ReviewRequest(id.to_owned()))]
+                    } else {
+                        vec![]
+                    },
+                });
+            }
+        }
+        let row_item = |heading, row: &Row| {
+            let key = attached_key(&row.key);
+            let summary = row
+                .extra
+                .get("card")
+                .and_then(|card| card["summary"].as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| row.text.trim().lines().next().unwrap_or_default());
+            let mut actions = vec![(
+                "Open item",
+                Action::TranscriptItem(key.clone(), workspace::digest(&row.text)),
+            )];
+            if let Some(label) = review_label(row, &active.thread, self.leaf.is_some()) {
+                actions.push((label, Action::TranscriptReview(key)));
+            }
+            ui::ContextItem {
+                heading,
+                summary: summary.chars().take(240).collect(),
+                actions,
+            }
+        };
+        let context = context_rows(snapshot);
+        let latest = |kinds: &[&str]| {
+            if snapshot.metadata.get("contextRows").is_some() {
+                let row = context
+                    .iter()
+                    .find(|row| kinds.contains(&row.kind.as_str()))?;
+                Some(
+                    snapshot
+                        .items
+                        .iter()
+                        .find(|loaded| loaded.key == row.key)
+                        .unwrap_or(row),
+                )
+            } else {
+                snapshot.items.iter().rev().find(|row| {
+                    row.source_thread_id == active.thread && kinds.contains(&row.kind.as_str())
+                })
+            }
+        };
+        let summary_item = |heading, field: &str| {
+            snapshot.metadata[field]
+                .as_str()
+                .map(|text| ui::ContextItem {
+                    heading,
+                    summary: text.chars().take(240).collect(),
+                    actions: vec![],
+                })
+        };
+        if let Some(plan) = latest(&["proposed_plan"]) {
+            items.push(row_item("Proposed plan", plan));
+        } else if let Some(item) = summary_item("Proposed plan", "planSummary") {
+            items.push(item);
+        }
+        for pr in array(&snapshot.metadata, "pullRequests") {
+            let Some(url) = pr["url"]
+                .as_str()
+                .filter(|url| crate::github_queue::valid_pr_url(url))
+            else {
+                continue;
+            };
+            let mut summary = format!("#{} {}", pr["number"], string(pr, "title"));
+            if let Some(ci) = pr["checksState"].as_str() {
+                summary.push_str(&format!(" · CI {ci}"));
+            }
+            let action = snapshot
+                .items
+                .iter()
+                .rev()
+                .find(|row| {
+                    row.source_thread_id == active.thread && pr_urls(row).any(|link| link == url)
+                })
+                .map_or_else(
+                    || Action::LinkedPr(attached_key(url), url.to_owned()),
+                    |row| Action::TranscriptReview(attached_key(&row.key)),
+                );
+            items.push(ui::ContextItem {
+                heading: "Linked PR",
+                summary,
+                actions: vec![("PR actions", action)],
+            });
+        }
+        if let Some(change) = latest(&["checkpoint", "file_change"]) {
+            items.push(row_item("Checkpoint / files", change));
+        } else if let Some(item) = summary_item("Checkpoint / files", "fileSummary") {
+            items.push(item);
+        }
+        items
+    }
+
+    pub(super) fn displayed_row(&self, key: &str) -> Result<Cow<'_, Row>> {
+        let active = self.active.as_ref().context("Conversation closed")?;
+        let source = workspace::ViewSource::active(self)?;
+        let snapshot = active
+            .projection
+            .snapshot()
+            .context("Conversation unavailable")?;
+        snapshot
+            .items
+            .iter()
+            .find(|r| source.display_key(&r.key) == key)
+            .map(Cow::Borrowed)
+            .or_else(|| {
+                context_rows(snapshot)
+                    .into_iter()
+                    .find(|r| source.display_key(&r.key) == key)
+                    .map(Cow::Owned)
+            })
+            .context("Select the current item again")
+    }
+
+    pub(super) fn open_transcript_item(&mut self, display_key: &str, digest: String) -> Result<()> {
+        let source = workspace::ViewSource::active(self)?;
+        match self.displayed_row(display_key)? {
+            Cow::Borrowed(row) => {
+                self.workspace_dispatch(workspace::WorkspaceAction::Row {
+                    source,
+                    key: row.key.clone(),
+                    digest,
+                })?;
+            }
+            Cow::Owned(row) => {
+                ensure!(workspace::digest(&row.text) == digest, "Item changed");
+                self.detail(
+                    row.kind,
+                    if row.truncated {
+                        format!("{}\n…", row.text)
+                    } else {
+                        row.text
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn transcript_messages(&mut self) -> Arc<[ui::MessageView]> {
         let Some((active, snapshot)) = self.active.as_ref().and_then(|active| {
             active
@@ -26,6 +200,7 @@ impl App {
         }) else {
             self.transcript_revision = None;
             self.transcript_messages = Arc::default();
+            self.thread_context = Arc::default();
             return self.transcript_messages.clone();
         };
         let generation = active.generation;
@@ -104,24 +279,7 @@ impl App {
                     key,
                     links: links(&row.source_thread_id),
                     role: role.to_owned(),
-                    review_label: if pr_urls(row).next().is_some() {
-                        Some("PR actions")
-                    } else if row.source_thread_id == active.thread
-                        && self.leaf.is_some()
-                        && row
-                            .extra
-                            .get("reviewRevision")
-                            .and_then(Value::as_str)
-                            .is_some()
-                    {
-                        Some(if row.kind == "proposed_plan" {
-                            "Review plan in Leaf"
-                        } else {
-                            "Review patch in Leaf"
-                        })
-                    } else {
-                        None
-                    },
+                    review_label: review_label(row, &active.thread, self.leaf.is_some()),
                     card: transcript_card(row, snapshot, &active.thread),
                     time: row
                         .extra
@@ -215,9 +373,49 @@ impl App {
                 });
             }
         }
+        self.thread_context = self.thread_context().into();
         self.transcript_messages = messages.into();
         self.transcript_revision = Some((generation, epoch, attached.directory));
         self.transcript_messages.clone()
+    }
+}
+
+fn context_rows(snapshot: &Snapshot) -> Vec<Row> {
+    array(&snapshot.metadata, "contextRows")
+        .iter()
+        .take(2)
+        .filter_map(|v| serde_json::from_value::<Row>(v.clone()).ok())
+        .filter(|r| {
+            r.source_thread_id == snapshot.thread_id()
+                && domain::valid_id(&r.item_id)
+                && r.key == format!("{}/{}", r.source_thread_id, r.item_id)
+                && r.text.len() <= 1024
+                && matches!(
+                    r.kind.as_str(),
+                    "proposed_plan" | "file_change" | "checkpoint"
+                )
+        })
+        .collect()
+}
+
+fn review_label(row: &Row, thread: &str, leaf: bool) -> Option<&'static str> {
+    if pr_urls(row).next().is_some() {
+        Some("PR actions")
+    } else if row.source_thread_id == thread
+        && leaf
+        && row
+            .extra
+            .get("reviewRevision")
+            .and_then(Value::as_str)
+            .is_some()
+    {
+        Some(if row.kind == "proposed_plan" {
+            "Review plan in Leaf"
+        } else {
+            "Review patch in Leaf"
+        })
+    } else {
+        None
     }
 }
 
@@ -231,7 +429,7 @@ pub(super) fn pr_urls(row: &crate::projection::Row) -> impl Iterator<Item = &str
         .filter(|url| crate::github_queue::valid_pr_url(url))
 }
 
-fn source_directory<'a>(
+pub(super) fn source_directory<'a>(
     snapshot: &'a Snapshot,
     source_thread: &str,
     projects: &'a [Value],

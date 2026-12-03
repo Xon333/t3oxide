@@ -375,3 +375,80 @@ test('multi-file changes direct users to workspace review and reject an offered 
   await assert.rejects(f.server.reviewItem({threadId:item.threadId, itemId:item.id, revision:stamp}),
     {code:'unavailable', message:/Changes and pull requests for workspace review/});
 });
+
+test('file search verifies the host worktree and cancels its bounded native RPC', async t => {
+  const {server} = opening(t);
+  const thread = {id:'thread-a', projectId:'p', worktreePath:'/fixture/worktree'};
+  server.current = {threadId:'thread-a', live:true, projectId:'p', workspace:thread.worktreePath};
+  server.exactShell = async () => ({threads:[thread], projects:[{id:'p', workspaceRoot:'/fixture/project'}]});
+  const args = {threadId:thread.id, cwd:thread.worktreePath, query:'日'};
+  let finish, started;
+  const admitted = new Promise(resolve => { started = resolve; });
+  server.rpc = {close() {}, call(tag, payload) {
+    assert.equal(tag, 'projects.searchEntries');
+    assert.deepEqual(payload, {cwd:args.cwd, query:args.query, limit:16, kind:'file'});
+    started();
+    return {promise:new Promise(resolve => { finish = resolve; }), cancel() { finish({entries:[]}); }};
+  }};
+  await assert.rejects(server.searchFiles({...args, cwd:'/fixture/project'}), {code:'stale'});
+  const controller = new AbortController();
+  const search = server.read(controller.signal, () => server.searchFiles(args));
+  await admitted;
+  controller.abort();
+  await assert.rejects(search, {code:'cancelled'});
+  const changed = server.searchFiles(args);
+  await turn();
+  server.current.threadId = 'thread-b';
+  finish({entries:[{kind:'file', path:'docs/日本語 file.md'}]});
+  await assert.rejects(changed, {code:'stale'});
+});
+
+test('project-root file search keeps native order and rejects malformed or oversized results', async t => {
+  const {server} = opening(t), cwd = '/fixture/project';
+  server.current = {threadId:'thread-a', live:true, projectId:'p', workspace:'root'};
+  server.exactShell = async () => ({threads:[{id:'thread-a', projectId:'p', worktreePath:null}],
+    projects:[{id:'wrong', workspaceRoot:'/wrong'}, {id:'p', workspaceRoot:cwd}]});
+  let paths = ['docs/日本語 file.md', 'a.md'];
+  server.rpc = {close() {}, call(tag, payload) {
+    assert.equal(tag,'projects.searchEntries');
+    assert.equal(payload.cwd,cwd);
+    return {promise:Promise.resolve({entries:paths.map(path => ({kind:'file', path}))}), cancel() {}};
+  }};
+  const args = {threadId:'thread-a', cwd, query:''};
+  assert.deepEqual(await server.searchFiles(args), {threadId:args.threadId, cwd, paths});
+  for (const invalid of [['/private/file'], ['../other'], ['a\nb'], Array(17).fill('file')]) {
+    paths = invalid;
+    await assert.rejects(server.searchFiles(args), {code:'incompatible'});
+  }
+});
+
+test('context retains the active native plan and checkpoint beyond the transcript page', () => {
+  const s = snapshot();
+  const p = s.projection;
+  const row = (id, fields) => ({sourceThreadId:'thread-a', sourceItemId:id, position:0,
+    item:{id, threadId:'thread-a', ...fields}});
+  const plan = (id, markdown) => row(id, {type:'proposed_plan', planId:id, markdown,
+    updatedAt:stamp, streaming:false, status:'completed'});
+  p.visibleTurnItems = [plan('active', 'current'), plan('old', 'superseded'),
+    row('change', {type:'checkpoint', files:[{kind:'modified', path:'src/example.rs'}]}),
+    ...Array.from({length:32}, (_,i) => row('tool-'+i, {type:'command_execution', command:'fixture'}))];
+  p.plans = ['active', 'old'].map(id => ({id, threadId:'thread-a', kind:'proposed_plan',
+    status:id === 'active' ? 'active' : 'superseded'}));
+  p.thread.pullRequests = [{url:'https://github.com/example/fixture/pull/42', number:42,
+    repository:'example/fixture', snapshot:{title:'Change', checksState:'failing'}}];
+  const model = modelView(s, 'thread-a');
+  assert.ok(model.items.every(r => r.kind === 'command_execution'));
+  assert.deepEqual(model.contextRows.map(r => [r.itemId,r.text]), [
+    ['active','current'], ['change','modified src/example.rs']]);
+  assert.equal(model.contextRows[0].reviewRevision, stamp);
+  assert.equal(model.pullRequests[0].checksState,'failing');
+  p.plans[0].status = 'superseded';
+  assert.deepEqual(modelView(s,'thread-a').contextRows.map(r => r.kind), ['checkpoint']);
+  p.visibleTurnItems = [];
+  p.plans[0] = {...p.plans[0], status:'active', markdown:'Artifact only'};
+  p.checkpoints = [{threadId:'thread-a', files:[{path:'src/omitted.rs'}]}];
+  const artifacts = modelView(s,'thread-a');
+  assert.deepEqual(artifacts.contextRows,[]);
+  assert.equal(artifacts.planSummary,'Artifact only');
+  assert.equal(artifacts.fileSummary,'1 file · src/omitted.rs');
+});

@@ -6,10 +6,10 @@ import { Journal, journalScope } from './journal.mjs';
 import { Fault, HISTORY_BUDGET, LIMIT, SOURCE, messageRow, pageRows, clip, command, hash, historyAnchor, identifier, requireThat, requests, restoreBoundedSnapshot, targetThread, text, trimView, validateDescriptor, view } from './core.mjs';
 import { multiFileChange, WORKSPACE_REVIEW_HINT } from './transcript-cards.mjs';
 import { connectSocket } from './wire.mjs';
-import { FEATURES, catalog, launchCommand, modelCommand, modelView, sameSelection } from './models.mjs';
+import { FEATURES, catalog, contextExcerpt, launchCommand, modelCommand, modelView, sameSelection } from './models.mjs';
 import { linkedPinParents, livePinParents, pinParentRefs, threadList, threadSummary } from './navigation.mjs';
 import { ACTIVITY_KINDS, ACTIVITY_LIMIT, activityDetail, activityItem, activityPage, trimActivity } from './activity.mjs';
-import { projectPage, resolveDefaults, launchProjectCommand, launchWorkspaceMatches, threadActionCommand, navigationPinSupported, nativeRevision, reviewResult, effectiveProjectSetting, projectFileDefaults, nativeDefaultsReport } from './native.mjs';
+import { safePath, projectPage, resolveDefaults, launchProjectCommand, launchWorkspaceMatches, threadActionCommand, navigationPinSupported, nativeRevision, reviewResult, effectiveProjectSetting, projectFileDefaults, nativeDefaultsReport } from './native.mjs';
 
 const MAX_TASKS = 100;
 const MAX_TASK_BYTES = 64 * 1024;
@@ -267,7 +267,7 @@ export class T3 {
       features: { ...FEATURES, modelSelection: d.capabilities?.serverResolvedCommandContext === true,
         nativeWorkflows: d.capabilities?.serverResolvedCommandContext === true,
         nativeDefaults: d.capabilities?.serverResolvedCommandContext === true,
-        readCancellation:true, inclusiveThreadList:true, scheduledTasks:true, nativeDefaultsWrite: false, threadPreview:true, serverSearch:true,
+        fileSearch:true, readCancellation:true, inclusiveThreadList:true, scheduledTasks:true, nativeDefaultsWrite: false, threadPreview:true, serverSearch:true,
         threadPinning:d.capabilities?.threadPinning === true, navigationPins:navigationPinSupported(d), linkedPinParents:true,
         launchModelSelection: d.capabilities?.serverResolvedCommandContext === true,
         messageModelOverride: d.capabilities?.serverResolvedCommandContext === true },
@@ -547,6 +547,35 @@ export class T3 {
     this.rememberProvider(defaults.catalog?.providerIdentity);
     return defaults;
   }
+  async searchFiles({threadId, cwd, query}) {
+    identifier(threadId, 'file search thread');
+    requireThat(safePath(cwd) && !cwd.startsWith('//') && typeof query === 'string' &&
+      query.isWellFormed() && query.length <= 256 && !/\s|\p{Cc}/u.test(query), 'Invalid file search.');
+    const epoch = this.epoch, workspace = this.current?.workspace, projectId = this.current?.projectId;
+    const attached = () => this.current?.threadId === threadId && this.current.live &&
+      this.epoch === epoch && this.current.workspace === workspace && this.current.projectId === projectId && !this.closed;
+    requireThat(attached(), 'File search needs the attached live conversation.', 'stale');
+    const shell = await this.exactShell(threadId, {includeProjects:true});
+    const thread = shell.threads?.find(t => t.id === threadId && !t.deletedAt);
+    const project = shell.projects?.find(p => p.id === thread?.projectId && !p.deletedAt);
+    const root = thread?.worktreePath === null ? project?.workspaceRoot : thread?.worktreePath;
+    requireThat(attached() && thread?.projectId === projectId && root === cwd &&
+      (workspace === 'root' ? thread.worktreePath === null : workspace === cwd),
+      'File search workspace changed.', 'stale');
+    const limit = 16;
+    const result = await this.readCall('projects.searchEntries', {cwd:root, query, limit, kind:'file'}).promise;
+    requireThat(attached(), 'Conversation changed during file search.', 'stale');
+    requireThat(Array.isArray(result?.entries) && result.entries.length <= limit,
+      'Invalid file search result.', 'incompatible');
+    const paths = result.entries.map(entry => {
+      const path = entry?.path;
+      requireThat(entry?.kind === 'file' && typeof path === 'string' && path.isWellFormed() &&
+        Buffer.byteLength(path) <= 4096 && !CONTROL.test(path) &&
+        path.split('/').every(part => part && part !== '.' && part !== '..'), 'Invalid project file.', 'incompatible');
+      return path;
+    });
+    return {threadId, cwd:root, paths};
+  }
   async reviewThread(a) {
     identifier(a.threadId,'review thread');
     await this.connect();
@@ -586,8 +615,9 @@ export class T3 {
     identifier(a.threadId, 'review thread'); identifier(a.itemId, 'review item');
     const epoch = this.epoch;
     const offered = () => !this.closed && this.epoch === epoch && this.current?.threadId === a.threadId &&
-      this.current.items.some(row => row.sourceThreadId === a.threadId && row.itemId === a.itemId &&
-        row.reviewRevision === a.revision);
+      (this.current.items.find(row => row.sourceThreadId === a.threadId && row.itemId === a.itemId) ??
+        this.current.contextRows?.find(row => row.sourceThreadId === a.threadId && row.itemId === a.itemId))
+        ?.reviewRevision === a.revision;
     requireThat(typeof a.revision === 'string' && a.revision.length > 0 && offered(),
       'Select the current review item again.', 'stale');
     const {item} = await this.readCall('orchestration.getTurnItem',
@@ -747,6 +777,12 @@ export class T3 {
     // Optional tool metadata must not displace exact messages or request
     // controls that already fit the companion-v1 frame. Explicit activity
     // reads still expose this window when the compact view cannot carry it.
+    if ((next.contextRows?.length || next.pullRequests?.length || next.planSummary || next.fileSummary) && frameSize('view', {...next, revision}) > LIMIT.frame) {
+      delete next.planSummary;
+      delete next.fileSummary;
+      delete next.contextRows;
+      delete next.pullRequests;
+    }
     if (next.precedingTurn && frameSize('view', {...next, revision}) > LIMIT.frame) {
       delete next.precedingTurn;
     }
@@ -813,6 +849,8 @@ export class T3 {
       if (inline) {
         const next = messageRow(projected(row));
         this.current.items[index] = next;
+        const contextIndex = this.current.contextRows?.findIndex(source) ?? -1;
+        if (contextIndex >= 0) this.current.contextRows[contextIndex] = contextExcerpt(next);
         if (this.refreshing) this.duringRefresh.set(row.key, {sequence:item.sequence, row:next});
       }
       if (old) {
@@ -845,7 +883,7 @@ export class T3 {
         !requestUpdate && !ACTIVITY_KINDS.has(payload?.type) &&
         !['handoff','compaction','checkpoint'].includes(payload?.type)) return;
       if (event.type === 'message.updated') return; // corresponding turn item supplies canonical visibility
-    } else if (!/^(thread\.|run\.|run-attempt\.|provider-thread\.|provider-session\.|provider-turn\.|subagent\.|runtime-request\.|context-transfer\.|checkpoint.rollback)/.test(event.type)) return;
+    } else if (!/^(thread\.|run\.|run-attempt\.|provider-thread\.|provider-session\.|provider-turn\.|subagent\.|runtime-request\.|context-transfer\.|plan.updated|checkpoint.rollback)/.test(event.type)) return;
     this.scheduleRefresh(requestUpdate || /^runtime-request\./u.test(event.type));
   }
   scheduleRefresh(urgent = false) {
@@ -879,6 +917,8 @@ export class T3 {
           if (at >= 0) { next.activity.items[at] = pending.activity; next.sequence = Math.max(next.sequence, pending.sequence); }
           continue;
         }
+        const contextIndex = next.contextRows?.findIndex(r => r.key === pending.row.key) ?? -1;
+        if (contextIndex >= 0) next.contextRows[contextIndex] = contextExcerpt(pending.row);
         const i = next.items.findIndex(r => r.key === pending.row.key);
         if (i >= 0) {
           next.items[i] = {...pending.row, position:next.items[i].position};

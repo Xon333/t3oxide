@@ -17,7 +17,7 @@ import time
 from textwrap import dedent
 
 from rust_terminal import native_calls
-from slt_terminal import click_composer, draft_key, CTRL_ENTER, DOWN, ESC, Terminal, click, fixture, native_payloads, private_json, wait_file
+from slt_terminal import click_composer, draft_key, F3, CTRL_ENTER, DOWN, ESC, Terminal, click, fixture, native_payloads, private_json, wait_file
 
 
 LOCAL_ICON = "\uf179" if sys.platform == "darwin" else "\uf17c"
@@ -719,12 +719,109 @@ def rex_wait_reports_child_and_transport_failures(binary, primary, routing, env)
             terminal.close()
 
 
+def context_and_files(binary, root):
+    name = "docs/日本語 file.md"
+    popup_only = "docs/second-match.md"
+    paths = fixture(root / "rail-files", stream=False, persistInitialState=True,
+                    environment_id="remote-files", filePaths=[name, popup_only])
+    local = fixture(root / "other-worktree", stream=False, filePaths=["wrong-host.md"])
+    profile = json.loads(paths["config"].read_text())["environments"][0]
+    subprocess.run([profile["node"], profile["adapter"], "--config", profile["hostConfig"]],
+                   input=b"", check=True, capture_output=True)
+    native = json.loads(paths["native"].read_text())
+    thread = native["projections"]["thread-question"]
+    thread["thread"].update(worktreePath="/remote/worktrees/question", pullRequests=[{
+        "url": "https://github.com/example/synthetic/pull/42", "number": 42,
+        "repository": "example/synthetic", "snapshot": {"title": "Linked fix", "checksState": "passing"},
+    }])
+    for body in [
+        {"type": "proposed_plan", "markdown": "Test the native plan", "streaming": False},
+        {"type": "checkpoint", "files": [{"path": "src/fixture.rs", "kind": "modified"}]},
+    ]:
+        item = {**body, "id": body["type"], "threadId": "thread-question", "status": "completed"}
+        thread["visibleTurnItems"].append({"sourceThreadId": "thread-question", "sourceItemId": item["id"],
+            "position": len(thread["visibleTurnItems"]), "item": item})
+        thread["turnItems"].append(item)
+    private_json(paths["native"], native)
+    environments = json.loads(local["config"].read_text())["environments"]
+    private_json(paths["config"], {"version": 1, "environments": [*environments, {**profile, "id": "remote"}]})
+    key = draft_key("remote-files", "thread-question")
+    term = Terminal(binary, paths["config"], paths["state"], thread="thread-question",
+                    profile="remote", columns=165, rows=40)
+    try:
+        labels = ["Pending request", "Proposed plan", "Linked PR", "Checkpoint / files"]
+        for label in labels + ["CI passing"]:
+            term.wait(label)
+        positions = [next(i for i, line in enumerate(term.lines) if label in line) for label in labels]
+        assert positions == sorted(positions), term.text
+        term.send(b"prefix @doc")
+        term.wait(name)
+        term.send(b"\r")
+        wait_file(term, paths["state"], lambda state: state["drafts"].get(key) == "prefix @" + name)
+        assert native_calls(paths, "projects.searchEntries")[-1] == {
+            "cwd": "/remote/worktrees/question", "query": "doc", "kind": "file", "limit": 16}
+        term.send(b" @alt")
+        term.wait(popup_only)
+        term.paste("literal\n@pasted")
+        draft = "prefix @" + name + " @altliteral\n@pasted"
+        wait_file(term, paths["state"], lambda state: state["drafts"].get(key) == draft)
+        assert popup_only not in term.text
+        term.send(b" @cancel")
+        term.wait(popup_only)
+        term.send(ESC)
+        assert popup_only not in term.text
+        term.send(b"!")
+        draft += " @cancel!"
+        wait_file(term, paths["state"], lambda state: state["drafts"].get(key) == draft)
+        term.send(ESC)
+        term.send(b"\x1b[17~")
+        term.wait("F6 Show context")
+        assert "Thread context" not in term.text
+        term.send(b"\x1b[17~")
+        term.wait("Thread context")
+        term.send(F3)
+        term.wait("F3 Hide Threads")
+        term.resize(150, 40)
+        assert "Thread context" not in term.text
+        term.send(F3)
+        term.wait("Thread context")
+        term.resize(120, 40)
+        assert "Thread context" not in term.text
+        term.resize(165, 40)
+        term.wait("Thread context")
+        y = next(i for i, line in enumerate(term.lines) if "Review" in line[-32:])
+        term.click(term.columns - 32 + term.lines[y][-32:].index("Review") + 1, y + 1)
+        term.wait("What should happen next?")
+        term.wait("Continue")
+        term.resize(100, 34)
+        term.wait("Continue")
+        term.resize(165, 40)
+        term.wait("Continue")
+        term.send(ESC)
+        assert json.loads(paths["state"].read_text())["drafts"][key] == draft
+        assert not native_calls(local, "projects.searchEntries") and not native_payloads(paths)
+    finally:
+        term.close()
+
+    old = fixture(root / "older-files-host", stream=False, fileSearch=False, filePaths=[name])
+    term = Terminal(binary, old["config"], old["state"])
+    try:
+        term.wait("Ready for review")
+        term.send(b"literal @query")
+        wait_file(term, old["state"], lambda state:
+                  state["drafts"].get(draft_key("fixture-env", "thread-a")) == "literal @query")
+        assert not native_calls(old, "projects.searchEntries") and name not in term.text
+    finally:
+        term.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     binary = parser.parse_args().binary.resolve()
     with tempfile.TemporaryDirectory(prefix="t3oxide-slice2-pty-") as directory:
         root = Path(directory)
+        context_and_files(binary, root)
         primary, secondary, routing = build_profiles(root)
         fake_github(root)
         dashboard_queue(binary, primary, secondary, routing)
@@ -743,7 +840,7 @@ def main():
         for paths in [primary, secondary]:
             assert not native_payloads(paths)
             assert not native_calls(paths, "orchestration.launchThread")
-    print("Slice 2 PTY passed: dashboard, Scratchpad, boards, browser open and optional Leaf review returns")
+    print("Slice 2 PTY passed: contextual rail, host file completion, dashboard, Scratchpad, boards, browser open and optional Leaf review returns")
 
 
 if __name__ == "__main__":

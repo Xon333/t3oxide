@@ -558,6 +558,7 @@ pub(super) fn draw_attention(
                     let content_rows = content_rows.saturating_sub(u32::from(!unchanged)).max(1);
                     let geometry = reports::Geometry {
                         width: content_width,
+                        prose_width: content_width,
                         height: content_rows,
                     };
                     let displayed = (

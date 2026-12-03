@@ -310,6 +310,24 @@ export function activity(p) {
   }
   return { status: last?.status ?? 'idle', activeRunId: null, source: last ? 'app-run' : 'none' };
 }
+export function pullRequests(t) {
+  const links = Array.isArray(t.pullRequests) ? t.pullRequests :
+    [t.linkedPullRequest, t.branchPullRequest].filter(Boolean);
+  const result = [], seen = new Set();
+  for (const p of links.slice(0, 32)) {
+    if (p.source === 'stack-dismissed') continue;
+    let url;
+    try { url = new URL(p.url); } catch { continue; }
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
+        Buffer.byteLength(p.url) > 2048 || !Number.isSafeInteger(p.number) || p.number <= 0 || seen.has(p.url)) continue;
+    seen.add(p.url);
+    result.push({url:p.url, number:p.number, repository:clip(p.repository, 512).text,
+      title:clip(p.snapshot?.title, 512).text, state:clip(p.snapshot?.state, 64).text,
+      ...(p.snapshot?.checksState ? {checksState:clip(p.snapshot.checksState,64).text} : {}),
+      syncedAt:clip(p.snapshot?.syncedAt, 64).text});
+  }
+  return result;
+}
 export function view(snapshot, expected, includeCards = true) {
   const p = targetThread(snapshot, expected);
   const path = p.thread.worktreePath;

@@ -1961,6 +1961,11 @@ impl TextareaState {
         self.navigation = None;
     }
 
+    /// Replace the selected text as one undoable edit, respecting the editor limits.
+    pub fn replace_selection(&mut self, text: &str) -> bool {
+        self.replace_selection_or_insert(text, false)
+    }
+
     /// Insert `text`, replacing the selection. Replacement is one undo step
     /// (a single snapshot before the delete + insert).
     pub(crate) fn replace_selection_or_insert(&mut self, text: &str, typing: bool) -> bool {

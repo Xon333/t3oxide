@@ -1,7 +1,9 @@
 // Independently authored bounded client projection over verified T3 protocol-2
 // handlers. Native T3 owns projects, worktrees, runs, queues and visibility.
-import { LIMIT, NAVIGATION_PIN_TAG, navigationPinned, clip, hash, identifier, isActiveRunStatus, isLiveRunStatus, requireThat, shellRuntime, text } from './core.mjs';
+import { LIMIT, NAVIGATION_PIN_TAG, navigationPinned, pullRequests, clip, hash, identifier, isActiveRunStatus, isLiveRunStatus, requireThat, shellRuntime, text } from './core.mjs';
 import { catalog, selection, sameSelection, validateChoice, providerIdentity } from './models.mjs';
+
+export { pullRequests } from './core.mjs';
 
 const optionalID = value => value == null ? '' : identifier(value);
 export const safePath = value => typeof value === 'string' && value.startsWith('/') &&
@@ -69,23 +71,6 @@ export function nativeRevision(t) {
     activeRunId:t.activeRunId ?? null, latestRunId:t.latestRunId ?? null,
     status:t.status ?? null, activityRunStatus:t.activityRunStatus ?? null,
     pendingRuntimeRequest:t.pendingRuntimeRequest ?? null, queuedRunCount:t.queuedRunCount ?? null});
-}
-export function pullRequests(t) {
-  const links = Array.isArray(t.pullRequests) ? t.pullRequests :
-    [t.linkedPullRequest, t.branchPullRequest].filter(Boolean);
-  const result = [], seen = new Set();
-  for (const p of links.slice(0, 32)) {
-    if (p.source === 'stack-dismissed') continue;
-    let url;
-    try { url = new URL(p.url); } catch { continue; }
-    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password ||
-        Buffer.byteLength(p.url) > 2048 || !Number.isSafeInteger(p.number) || p.number <= 0 || seen.has(p.url)) continue;
-    seen.add(p.url);
-    result.push({url:p.url, number:p.number, repository:clip(p.repository, 512).text,
-      title:clip(p.snapshot?.title, 512).text, state:clip(p.snapshot?.state, 64).text,
-      syncedAt:clip(p.snapshot?.syncedAt, 64).text});
-  }
-  return result;
 }
 // A1/A2/S1/S2: shell.updatedAt also advances for token/tool and presentation
 // changes. Only source events qualify unread state; native lifecycle timestamps

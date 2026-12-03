@@ -287,6 +287,9 @@ impl App {
                                 app.error(error);
                             }
                         }
+                        if let Err(error) = app.drive_file_search(&mut surface.files, ui) {
+                            app.error(error);
+                        }
                         if modal.is_none() && app.dialog.is_some() && !surface.attention_mode {
                             // The modal captures its return focus next frame. Keep
                             // subsequent typing in this conversation's next draft.
@@ -657,6 +660,10 @@ impl App {
     }
 
     pub(super) fn populate_surface(&mut self, surface: &mut SurfaceState) {
+        surface.files.set_scope(self.file_scope());
+        if let Some((id, paths)) = self.file_result.take() {
+            surface.files.receive(&id, paths);
+        }
         surface.transcript_jump = None;
         if let Some((source, key, digest, inner)) = self.workspace.pending_jump.clone() {
             if source.check(self).is_ok()
@@ -1222,6 +1229,9 @@ impl App {
                 }
             }
             Action::PrDetail(title, text, url) => self.pr_detail(title, text, &url),
+            Action::ToggleRail => surface.rail_collapsed = !surface.rail_collapsed,
+            Action::TranscriptItem(key, revision) => self.open_transcript_item(&key, revision)?,
+            Action::LinkedPr(key, url) => self.linked_pr(&key, &url)?,
             Action::TranscriptReview(key) => self.transcript_review(&key)?,
             Action::QueueDetail(title, text) => self.detail(title, text),
             Action::Scratchpad(intent) => {

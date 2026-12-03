@@ -390,22 +390,29 @@ impl App {
         choices
     }
 
-    pub(super) fn transcript_review(&mut self, key: &str) -> Result<()> {
+    pub(super) fn linked_pr(&mut self, key: &str, url: &str) -> Result<()> {
+        let source = workspace::ViewSource::active(self)?;
+        ensure!(source.display_key(url) == key, "Conversation changed");
         let active = self.active.as_ref().context("Conversation closed")?;
-        let row = active
+        let snapshot = active
             .projection
             .snapshot()
-            .and_then(|s| {
-                s.items.iter().find(|row| {
-                    workspace::transcript_key(
-                        active.profile,
-                        &active.thread,
-                        active.generation,
-                        &row.key,
-                    ) == key
-                })
-            })
-            .context("Select the current item again")?;
+            .context("Conversation unavailable")?;
+        let pr = array(&snapshot.metadata, "pullRequests")
+            .iter()
+            .find(|pr| pr["url"] == url)
+            .context("Pull request is no longer linked")?;
+        let choices = self.pr_choices(
+            url,
+            self.review_source(url.into(), workspace::digest(&pr.to_string())),
+        );
+        self.menu("Pull request", url, choices);
+        Ok(())
+    }
+
+    pub(super) fn transcript_review(&mut self, key: &str) -> Result<()> {
+        let active = self.active.as_ref().context("Conversation closed")?;
+        let row = self.displayed_row(key)?;
         let revision = row.extra.get("reviewRevision").and_then(Value::as_str);
         let source = if row.source_thread_id == active.thread {
             self.review_source(
@@ -415,7 +422,7 @@ impl App {
         } else {
             None
         };
-        let mut choices: Vec<_> = transcript::pr_urls(row)
+        let mut choices: Vec<_> = transcript::pr_urls(&row)
             .flat_map(|url| self.pr_choices(url, source.clone()))
             .collect();
         if let Some(source) = source
