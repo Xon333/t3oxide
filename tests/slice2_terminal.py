@@ -662,7 +662,7 @@ def rex_pr_actions(binary, primary, routing):
     session = "fixture-session"
     window = "fixture-window"
     rex.write_text(f"#!{sys.executable}\n" + dedent(f"""\
-        import json, sys
+        import json, os, sys
         from pathlib import Path
         root = Path(__file__).parent
         args = sys.argv[1:]
@@ -674,7 +674,10 @@ def rex_pr_actions(binary, primary, routing):
             (root / "layer.json").write_text(args[-1])
             print(json.dumps({{"block_ids":["fixture-leaf"]}}))
         elif "wait" in args:
-            sys.exit(23)
+            assert "--json" in args
+            if os.environ["FIXTURE_REX_WAIT"] == "child-exit":
+                print(json.dumps({{"exit_code":3, "error":"exit status 3"}}))
+            sys.exit(3)
         else:
             sys.exit(1)
         """))
@@ -696,15 +699,24 @@ def rex_pr_actions(binary, primary, routing):
     finally:
         terminal.close()
 
-    # Rex returns Leaf's failed exit even when the child never writes a verdict.
-    terminal = start(binary, primary, routing, environment=env, thread="thread-a")
-    try:
-        click(terminal, "PR actions")
-        click(terminal, "Review PR in Leaf")
-        terminal.wait("Leaf exited with exit status: 23")
-        assert "Insert review into draft" not in terminal.text
-    finally:
-        terminal.close()
+    rex_wait_reports_child_and_transport_failures(binary, primary, routing, env)
+
+
+def rex_wait_reports_child_and_transport_failures(binary, primary, routing, env):
+    # Both processes exit with status 3. Only the child case emits an exit event.
+    for mode, notice in [("child-exit", "Leaf exited with exit status: 3"),
+                         ("missing-block", "Rex wait failed with exit status: 3")]:
+        terminal = start(binary, primary, routing,
+                         environment={**env, "FIXTURE_REX_WAIT": mode}, thread="thread-a")
+        try:
+            click(terminal, "PR actions")
+            click(terminal, "Review PR in Leaf")
+            terminal.wait(notice)
+            assert "Insert review into draft" not in terminal.text
+            if mode == "missing-block":
+                assert "Leaf exited" not in terminal.text
+        finally:
+            terminal.close()
 
 
 def main():

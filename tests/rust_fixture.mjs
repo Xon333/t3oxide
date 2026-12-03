@@ -3,7 +3,7 @@
 // It runs the REAL companion admission, T3 projection, stream reducer and host
 // journal. Only native HTTP/RPC endpoints are replaced; no T3 service is used.
 // Configure through a private --config host.json. Optional fixture fields:
-// { stateFile, logFile, dropAckOnce, rejectSend, ackDelayMs, shellPauseFile, disconnectAfterMs, unavailable, stream, scheduledTasks }.
+// { stateFile, logFile, dropAckOnce, rejectSend, ackDelayMs, shellPauseFile, disconnectAfterMs, unavailable, stream, scheduledTasks, reviewSourcesFile }.
 import { readFileSync, writeFileSync, appendFileSync, existsSync, realpathSync, renameSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { run } from '../adapter/main.mjs';
@@ -107,6 +107,8 @@ function initialState({ extraThreadId, browseFixture, reportMarkdown }) {
 
 export function createFixture(config, emit) {
   const options = config.fixture ?? {};
+  const reviewSources = options.reviewSourcesFile
+    ? JSON.parse(readFileSync(options.reviewSourcesFile, 'utf8')) : null;
   const ackDelayMs = options.ackDelayMs ?? 0;
   if (!Number.isSafeInteger(ackDelayMs) || ackDelayMs < 0 || ackDelayMs > 2000)
     throw new Fault('invalid_request', 'Fixture acknowledgement delay must be 0–2000ms.');
@@ -154,7 +156,7 @@ export function createFixture(config, emit) {
     if (tag === 'projects.readFile') return { exists: false, contents: '', truncated: false };
     if (tag === 'vcs.listRefs') return { isRepo: true, refs: [{ name: 'main', current: true, isDefault: true, isRemote: false }] };
     if (tag === 'review.getDiffPreview') return { cwd: payload.cwd, generatedAt: new Date(initialTime).toISOString(),
-      sources: [{ kind: 'working-tree', title: 'Fixture changes', diffHash: 'fixture-diff', truncated: false,
+      sources: reviewSources ?? [{ kind: 'working-tree', title: 'Fixture changes', diffHash: 'fixture-diff', truncated: false,
         diff: 'diff --git a/src/main.rs b/src/main.rs\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1 +1 @@\n-old()\n+new()\n',
         files: [{ path: 'src/main.rs', additions: 1, deletions: 1 }] },
       { kind: 'branch-range', title: 'Changes since base', diffHash: 'fixture-branch', truncated: false,

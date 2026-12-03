@@ -562,7 +562,7 @@ export class T3 {
     const fresh=await this.exactShell(thread.id);
     const current=fresh.threads?.find(t=>t.id===thread.id && !t.deletedAt && !t.archivedAt);
     requireThat(current && nativeRevision(current)===nativeRevision(thread), 'Thread changed during review; reopen it.', 'stale');
-    return reviewResult(thread,project,result);
+    return reviewResult(thread,project,result,{sourcePatchesOnly:a.sourcePatchesOnly === true});
   }
   async activity(threadId, cursor) {
     identifier(threadId, 'activity thread');

@@ -309,7 +309,7 @@ export function threadActionCommand(a, p, shellThread) {
   return payload;
 }
 
-export function reviewResult(t, project, result) {
+export function reviewResult(t, project, result, {sourcePatchesOnly = false} = {}) {
   const workspace = t.worktreePath ?? project?.workspaceRoot;
   requireThat(safePath(workspace) && result?.cwd === workspace && Array.isArray(result.sources),
     'Native review workspace mismatch.', 'identity_mismatch');
@@ -334,15 +334,17 @@ export function reviewResult(t, project, result) {
       seen.add(file.path);files.push(row);fileBytes+=cost;
     }
   }
-  // Older clients use the combined diff for display. Only a single source can
-  // be offered to Leaf through that field.
   const review={threadId:t.id,projectId:t.projectId,revision:nativeRevision(t),workspace,
-    branch:clip(t.branch,512).text,diff:sections.map(s=>s.diff).join('\n'),diffTruncated:truncated,
-    completePatch:!truncated && sections.length === 1 && sections[0].completePatch,
+    branch:clip(t.branch,512).text,diffTruncated:truncated,
     sources:sections,files,pullRequests:pullRequests(t),generatedAt:clip(result.generatedAt,64).text};
+  // Legacy clients need the combined display and its single-source Leaf flag.
+  if (!sourcePatchesOnly) {
+    review.diff=sections.map(s=>s.diff).join('\n');
+    review.completePatch=!truncated && sections.length === 1 && sections[0].completePatch;
+  }
   // JSON escaping can expand a diff sixfold. Bound the actual wire frame too,
   // leaving space for the versioned reply envelope and exact identities.
-  while(Buffer.byteLength(JSON.stringify(review))>LIMIT.frame-8192 && review.diff.length){
+  while(Buffer.byteLength(JSON.stringify(review))>LIMIT.frame-8192 && review.diff?.length){
     review.diff=clip(review.diff,Math.floor(Buffer.byteLength(review.diff)*0.75)).text;
     review.diffTruncated=true; review.completePatch=false;
   }

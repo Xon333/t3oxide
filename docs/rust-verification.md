@@ -37,6 +37,28 @@ exact patch bytes for the working tree and branch range. The item fixture
 rejected a multi-file change with a first-file patch. The Rex fixture reported
 exit status 23 when Leaf returned no result file.
 
+## Rex wait events and workspace patch transfer
+
+On OMV Linux x86-64, all five checks passed through `t3-check` with
+`NO_COLOR` unset.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, rustdoc and 242 Rust tests passed. |
+| `scripts/check.sh` | Syntax checks, 291 Node tests and five Python tests passed. |
+| `scripts/build-rust.sh` | Built t3oxide 0.11.0 for release. |
+| `tests/slt_terminal.py` | All 31 release PTY checks passed. |
+| `tests/slice2_terminal.py` | The release passed the full Slice 2 PTY suite. |
+
+An isolated Rex server on OMV returned a JSON event with exit code 23 for a
+synthetic child. A missing block returned status 3 with no JSON event. The
+Slice 2 fixture uses status 3 for both cases and checks each notice.
+
+The Rust fixture sends a large, escape-heavy patch and a branch patch through
+the companion. It checks that both arrive once in full and display in source
+order. The reading-position test checks matching source hashes and rejects
+a changed hash.
+
 ## Rex close-tab diagnostic
 
 An isolated M1 Pro Rex session ran each fixture twice. The direct-argv block

@@ -16,8 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     env,
+    fs::File,
+    io::{Read, Seek},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Child, Command, Stdio},
     str::FromStr,
     thread,
     time::{Duration, Instant},
@@ -193,18 +195,44 @@ pub(crate) struct LeafCommand {
 }
 
 /// A Rex waiter is a read-only CLI child. Closing the TUI releases only the waiter.
-pub(crate) struct LeafWait(std::process::Child);
+pub(crate) struct LeafWait {
+    child: Child,
+    event: File,
+}
 
 impl LeafWait {
-    pub fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
-        self.0.try_wait()
+    /// Returns the Leaf exit code from Rex's terminal event. Rex uses -1 when
+    /// the child has no exit code.
+    pub fn try_wait(&mut self) -> Result<Option<i32>> {
+        let Some(status) = self.child.try_wait().context("Wait for Rex")? else {
+            return Ok(None);
+        };
+        // A regular file lets us read the completed event without waiting on a pipe.
+        self.event.rewind().context("Read Rex wait event")?;
+        let mut bytes = Vec::new();
+        const MAX_EVENT_BYTES: u64 = 8192;
+        (&mut self.event)
+            .take(MAX_EVENT_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .context("Read Rex wait event")?;
+
+        #[derive(Deserialize)]
+        struct ChildExited {
+            exit_code: i32,
+        }
+        if bytes.len() as u64 <= MAX_EVENT_BYTES
+            && let Ok(event) = serde_json::from_slice::<ChildExited>(&bytes)
+        {
+            return Ok(Some(event.exit_code));
+        }
+        bail!("Rex wait failed with {status}: no valid child exit event")
     }
 }
 
 impl Drop for LeafWait {
     fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -249,15 +277,16 @@ impl LeafCommand {
             return Ok(None);
         }
         let block = opened.block_id.context("Missing Leaf block ID")?;
+        let event = tempfile::tempfile().context("Capture Rex wait event")?;
         let child = rex
             .command()
-            .args(["wait", "-s", &opened.session_id, &block])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .args(["wait", "--json", "-s", &opened.session_id, &block])
+            .stdin(Stdio::null())
+            .stdout(event.try_clone().context("Capture Rex wait event")?)
+            .stderr(Stdio::null())
             .spawn()
-            .context("Wait for the Leaf review")?;
-        Ok(Some(LeafWait(child)))
+            .context("Start Rex wait for the review")?;
+        Ok(Some(LeafWait { child, event }))
     }
 }
 

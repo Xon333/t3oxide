@@ -546,7 +546,7 @@ impl App {
                 let a = self.active.as_ref().context("Open a conversation first")?;
                 self.read(
                     "thread-review",
-                    json!({"threadId": a.thread}),
+                    json!({"threadId": a.thread, "sourcePatchesOnly": true}),
                     ReadKind::Review,
                 )?;
                 self.notice = "Reading native changes…".into();

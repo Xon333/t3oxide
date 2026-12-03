@@ -526,11 +526,15 @@ impl App {
             if let Some(child) = waiter {
                 match child.try_wait() {
                     Ok(None) => return true,
-                    Ok(Some(status)) if !status.success() && !path.is_file() => {
-                        failure = Some(anyhow::anyhow!("Leaf exited with {status}"));
+                    Ok(Some(code)) if code != 0 && !path.is_file() => {
+                        failure = Some(if code == -1 {
+                            anyhow::anyhow!("Leaf exited without an exit code")
+                        } else {
+                            anyhow::anyhow!("Leaf exited with exit status: {code}")
+                        });
                     }
                     Ok(Some(_)) => (),
-                    Err(error) => failure = Some(error.into()),
+                    Err(error) => failure = Some(error),
                 }
                 *waiter = None;
             }
