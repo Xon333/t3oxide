@@ -1,7 +1,7 @@
 //! Project read-only launcher data and route explicitly activated pointers.
 use super::*;
 use crate::{
-    github_queue::{CiStatus, GithubQueue, QueueKind, QueueState},
+    github_queue::{CiStatus, GithubQueue, QueueKind, QueuePr, QueueState},
     scratchpad::Intent as Pointer,
     slt_ui::SurfaceState,
     ui::{DashboardQueue, PullRequestRow, QueueRow, ScheduleRow},
@@ -43,24 +43,13 @@ impl DashboardQueue {
                     ));
                 }
                 for pr in &snapshot.rows {
-                    let meta = format!("{}#{}", pr.repository, pr.number);
                     let ci = matches!(kind, AuthoredOpen | FailingCi).then_some(match category {
                         QueueState::Live(_) if kind == FailingCi => CiStatus::Failed,
                         QueueState::Live(_) => pr.ci,
                         _ => CiStatus::Unknown,
                     });
-                    let status = ci.map_or(String::new(), |ci| format!(" · {}", ci.label()));
-                    rows.push(QueueRow {
-                        key: pr.url.clone(),
-                        title: pr.title.clone(),
-                        detail: format!("{label} · {meta}{status}\n{}\n{}", pr.title, pr.url),
-                        meta,
-                        pr: Some(PullRequestRow {
-                            number: pr.number,
-                            repository: pr.repository.clone(),
-                            ci,
-                        }),
-                    });
+                    let label = if kind == AuthoredOpen { "" } else { label };
+                    rows.push(pull_request_row(pr, label, ci));
                 }
             }
         }
@@ -91,7 +80,10 @@ impl DashboardQueue {
             };
             let matches: Vec<_> = rows
                 .iter()
-                .filter(|row| row.detail.to_lowercase().contains(&term))
+                .filter(|row| {
+                    row.title.to_lowercase().contains(&term)
+                        || row.detail.to_lowercase().contains(&term)
+                })
                 .map(|row| format!("{} · {}\n{}", row.meta, row.title, row.key))
                 .collect();
             if !matches.is_empty() {
@@ -111,6 +103,27 @@ impl DashboardQueue {
             sections.push(self.github_status.clone());
         }
         sections.join("\n\n")
+    }
+}
+
+fn pull_request_row(pr: &QueuePr, category: &str, ci: Option<CiStatus>) -> QueueRow {
+    let meta = format!("{}#{}", pr.repository, pr.number);
+    let status = ci.map_or(String::new(), |ci| format!(" · {}", ci.label()));
+    let category = if category.is_empty() {
+        String::new()
+    } else {
+        format!("{category} · ")
+    };
+    QueueRow {
+        key: pr.url.clone(),
+        title: pr.title.clone(),
+        detail: format!("{category}{meta}{status}\n\n{}", pr.url),
+        meta,
+        pr: Some(PullRequestRow {
+            number: pr.number,
+            repository: pr.repository.clone(),
+            ci,
+        }),
     }
 }
 
@@ -212,5 +225,35 @@ impl App {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CiStatus, DashboardQueue, QueuePr, pull_request_row};
+
+    #[test]
+    fn authored_pr_detail_keeps_identity_and_ci_without_repeating_the_title() {
+        let pr = QueuePr {
+            repository: "acme/app".into(),
+            number: 8,
+            title: "Handle canceled checks".into(),
+            url: "https://github.com/acme/app/pull/8".into(),
+            ci: CiStatus::Passed,
+        };
+        let row = pull_request_row(&pr, "", Some(pr.ci));
+        assert_eq!(row.title, pr.title);
+        assert_eq!(
+            row.detail,
+            "acme/app#8 · CI passed\n\nhttps://github.com/acme/app/pull/8"
+        );
+
+        let queue = DashboardQueue {
+            authored_open: vec![row],
+            ..Default::default()
+        };
+        for query in ["open canceled", "open acme/app", "open CI passed"] {
+            assert!(queue.pr_report(query).contains(&pr.title), "{query}");
+        }
     }
 }

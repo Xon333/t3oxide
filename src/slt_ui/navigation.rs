@@ -70,6 +70,9 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
             needs_you.push(Entry::Thread(index));
             continue;
         }
+        if browse && row.hide_from_browse_projects {
+            continue;
+        }
         let key = row.source.project_key();
         let position = *positions.entry(key.clone()).or_insert_with(|| {
             let mut title = if row.source.project.is_empty() {
@@ -217,7 +220,8 @@ pub(super) fn draw_navigator(
                             let thread_key = format!("thread:{}", row.key);
                             let project_key = format!("project:{}", row.source.project_key());
                             keys.iter()
-                                .position(|key| key == &thread_key || key == &project_key)
+                                .position(|key| key == &thread_key)
+                                .or_else(|| keys.iter().position(|key| key == &project_key))
                         })
                 };
                 if initial_browse {
@@ -267,14 +271,20 @@ pub(super) fn draw_navigator(
                             let row = &view.rows[*row];
                             let attached = row.key == state.active_key;
                             choice_row_content(ctx, key, row_width, attached || selected, |ctx| {
-                                let (marker, color) = match row.status.as_str() {
-                                    "failed" => ("! ", theme.error),
-                                    _ if row.needs_you => ("● ", theme.warning),
-                                    "running" | "starting" | "preparing" => ("● ", theme.success),
-                                    _ if row.hub => ("◆ ", theme.secondary),
-                                    _ if row.pinned => ("▪ ", theme.text_dim),
-                                    _ if row.section == "Unread" => ("● ", theme.secondary),
-                                    _ => ("  ", theme.text_dim),
+                                let (marker, color) = if row.needs_you {
+                                    ("● ", theme.warning)
+                                } else if row.failed {
+                                    ("! ", theme.error)
+                                } else if row.working {
+                                    ("● ", theme.success)
+                                } else if row.hub {
+                                    ("◆ ", theme.secondary)
+                                } else if row.pinned {
+                                    ("▪ ", theme.text_dim)
+                                } else if view.lane != "Browse" && row.section == "Unread" {
+                                    ("● ", theme.secondary)
+                                } else {
+                                    ("  ", theme.text_dim)
                                 };
                                 ctx.text(marker).w(2).fg(color);
                                 let title_color = if attached || selected {
@@ -387,7 +397,7 @@ pub(super) fn draw_navigator(
                     }
                 }
             }
-            if view.rows.is_empty() {
+            if entries.is_empty() {
                 ctx.text(if view.loading {
                     "Loading conversations…"
                 } else {

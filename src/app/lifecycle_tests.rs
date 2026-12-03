@@ -1885,6 +1885,8 @@ fn shared_browse_rows_wake_snoozed_pins_and_questions_without_input() {
     assert_eq!(view.rows.len(), 1);
     assert!(!view.rows[0].pinned);
     assert!(!view.rows[0].needs_you);
+    assert!(!view.rows[0].working);
+    assert_eq!(view.rows[0].snooze_wake_at, Some(wake));
     assert_eq!(
         fixture.app.snooze_wake_delay(now).unwrap(),
         Some(Duration::from_secs(60))
@@ -3136,6 +3138,165 @@ fn thread_links_use_exact_native_environment_and_thread_ids() {
     ] {
         assert!(super::thread_link::resolve(url, None, envs, &rows).is_err());
     }
+}
+
+#[test]
+fn f3_projects_hide_nested_and_inactive_threads_and_keep_the_exact_selection() {
+    use ::slt::{EventBuilder, KeyCode, TestBackend};
+
+    let mut fixture = Fixture::new(0);
+    fixture.open(0);
+    fixture.app.hosts[0].page.threads = [
+        json!({"id":"thread-review", "title":"Local review"}),
+        json!({"id":"working", "title":"Live work", "status":"waiting",
+            "inbox":{"working":true}}),
+        json!({"id":"stopped", "title":"Old run", "status":"running",
+            "inbox":{"working":false}}),
+        json!({"id":"stale", "title":"Old failure", "status":"failed",
+            "_metadataStale":true}),
+        json!({"id":"failed", "title":"Live failure", "status":"failed"}),
+        json!({"id":"nested", "title":"Hidden child", "status":"running",
+            "lineage":{"parentThreadId":"thread-review","relationshipToParent":"subagent"}}),
+        json!({"id":"orphan", "title":"Hidden orphan",
+            "lineage":{"parentThreadId":"outside-page","relationshipToParent":"subagent"}}),
+        json!({"id":"step", "title":"Hidden workflow step", "lineage":{"workflowStep":true,
+            "rootThreadId":"step","parentThreadId":null,"relationshipToParent":null}}),
+        json!({"id":"ordinary", "title":"Shard design"}),
+        json!({"id":"side-chat", "title":"Hidden side chat", "lineage":{"sideChat":true}}),
+        json!({"id":"delegated", "title":"Hidden delegate", "delegated":true}),
+        json!({"id":"linked", "title":"Hidden linked", "delegatedUnderParent":true,
+            "inbox":{"pinnedAt":"2026-01-01T00:00:00Z"}}),
+        json!({"id":"settled", "title":"Hidden settled", "status":"running",
+            "inbox":{"settled":true}}),
+        json!({"id":"snoozed", "title":"Hidden snoozed", "status":"running",
+            "inbox":{"effectiveSnoozeUntil":"2099-01-01T00:00:00Z"}}),
+        json!({"id":"woken", "title":"Woken thread",
+            "inbox":{"snoozedUntil":"2099-01-01T00:00:00Z","effectiveSnoozeUntil":""}}),
+        json!({"id":"archived", "title":"Hidden archived", "archivedAt":"2026-01-01T00:00:00Z"}),
+        json!({"id":"deleted", "title":"Hidden deleted", "deletedAt":"2026-01-01T00:00:00Z",
+            "projectId":"hidden-project", "project":"Hidden project"}),
+    ]
+    .into_iter()
+    .map(|mut row| {
+        if row["projectId"].is_null() {
+            row["projectId"] = json!("project-a");
+            row["project"] = json!("Project");
+        }
+        Thread::parse(0, row).unwrap()
+    })
+    .collect();
+    fixture.app.hosts[1].page.threads = vec![
+        Thread::parse(
+            1,
+            json!({"id":"thread-review", "title":"Remote review",
+                "projectId":"project-a", "project":"Project"}),
+        )
+        .unwrap(),
+    ];
+    fixture
+        .app
+        .expanded
+        .insert(domain::thread_key(0, "thread-review"));
+    fixture.app.rebuild();
+    assert_eq!(
+        fixture
+            .app
+            .view()
+            .rows
+            .iter()
+            .filter(|row| row.working)
+            .count(),
+        1,
+        "Launcher should show only the live top-level run"
+    );
+    assert!(
+        fixture
+            .app
+            .view()
+            .rows
+            .iter()
+            .any(|row| row.source.thread == "nested"),
+        "expanded child must reach the sidebar filter"
+    );
+
+    let mut backend = TestBackend::new(108, 30);
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    backend.run_with_events(EventBuilder::new().key_code(KeyCode::F(3)).build(), |ctx| {
+        fixture.draw_slt(ctx, &mut surface);
+    });
+    for _ in 0..3 {
+        backend.render(|ctx| {
+            fixture.draw_slt(ctx, &mut surface);
+            ctx.focus_by_name("navigator");
+        });
+    }
+    assert!(surface.navigator_shown);
+    backend.assert_contains("PROJECTS (2)");
+    backend.run_with_events(
+        EventBuilder::new().key_code(KeyCode::Enter).build(),
+        |ctx| {
+            fixture.draw_slt(ctx, &mut surface);
+        },
+    );
+    backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+
+    for (title, marker) in [
+        ("Old run", " "),
+        ("Old failure", " "),
+        ("Live work", "●"),
+        ("Live failure", "!"),
+        ("Woken thread", " "),
+    ] {
+        let (x, y) = backend.find_text(title).expect(title);
+        assert_eq!(backend.buffer().get(x - 2, y).symbol, marker, "{title}");
+    }
+    backend.assert_contains("Local review");
+    backend.assert_contains("Remote review");
+    backend.assert_contains("Shard design");
+    assert!(backend.find_text("Hidden").is_none());
+
+    backend.run_with_events(EventBuilder::new().key_code(KeyCode::End).build(), |ctx| {
+        fixture.draw_slt(ctx, &mut surface);
+    });
+    let selected = fixture.app.selected_thread().unwrap();
+    assert_eq!(
+        (selected.profile, selected.id.as_str()),
+        (1, "thread-review")
+    );
+
+    // A native refresh moves the selected source to the first project group.
+    let remote = &mut fixture.app.hosts[1].page.threads[0];
+    remote.status = "running".into();
+    remote.raw["inbox"]["activityAt"] = json!("2099-01-01T00:00:00Z");
+    fixture.app.rebuild();
+    backend.run_with_events(
+        EventBuilder::new().key_code(KeyCode::Enter).build(),
+        |ctx| {
+            fixture.draw_slt(ctx, &mut surface);
+        },
+    );
+    let active = fixture.app.active.as_ref().unwrap();
+    assert_eq!((active.profile, active.thread.as_str()), (0, "thread-a"));
+    assert!(surface.browse_open);
+    let (_, remote_y) = backend.find_text("Remote review").unwrap();
+    let (_, local_y) = backend.find_text("Local review").unwrap();
+    assert!(
+        remote_y < local_y,
+        "the native refresh must reorder projects"
+    );
+    backend.run_with_events(
+        EventBuilder::new().key_code(KeyCode::Enter).build(),
+        |ctx| {
+            fixture.draw_slt(ctx, &mut surface);
+        },
+    );
+    let active = fixture.app.active.as_ref().unwrap();
+    assert_eq!(
+        (active.profile, active.thread.as_str()),
+        (1, "thread-review")
+    );
+    assert!(!surface.browse_open);
 }
 
 #[test]

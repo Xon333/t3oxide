@@ -10,6 +10,14 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 pub(crate) const MINI_HEIGHT: u32 = 2;
+// Keep each line on the same origin so the two ridges meet the water.
+const HORIZON: [&str; 5] = [
+    r"                      .",
+    r"            /\               _",
+    r"       _   /  \_       /\  _/ \",
+    r"  _/\_/ \_/     \_____/  \/    \__",
+    r"        ~~~           ~~~~~",
+];
 const RUN: &str = "^⏎ Run";
 const HINT: &str = "/backlog · /pr · /find · /open";
 
@@ -183,7 +191,13 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
                 intents.push(Intent::Help);
             }
         });
-        let narrow_capture = inner_width < 25;
+        let count = format!("({})", surface.session.snapshot.entries.len());
+        let count_color = if surface.session.snapshot.entries.is_empty() {
+            theme.text_dim
+        } else {
+            theme.primary
+        };
+        let narrow_capture = inner_width < 26 + count.width() as u32;
         let rows = inner_height.saturating_sub(7).clamp(1, 5);
         let run = draw_editor(ctx, surface, inner_width, rows, &mut intents);
         ctx.container().gap(1).row(|ctx| {
@@ -191,14 +205,15 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
                 let text = surface.editor.value();
                 activate(surface, text, &mut intents);
             }
-            if button(
-                ctx,
-                if inner_width >= 45 {
-                    "⌘B Backlog"
-                } else {
-                    "Backlog"
-                },
-            ) || backlog_key.is_some()
+            let backlog_label = if inner_width >= 42 + count.width() as u32 {
+                "⌘B Backlog"
+            } else {
+                "Backlog"
+            };
+            if ctx
+                .inline_button(backlog_label, &count, count_color)
+                .clicked
+                || backlog_key.is_some()
             {
                 surface.backlog = surface.staged.take().is_some() || !surface.backlog;
                 surface.feedback = None;
@@ -236,17 +251,18 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
                 });
         } else if surface.backlog {
             draw_backlog(ctx, surface, inner_width, remaining);
-        } else if surface.session.text().is_empty() && remaining >= 5 && inner_width >= 28 {
+        } else if surface.session.text().is_empty() && remaining >= 5 && inner_width >= 34 {
             ctx.container()
                 .w(inner_width)
                 .h(remaining)
                 .align(slt::Align::Center)
                 .justify(slt::Justify::Center)
                 .col(|ctx| {
-                    for line in ["╭─────────╮", "│ ─────   │", "│ ───     │", "╰─────────╯"]
-                    {
-                        ctx.text(line).fg(theme.border).dim();
-                    }
+                    ctx.container().w(34).col(|ctx| {
+                        for line in HORIZON {
+                            ctx.text(line).fg(theme.border).dim();
+                        }
+                    });
                 });
         }
     });

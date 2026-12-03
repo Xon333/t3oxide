@@ -327,8 +327,7 @@ impl Thread {
     }
     fn native_shelf_pin(&self) -> bool {
         self.native_pinned()
-            && self.kind() != "subagent"
-            && !flag(&self.raw["lineage"], "sideChat")
+            && !self.nested_lineage()
             && !flag(&self.raw, "delegatedUnderParent")
             && !self.reviewed()
     }
@@ -384,14 +383,21 @@ impl Thread {
                     && self.inbox()["activeRunId"].as_str().is_some_and(valid_id)
             })
     }
-    fn nested_agent(&self) -> bool {
+    fn nested_lineage(&self) -> bool {
         self.kind() == "subagent"
+            || flag(&self.raw["lineage"], "sideChat")
+            || flag(&self.raw["lineage"], "workflowStep")
+    }
+    fn nested_agent(&self) -> bool {
+        self.nested_lineage()
             || flag(&self.raw, "delegated")
             || flag(&self.raw, "delegatedUnderParent")
-            || flag(&self.raw["lineage"], "sideChat")
     }
-    pub(crate) fn dashboard_working(&self) -> bool {
-        !self.nested_agent() && !self.archived_or_deleted() && !self.reviewed() && self.working()
+    pub(crate) fn browse_project_at(&self, now: OffsetDateTime) -> bool {
+        !self.nested_agent()
+            && !self.archived_or_deleted()
+            && !self.reviewed()
+            && !self.snoozed_at(now)
     }
     pub fn attention(&self) -> bool {
         self.inbox()["pendingRequestCount"].as_u64().unwrap_or(0) > 0
@@ -427,11 +433,7 @@ impl Thread {
         self.action_label_at(OffsetDateTime::now_utc()).is_some()
     }
     pub(crate) fn action_label_at(&self, now: OffsetDateTime) -> Option<&'static str> {
-        if self.nested_agent()
-            || self.reviewed()
-            || self.archived_or_deleted()
-            || self.snoozed_at(now)
-        {
+        if !self.browse_project_at(now) {
             return None;
         }
         let label = match self.human_request() {
@@ -697,7 +699,7 @@ pub fn visible_threads_with_unread(
                 0
             } else if browse && t.action_label_at(now).is_some() {
                 1
-            } else if browse && t.working() {
+            } else if browse && t.browse_project_at(now) && t.working() {
                 2
             } else {
                 3

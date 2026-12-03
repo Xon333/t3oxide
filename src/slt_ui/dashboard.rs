@@ -91,7 +91,7 @@ type Target = (Section, Option<String>);
 #[derive(Debug, Default)]
 pub(super) struct State {
     selected: Option<Target>,
-    expanded: [bool; Section::Schedules as usize + 1],
+    expanded: [bool; Section::Merged as usize + 1],
     pin_page: usize,
     merged_open: bool,
     snoozed_open: bool,
@@ -110,6 +110,25 @@ impl SurfaceState {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum DayRuns {
+    #[default]
+    Empty,
+    One(time::Time),
+    Several(usize),
+}
+
+impl DayRuns {
+    fn label(self, wide_cell: bool) -> String {
+        match self {
+            Self::Empty => "0".into(),
+            Self::One(at) if wide_cell => format!("{:02}:{:02}", at.hour(), at.minute()),
+            Self::One(_) => "1".into(),
+            Self::Several(count) => count.to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Content<'a> {
     Heading,
@@ -117,13 +136,11 @@ enum Content<'a> {
     Empty(&'a str),
     Queue(&'a ui::QueueRow),
     Week {
-        start: Date,
-        counts: [usize; 7],
+        snoozed_count: usize,
     },
-    Snoozed {
-        count: usize,
-        open: bool,
-    },
+    WeekDays(Date),
+    WeekRuns(Option<[DayRuns; 7]>),
+    Snoozed(usize),
     Page(bool),
     Drawer {
         count: usize,
@@ -148,17 +165,30 @@ type Line<'a> = [Option<Entry<'a>>; 2];
 impl Entry<'_> {
     fn target(&self) -> Option<(Section, Option<&str>)> {
         match self.content {
-            Content::Heading | Content::Bottom | Content::Empty(_) | Content::Week { .. } => None,
+            Content::Heading | Content::Bottom | Content::Empty(_) => None,
             Content::Thread(row) => Some((self.section, Some(&row.key))),
             Content::Page(forward) => Some((
                 self.section,
                 Some(if forward { "next" } else { "previous" }),
             )),
             Content::Queue(row) => Some((self.section, Some(&row.key))),
-            Content::Drawer { .. } | Content::Snoozed { .. } | Content::Overflow { .. } => {
-                Some((self.section, None))
-            }
+            Content::Drawer { .. }
+            | Content::Week { .. }
+            | Content::WeekDays(_)
+            | Content::WeekRuns(_)
+            | Content::Snoozed(_)
+            | Content::Overflow { .. } => Some((self.section, None)),
         }
+    }
+
+    fn snoozed_control(self) -> Option<Self> {
+        let Content::Week { snoozed_count } = self.content else {
+            return None;
+        };
+        Some(Self {
+            section: Section::Snoozed,
+            content: Content::Snoozed(snoozed_count),
+        })
     }
 
     fn owned_target(&self) -> Option<Target> {
@@ -218,11 +248,12 @@ fn section_entries<'a>(
 }
 
 fn panel_heading(entry: Entry<'_>) -> bool {
-    matches!(entry.content, Content::Heading)
-        && !matches!(
-            entry.section,
-            Section::Reviews | Section::AuthoredOpen | Section::Failures
-        )
+    matches!(entry.content, Content::Week { .. })
+        || (matches!(entry.content, Content::Heading)
+            && !matches!(
+                entry.section,
+                Section::Reviews | Section::AuthoredOpen | Section::Failures
+            ))
 }
 
 /// Closing rules occupy real layout rows so hit testing and scrolling use the same geometry.
@@ -354,27 +385,25 @@ fn layout<'a>(
             });
         }
     }
-    append_schedules(&mut attention, queue, state, now);
-    if snoozed.is_empty() {
+    attention.extend(week(queue, snoozed.len(), now).map(|content| Entry {
+        section: Section::Schedules,
+        content,
+    }));
+    if state.snoozed_open {
         attention.push(Entry {
             section: Section::Snoozed,
-            content: Content::Empty("Snoozed (0)"),
+            content: Content::Heading,
         });
-    } else {
-        let section = Section::Snoozed;
-        attention.push(Entry {
-            section,
-            content: Content::Snoozed {
-                count: snoozed.len(),
-                open: state.snoozed_open,
-            },
-        });
-        if state.snoozed_open {
-            attention.extend(snoozed.iter().map(|row| Entry {
-                section,
-                content: Content::Thread(row),
-            }));
+        if snoozed.is_empty() {
+            attention.push(Entry {
+                section: Section::Snoozed,
+                content: Content::Empty("No snoozed threads"),
+            });
         }
+        attention.extend(snoozed.iter().map(|row| Entry {
+            section: Section::Snoozed,
+            content: Content::Thread(row),
+        }));
     }
     let mut left = Vec::new();
     for section in [hubs, pins, active] {
@@ -436,70 +465,60 @@ fn append_queue<'a>(
     }
 }
 
-fn schedule_density(
-    upcoming: &[&ui::ScheduleRow],
-    today: Date,
-    local_date: impl Fn(OffsetDateTime) -> Date,
-) -> [usize; 7] {
-    let mut counts = [0; 7];
-    for at in upcoming.iter().filter_map(|row| row.next_run_at) {
-        let day = (local_date(at) - today).whole_days();
+fn week_runs(
+    schedules: &[ui::ScheduleRow],
+    now: OffsetDateTime,
+    local_time: impl Fn(OffsetDateTime) -> OffsetDateTime,
+) -> [DayRuns; 7] {
+    let mut days = [DayRuns::Empty; 7];
+    let today = local_time(now).date();
+    for at in schedules
+        .iter()
+        .filter_map(|row| row.next_run_at)
+        .filter(|&at| at >= now)
+    {
+        let at = local_time(at);
+        let day = (at.date() - today).whole_days();
         if (0..7).contains(&day) {
-            counts[day as usize] += 1;
+            let cell = &mut days[day as usize];
+            *cell = match *cell {
+                DayRuns::Empty => DayRuns::One(at.time()),
+                DayRuns::One(_) => DayRuns::Several(2),
+                DayRuns::Several(n) => DayRuns::Several(n + 1),
+            };
         }
     }
-    counts
+    days
 }
 
-fn append_schedules<'a>(
-    entries: &mut Vec<Entry<'a>>,
-    queue: &'a ui::DashboardQueue,
-    state: &State,
-    now: OffsetDateTime,
-) {
-    if queue.schedules.is_empty()
-        && queue.schedules_status.is_empty()
-        && queue.schedule_count.is_none()
-    {
-        return;
-    }
-    let entry = |content| Entry {
-        section: Section::Schedules,
-        content,
-    };
-    let (upcoming, other): (Vec<_>, Vec<_>) = queue
+fn week(queue: &ui::DashboardQueue, snoozed_count: usize, now: OffsetDateTime) -> [Content<'_>; 3] {
+    let local_time = |at| local_schedule_time(at).unwrap_or(at);
+    let counts = (queue.schedule_count.is_some() || !queue.schedules.is_empty())
+        .then(|| week_runs(&queue.schedules, now, local_time));
+    [
+        Content::Week { snoozed_count },
+        Content::WeekDays(local_time(now).date()),
+        Content::WeekRuns(counts),
+    ]
+}
+
+fn schedule_report(queue: &ui::DashboardQueue) -> String {
+    let mut sections: Vec<_> = queue
         .schedules
         .iter()
-        .partition(|task| task.next_run_at.is_some_and(|at| at >= now));
-    let today = local_schedule_time(now).unwrap_or(now).date();
-    let counts = schedule_density(&upcoming, today, |at| {
-        local_schedule_time(at).unwrap_or(at).date()
-    });
-    entries.push(entry(Content::Heading));
-    entries.push(entry(Content::Week {
-        start: today,
-        counts,
-    }));
-    let preview = upcoming.len().min(PREVIEW_ROWS);
-    let queue_row = |task: &'a ui::ScheduleRow| entry(Content::Queue(&task.row));
-    entries.extend(upcoming[..preview].iter().copied().map(queue_row));
-    let hidden = upcoming.len() - preview + other.len();
-    if hidden > 0 {
-        let expanded = state.expanded[Section::Schedules as usize];
-        entries.push(entry(Content::Overflow { hidden, expanded }));
-        if expanded {
-            entries.extend(
-                upcoming[preview..]
-                    .iter()
-                    .copied()
-                    .chain(other)
-                    .map(queue_row),
-            );
-        }
+        .map(|task| task.row.detail.as_str())
+        .collect();
+    if queue.schedules.is_empty() {
+        sections.push(if queue.schedule_count == Some(0) {
+            "No enabled schedules"
+        } else {
+            "No loaded schedules"
+        });
     }
     if !queue.schedules_status.is_empty() {
-        entries.push(entry(Content::Empty(&queue.schedules_status)));
+        sections.push(&queue.schedules_status);
     }
+    sections.join("\n\n")
 }
 
 fn snooze_countdown(remaining: time::Duration) -> String {
@@ -583,14 +602,16 @@ pub(super) fn draw(
         .iter()
         .enumerate()
         .flat_map(|(line, entries)| {
-            entries
-                .iter()
-                .enumerate()
-                .filter_map(move |(column, entry)| {
-                    let entry = (*entry)?;
-                    entry.target()?;
-                    Some((line, column, entry))
-                })
+            entries.iter().enumerate().flat_map(move |(column, entry)| {
+                let entry = entry.filter(|entry| {
+                    entry.target().is_some()
+                        && !matches!(entry.content, Content::WeekDays(_) | Content::WeekRuns(_))
+                });
+                [entry, entry.and_then(Entry::snoozed_control)]
+                    .into_iter()
+                    .flatten()
+                    .map(move |entry| (line, column, entry))
+            })
         })
         .collect();
     let previous = state
@@ -649,17 +670,25 @@ pub(super) fn draw(
                 }
                 KeyCode::Home => selected = 0,
                 KeyCode::End => selected = choices.len() - 1,
-                KeyCode::Left | KeyCode::Right if wide => {
-                    let (line, column, _) = choices[selected];
-                    let destination = usize::from(key.code == KeyCode::Right);
-                    if destination != column
-                        && let Some((index, _)) = choices
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, choice)| choice.1 == destination)
-                            .min_by_key(|(_, choice)| choice.0.abs_diff(line))
+                KeyCode::Left | KeyCode::Right => {
+                    let (line, column, entry) = choices[selected];
+                    if key.code == KeyCode::Right && matches!(entry.content, Content::Week { .. }) {
+                        selected += 1;
+                    } else if key.code == KeyCode::Left
+                        && matches!(entry.content, Content::Snoozed(_))
                     {
-                        selected = index;
+                        selected -= 1;
+                    } else if wide {
+                        let destination = usize::from(key.code == KeyCode::Right);
+                        if destination != column
+                            && let Some((index, _)) = choices
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, choice)| choice.1 == destination)
+                                .min_by_key(|(_, choice)| choice.0.abs_diff(line))
+                        {
+                            selected = index;
+                        }
                     }
                 }
                 KeyCode::Enter => {
@@ -727,21 +756,23 @@ pub(super) fn draw(
                                     ctx.container().w(cell_width).h(1).col(|_| {});
                                     continue;
                                 };
-                                let selected = focused
-                                    && entry.target().is_some()
-                                    && selected_entry
-                                        .is_some_and(|item| item.target() == entry.target());
+                                let selected = selected_entry.filter(|_| focused);
                                 let pressed =
                                     draw_panel_row(ctx, *entry, cell_width, selected, wide, now);
-                                if let Some(target) = entry.owned_target() {
-                                    let hit = (y, column, target);
-                                    if pressed
-                                        && !resized
-                                        && state.painted.iter().any(|old| old == &hit)
-                                    {
-                                        clicked = Some(*entry);
+                                for entry in [Some(*entry), entry.snoozed_control()]
+                                    .into_iter()
+                                    .flatten()
+                                {
+                                    if let Some(target) = entry.owned_target() {
+                                        let hit = (y, column, target);
+                                        if pressed.is_some_and(|item| item.section == entry.section)
+                                            && !resized
+                                            && state.painted.iter().any(|old| old == &hit)
+                                        {
+                                            clicked = Some(entry);
+                                        }
+                                        painted.push(hit);
                                     }
-                                    painted.push(hit);
                                 }
                             }
                         });
@@ -764,12 +795,18 @@ pub(super) fn draw(
             .and_then(|entry| entry.owned_target());
         if let Some(entry) = clicked.or(activated) {
             match entry.content {
-                Content::Heading | Content::Bottom | Content::Empty(_) | Content::Week { .. } => {}
+                Content::Heading | Content::Bottom | Content::Empty(_) => {}
+                Content::Week { .. } | Content::WeekDays(_) | Content::WeekRuns(_) => {
+                    actions.push(Action::QueueDetail(
+                        "Schedules ON".into(),
+                        schedule_report(queue),
+                    ));
+                }
                 Content::Thread(row) => actions.push(Action::OpenSource(row.source.clone())),
                 Content::Queue(row) => {
                     actions.push(Action::QueueDetail(row.title.clone(), row.detail.clone()))
                 }
-                Content::Snoozed { .. } => {
+                Content::Snoozed(_) => {
                     state.snoozed_open = !state.snoozed_open;
                     ctx.request_frame();
                 }
@@ -933,16 +970,35 @@ fn header(
     }
 }
 
-fn draw_panel_row(
+fn draw_panel_row<'a>(
     ctx: &mut Context,
-    entry: Entry<'_>,
+    entry: Entry<'a>,
     width: u32,
-    selected: bool,
+    selection: Option<Entry<'_>>,
     framed: bool,
     now: OffsetDateTime,
-) -> bool {
+) -> Option<Entry<'a>> {
+    let draw = |ctx: &mut Context, width: u32| {
+        let selected =
+            |entry: Entry<'_>| selection.is_some_and(|item| item.target() == entry.target());
+        if let Some(moon) = entry.snoozed_control() {
+            let moon_width = 9.min(width.saturating_sub(6));
+            let mut pressed = None;
+            ctx.container().w(width).h(1).row(|ctx| {
+                if draw_entry(ctx, entry, width - moon_width, selected(entry), now) {
+                    pressed = Some(entry);
+                }
+                if moon_width > 0 && draw_entry(ctx, moon, moon_width, selected(moon), now) {
+                    pressed = Some(moon);
+                }
+            });
+            pressed
+        } else {
+            draw_entry(ctx, entry, width, selected(entry), now).then_some(entry)
+        }
+    };
     if !framed {
-        return draw_entry(ctx, entry, width, selected, now);
+        return draw(ctx, width);
     }
     let border = ctx.theme().border;
     if matches!(entry.content, Content::Bottom) {
@@ -952,13 +1008,13 @@ fn draw_panel_row(
         ))
         .fg(border)
         .w(width);
-        return false;
+        return None;
     }
     let heading = panel_heading(entry);
-    let mut pressed = false;
+    let mut pressed = None;
     ctx.container().w(width).h(1).row(|ctx| {
         ctx.text(if heading { "╭─ " } else { "│  " }).fg(border);
-        pressed = draw_entry(ctx, entry, width.saturating_sub(5), selected, now);
+        pressed = draw(ctx, width.saturating_sub(5));
         ctx.text(if heading { "─╮" } else { " │" }).fg(border);
     });
     pressed
@@ -1005,42 +1061,45 @@ fn draw_entry(
             });
             false
         }
-        Content::Week { start, counts } => {
-            let days = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
-            let weekday = start.weekday().number_days_from_monday() as usize;
-            // On narrow terminals, reserve room for all seven days before adding density dots.
-            let (letters, dots, gap) = if width >= 41 {
-                (2, 3, 1)
-            } else if width >= 27 {
-                (2, 1, 1)
-            } else {
-                (1, 1, 0)
-            };
-            ctx.container().w(width).h(1).gap(gap).row(|ctx| {
-                for (index, count) in counts.into_iter().enumerate() {
-                    let day = days[(weekday + index) % days.len()];
-                    ctx.container().h(1).row(|ctx| {
-                        ctx.text(&day[..letters]).fg(theme.text_dim);
-                        if count == 0 {
-                            ctx.text("·").fg(theme.text_dim).dim();
-                        } else {
-                            ctx.text("●".repeat(count.min(dots))).fg(theme.secondary);
-                        }
-                    });
-                }
-            });
-            false
-        }
-        Content::Snoozed { count, open } => {
-            let arrow = if open { "▾" } else { "▸" };
-            super::choice_row(
+        Content::Week { .. } => choice_row_content(ctx, "launcher:week", width, selected, |ctx| {
+            ctx.text("WEEK").bold().fg(theme.primary).truncate();
+            if width >= 18 {
+                ctx.text(" · next runs").fg(theme.text_dim);
+            } else if width >= 20 {
+                ctx.text(" · time / runs").fg(theme.text_dim);
+            }
+        }),
+        Content::WeekDays(start) => {
+            let weekdays = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+            let first = start.weekday().number_days_from_monday() as usize;
+            let letters = if width >= 14 { 2 } else { 1 };
+            draw_week_grid(
                 ctx,
-                "launcher:snoozed:drawer",
-                &format!("{arrow} Snoozed ({count})"),
+                "launcher:week:days",
                 width,
-                selected,
+                std::array::from_fn(|day| weekdays[(first + day) % 7][..letters].to_owned()),
+                theme.text_dim,
             )
         }
+        Content::WeekRuns(counts) => draw_week_grid(
+            ctx,
+            "launcher:week:runs",
+            width,
+            std::array::from_fn(|day| {
+                counts.map_or_else(
+                    || "–".to_owned(),
+                    |counts| counts[day].label(width >= 7 * 5 + 6),
+                )
+            }),
+            theme.secondary,
+        ),
+        Content::Snoozed(count) => super::choice_row(
+            ctx,
+            "launcher:snoozed",
+            &format!("☾ {count}"),
+            width,
+            selected,
+        ),
         Content::Empty(message) => {
             ctx.text(message).w(width).dim().truncate();
             false
@@ -1052,7 +1111,7 @@ fn draw_entry(
             selected,
             |ctx| {
                 if let Some(pr) = &row.pr {
-                    draw_pr_row(ctx, entry.section, pr, &row.title, width);
+                    draw_pr_row(ctx, entry.section, pr, &row.title, width.saturating_sub(2));
                     return;
                 }
                 ctx.text(&row.title).grow(1).truncate();
@@ -1147,6 +1206,35 @@ fn draw_entry(
     }
 }
 
+fn draw_week_grid(
+    ctx: &mut Context,
+    id: &str,
+    width: u32,
+    cells: [String; 7],
+    color: slt::Color,
+) -> bool {
+    let theme = *ctx.theme();
+    let separator = u32::from(width >= 20);
+    let available = width - 6 * separator;
+    ctx.group(id)
+        .w(width)
+        .h(1)
+        .hover_bg(theme.surface_hover)
+        .row(|ctx| {
+            for (index, label) in cells.iter().enumerate() {
+                let index = index as u32;
+                if index > 0 && separator > 0 {
+                    ctx.text("│").fg(theme.border);
+                }
+                let cells = available / 7 + u32::from(index < available % 7);
+                if cells > 0 {
+                    ctx.text(label).w(cells).fg(color).truncate();
+                }
+            }
+        })
+        .clicked
+}
+
 fn draw_pr_row(
     ctx: &mut Context,
     section: Section,
@@ -1167,28 +1255,51 @@ fn draw_pr_row(
         Some(CiStatus::Passed) => ("✓ ", theme.success),
         Some(CiStatus::Failed) => ("× ", theme.error),
         Some(CiStatus::Pending) => ("◷ ", theme.warning),
-        Some(CiStatus::NoChecks) => ("– ", theme.text_dim),
+        Some(CiStatus::NoChecks) => ("— ", theme.text_dim),
         Some(CiStatus::Unknown) => ("? ", theme.text_dim),
         None => ("  ", theme.text_dim),
     };
     ctx.text(ci).w(2).fg(color);
     let number = format!("#{}", pr.number);
-    let number_width = (number.width() as u32 + 1).max(7);
-    ctx.text(number)
-        .w(number_width)
+    let available = width.saturating_sub(4) as usize;
+    let repo = pr.repository.rsplit('/').next().unwrap_or(&pr.repository);
+    // Keep room for the title when a repository name is unusually long.
+    let repo_width = (available / 2).saturating_sub(number.width() + 1);
+    let identity = if repo_width > 1 {
+        format!("{}{number}", super::elide(repo, repo_width))
+    } else {
+        number
+    };
+    let title_width = available.saturating_sub(identity.width() + 1);
+    ctx.text(format!("{identity} "))
         .fg(theme.secondary)
         .truncate();
-    if width >= 24 {
-        let repo_width = width.saturating_sub(number_width + 7).min(width / 3);
-        ctx.text(super::elide(
-            &pr.repository,
-            repo_width.saturating_sub(1) as usize,
-        ))
-        .w(repo_width)
-        .fg(theme.text_dim)
-        .truncate();
+    if title_width > 0 {
+        ctx.text(pr_title(title, title_width)).grow(1).truncate();
     }
-    ctx.text(title).grow(1).truncate();
+}
+
+fn pr_title(title: &str, width: usize) -> String {
+    if title.width() <= width {
+        return title.to_owned();
+    }
+
+    let mut result = String::new();
+    let mut used = 0;
+    for word in title.split_whitespace() {
+        let separator = usize::from(!result.is_empty());
+        let next = used + separator + word.width();
+        if next + 1 > width {
+            break;
+        }
+        if separator > 0 {
+            result.push(' ');
+        }
+        result.push_str(word);
+        used = next;
+    }
+    result.push('…');
+    result
 }
 
 fn footer_width() -> u32 {
@@ -1359,6 +1470,7 @@ mod tests {
         for code in [
             KeyCode::Down,
             KeyCode::Enter,
+            KeyCode::Home,
             KeyCode::Right,
             KeyCode::Enter,
         ] {
@@ -1426,7 +1538,7 @@ mod tests {
                 backend.buffer().get(x - 2, merge_y).style.fg,
                 Some(slt::Color::LightMagenta)
             );
-            let (_, schedule_y) = backend.find_text("Schedules ON ─").expect("schedule panel");
+            let (_, schedule_y) = backend.find_text("WEEK").expect("schedule panel");
             assert!(
                 needs_y < pr_y && pr_y < review_y && review_y < merge_y && merge_y < schedule_y
             );
@@ -1436,15 +1548,13 @@ mod tests {
             });
             settle(&mut backend, &view, &mut state);
             let (_, item_y) = backend.find_text("Merged item").expect("opened drawer");
-            let (_, schedule_y) = backend
-                .find_text("Schedules ON ─")
-                .expect("separate schedule panel");
+            let (_, schedule_y) = backend.find_text("WEEK").expect("separate schedule panel");
             assert!(item_y < schedule_y);
         }
     }
 
     #[test]
-    fn open_prs_have_aligned_identity_and_ci_with_no_waiting_reviews() {
+    fn open_pr_rows_show_short_identity_and_ci_with_no_waiting_reviews() {
         use crate::github_queue::CiStatus;
 
         let pr = |number, title: &str, ci| {
@@ -1462,34 +1572,37 @@ mod tests {
             }
         };
         let view = ui::View::default();
+        let long_title = "Fix bug Supercalifragilisticexpialidocious".to_owned() + &"x".repeat(60);
         for width in [40, 100] {
             let mut state = SurfaceState::new();
             state.queue = ui::DashboardQueue {
                 authored_open: vec![
-                    pr(8, "Fix bug", CiStatus::Failed),
+                    pr(8, &long_title, CiStatus::Failed),
                     pr(123, "Read docs", CiStatus::Passed),
+                    pr(256, "No checks", CiStatus::NoChecks),
                 ],
                 review_count: Some(0),
-                authored_open_count: Some(2),
+                authored_open_count: Some(3),
                 ..Default::default()
             };
             let mut backend = TestBackend::new(width, 18);
             settle(&mut backend, &view, &mut state);
-            let (x, y) = backend.find_text("#8").expect("short PR number");
-            let (next_x, next_y) = backend.find_text("#123").expect("long PR number");
+            let (x, y) = backend.find_text("app#8").expect("short PR identity");
+            let (next_x, next_y) = backend.find_text("app#123").expect("longer PR identity");
             assert_eq!(x, next_x);
-            let (title_x, title_y) = backend.find_text("Fix bug").expect("first PR title");
-            let (next_title_x, _) = backend.find_text("Read docs").expect("second PR title");
-            assert_eq!(title_x, next_title_x);
+            let (title_x, title_y) = backend.find_text("Fix bug…").expect("word-aware title");
+            let (no_checks_x, no_checks_y) =
+                backend.find_text("app#256").expect("third PR identity");
             let buffer = backend.buffer();
+            let theme = slt::RunConfig::default().theme;
             assert_eq!(buffer.get(x - 4, y).symbol, "●");
-            assert_eq!(
-                buffer.get(x - 4, y).style.fg,
-                Some(slt::RunConfig::default().theme.success)
-            );
+            assert_eq!(buffer.get(x - 4, y).style.fg, Some(theme.success));
             assert_eq!(buffer.get(x - 2, y).symbol, "×");
+            assert_eq!(buffer.get(x - 2, y).style.fg, Some(theme.error));
             assert_eq!(buffer.get(next_x - 2, next_y).symbol, "✓");
-            backend.assert_contains("acme/app");
+            assert_eq!(buffer.get(next_x - 2, next_y).style.fg, Some(theme.success));
+            assert_eq!(buffer.get(no_checks_x - 2, no_checks_y).symbol, "—");
+            backend.assert_not_contains("acme/app");
 
             let mut actions = Vec::new();
             backend.run_with_events(EventBuilder::new().click(title_x, title_y).build(), |ctx| {
@@ -1498,9 +1611,17 @@ mod tests {
             assert!(matches!(
                 actions.as_slice(),
                 [Action::QueueDetail(title, detail)]
-                    if title == "Fix bug" && detail == "https://github.com/acme/app/pull/8"
+                    if title == &long_title && detail == "https://github.com/acme/app/pull/8"
             ));
         }
+    }
+
+    #[test]
+    fn pr_titles_keep_complete_words_within_the_terminal_width() {
+        assert_eq!(pr_title("Fix delayed status", 13), "Fix delayed…");
+        assert_eq!(pr_title("修正 delayed status", 11), "修正…");
+        assert_eq!(pr_title("Fix status", 10), "Fix status");
+        assert_eq!(pr_title("Unbreakable", 4), "…");
     }
 
     #[test]
@@ -1564,13 +1685,13 @@ mod tests {
     }
 
     #[test]
-    fn schedule_strip_counts_local_days_across_midnight_and_a_dst_change() {
+    fn schedule_grid_counts_local_days_across_midnight_and_a_dst_change() {
         let parse =
             |at| OffsetDateTime::parse(at, &time::format_description::well_known::Rfc3339).unwrap();
         let change = parse("2026-03-29T01:00:00Z");
-        let local_date = |at: OffsetDateTime| {
+        let local_time = |at: OffsetDateTime| {
             let offset = time::UtcOffset::from_hms(if at < change { 1 } else { 2 }, 0, 0).unwrap();
-            at.to_offset(offset).date()
+            at.to_offset(offset)
         };
         let now = parse("2026-03-28T22:30:00Z");
         let queue = ui::DashboardQueue {
@@ -1589,43 +1710,58 @@ mod tests {
             .collect(),
             ..Default::default()
         };
-        let upcoming: Vec<_> = queue
-            .schedules
-            .iter()
-            .filter(|row| row.next_run_at.is_some_and(|at| at >= now))
-            .collect();
         assert_eq!(
-            schedule_density(&upcoming, local_date(now), local_date),
-            [1, 2, 1, 0, 0, 0, 1]
+            week_runs(&queue.schedules, now, local_time).map(|day| day.label(true)),
+            ["23:45", "2", "00:15", "0", "0", "0", "23:59"]
         );
+    }
 
-        let mut state = State::default();
-        let titles = |state: &State| {
-            let mut entries = Vec::new();
-            append_schedules(&mut entries, &queue, state, now);
-            entries
-                .into_iter()
-                .filter_map(|entry| match entry.content {
-                    Content::Queue(row) => Some(row.title.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(titles(&state), ["Today", "Before change", "After change"]);
-        state.expanded[Section::Schedules as usize] = true;
-        assert_eq!(
-            titles(&state),
-            [
-                "Today",
-                "Before change",
-                "After change",
-                "Monday",
-                "Last day",
-                "Outside window",
-                "Already ran",
-                "Blocked"
-            ]
-        );
+    #[test]
+    fn week_opens_the_full_schedule_report_by_click_and_keyboard() {
+        let view = ui::View::default();
+        for width in [40, 100] {
+            let mut state = SurfaceState::new();
+            let now = OffsetDateTime::now_utc();
+            state.queue = ui::DashboardQueue {
+                schedules: vec![
+                    schedule("Upcoming run", Some(now + time::Duration::minutes(20))),
+                    schedule("Later run", Some(now + time::Duration::days(10))),
+                    schedule("Blocked run", None),
+                ],
+                schedule_count: Some(3),
+                schedules_status: "Remote · schedules unsupported".into(),
+                ..Default::default()
+            };
+            let mut backend = TestBackend::new(width, 24);
+            settle(&mut backend, &view, &mut state);
+            let (_, y) = backend.find_text("WEEK").expect("schedule grid");
+            backend.assert_not_contains("Upcoming run");
+            let weekday = local_schedule_time(now)
+                .unwrap_or(now)
+                .weekday()
+                .number_days_from_monday() as usize;
+            let day = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"][weekday];
+            let (x, day_y) = backend.find_text(day).expect("current local weekday");
+            assert_eq!(day_y, y + 1);
+            let mut actions = Vec::new();
+            backend.run_with_events(EventBuilder::new().click(x, day_y).build(), |ctx| {
+                draw(ctx, &view, &mut state, &mut actions);
+            });
+            backend.run_with_events(
+                EventBuilder::new().key_code(KeyCode::Enter).build(),
+                |ctx| {
+                    draw(ctx, &view, &mut state, &mut actions);
+                },
+            );
+            let expected =
+                "Upcoming run\n\nLater run\n\nBlocked run\n\nRemote · schedules unsupported";
+            assert!(
+                matches!(actions.as_slice(), [Action::QueueDetail(clicked, click_text), Action::QueueDetail(keyed, key_text)]
+                    if clicked == "Schedules ON" && keyed == clicked
+                        && click_text == expected && key_text == expected),
+                "{actions:?}"
+            );
+        }
     }
 
     #[test]
@@ -1651,16 +1787,14 @@ mod tests {
         settle(&mut backend, &view, &mut state);
         backend.assert_contains("Ready pin");
         backend.assert_not_contains("Sleeping pin");
-        let (x, y) = backend
-            .find_text("▸ Snoozed (1)")
-            .expect("collapsed drawer");
-        let (_, schedule_y) = backend.find_text("Upcoming run").expect("schedule row");
-        assert_eq!(y, schedule_y + 1);
+        let (x, y) = backend.find_text("☾ 1").expect("moon control");
+        let (week_x, week_y) = backend.find_text("WEEK").expect("schedule grid");
+        assert!(x > week_x && y == week_y);
         backend.run_with_events(EventBuilder::new().click(x, y).build(), |ctx| {
             draw(ctx, &view, &mut state, &mut Vec::new());
         });
         settle(&mut backend, &view, &mut state);
-        backend.assert_contains("▾ Snoozed (1)");
+        backend.assert_contains("Snoozed");
         backend.assert_contains("45m");
         let (thread_x, thread_y) = backend.find_text("Sleeping pin").expect("snoozed row");
         assert!(thread_x > backend.find_text("Ready pin").unwrap().0);
@@ -1673,6 +1807,38 @@ mod tests {
         );
         assert!(
             matches!(actions.as_slice(), [Action::OpenSource(source)] if source == &sleeper.source)
+        );
+    }
+
+    #[test]
+    fn snoozed_can_be_opened_and_activated_from_the_week_with_the_keyboard() {
+        let sleeper = ui::ThreadView {
+            snooze_wake_at: Some(OffsetDateTime::now_utc() + time::Duration::hours(1)),
+            ..thread("Remote", "sleep", "Sleeping thread")
+        };
+        let view = ui::View {
+            rows: vec![sleeper.clone()].into(),
+            ..Default::default()
+        };
+        let mut state = SurfaceState::new();
+        let mut backend = TestBackend::new(40, 20);
+        settle(&mut backend, &view, &mut state);
+        let mut actions = Vec::new();
+        for code in [
+            KeyCode::Home,
+            KeyCode::Right,
+            KeyCode::Enter,
+            KeyCode::Down,
+            KeyCode::Enter,
+        ] {
+            backend.run_with_events(EventBuilder::new().key_code(code).build(), |ctx| {
+                draw(ctx, &view, &mut state, &mut actions);
+            });
+        }
+        backend.assert_contains("Sleeping thread");
+        assert!(
+            matches!(actions.as_slice(), [Action::OpenSource(source)] if source == &sleeper.source),
+            "{actions:?}"
         );
     }
 
@@ -1745,16 +1911,14 @@ mod tests {
         assert!(backend.find_text("Pin 8").is_none());
 
         let mut actions = Vec::new();
-        for code in [KeyCode::End, KeyCode::Enter] {
+        for code in std::iter::repeat_n(KeyCode::Down, super::super::PIN_PREVIEW)
+            .chain([KeyCode::Enter, KeyCode::Down])
+        {
             backend.run_with_events(EventBuilder::new().key_code(code).build(), |ctx| {
                 draw(ctx, &view, &mut state, &mut actions);
             });
         }
-        settle(&mut backend, &view, &mut state);
         backend.assert_contains("Fewer pins");
-        backend.run_with_events(EventBuilder::new().key_code(KeyCode::End).build(), |ctx| {
-            draw(ctx, &view, &mut state, &mut actions);
-        });
         backend.assert_contains("Pin 8");
         backend.run_with_events(
             EventBuilder::new().key_code(KeyCode::Enter).build(),

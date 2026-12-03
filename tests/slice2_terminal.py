@@ -96,6 +96,11 @@ def build_profiles(directory):
             rows["remote-delegate"] = deepcopy(rows["thread-a"])
             rows["remote-delegate"]["thread"].update(id="remote-delegate", title="Nested remote worker",
                 delegatedFrom={"environmentId": "fixture-remote", "threadId": HUB_THREAD})
+            step = deepcopy(rows["thread-review"])
+            step["thread"].update(id="workflow-step", title="Worker: shard/0",
+                                  lineage={"rootThreadId": "workflow-step", "parentThreadId": None,
+                                           "relationshipToParent": None, "workflowStep": True})
+            rows["workflow-step"] = step
             closed = deepcopy(rows["thread-question"])
             closed["thread"].update(id="child-question", title="Completed helper question", status="completed",
                 activeRunId=None, lineage={"rootThreadId": "thread-a", "parentThreadId": "thread-a",
@@ -215,7 +220,7 @@ def dashboard_queue(binary, primary, secondary, routing):
     terminal = start(binary, primary, routing)
     try:
         for label in ["Desk hub", "Remote hub", "Active implementation", "Question to answer",
-                      "Permission needed", "Schedules ON", ENABLED, "14:37"]:
+                      "Permission needed", "WEEK", "☾ 1"]:
             terminal.wait(label)
         assert not (root / "gh-release").exists()
         terminal.wait("28 more pins")
@@ -229,7 +234,16 @@ def dashboard_queue(binary, primary, secondary, routing):
         assert any("Remote hub" in line and "▣2" in line and "Remote T3" not in line for line in terminal.lines)
         assert native_calls(primary, "scheduledTasks.subscribe")
         wait_native_call(terminal, secondary, "scheduledTasks.subscribe")
-        terminal.wait("Remote T3 · schedules unsupported")
+        assert ENABLED not in terminal.text
+        terminal.wait("14:37")
+        click(terminal, "WEEK")
+        for label in [ENABLED, "14:37", "↑↓ scroll"]:
+            terminal.wait(label)
+        terminal.send(b"\x1b[F")  # End reaches the remaining schedule details.
+        for label in ["Upcoming sync 4", "Remote T3 · schedules unsupported"]:
+            terminal.wait(label)
+        assert DISABLED not in terminal.text
+        terminal.send(ESC)
 
         (root / "gh-release").touch()
         for label in ["1 running · Needs you 2 · PRs waiting 1 · Schedules ON 5",
@@ -248,29 +262,37 @@ def dashboard_queue(binary, primary, secondary, routing):
             assert terminal.screen.buffer[1][x].fg == color, (metric, terminal.screen.buffer[1][x])
         y = next(i for i, line in enumerate(terminal.lines) if FAILING in line)
         line = terminal.lines[y]
-        assert re.search(r"#42 +example/synthe.*? +Repair fixture CI", line), line
+        assert re.search(r"synthetic#42 +Repair fixture CI", line), line
+        assert "example/" not in line
         assert terminal.screen.buffer[y][line.rindex("●")].fg == "brightgreen"
         assert terminal.screen.buffer[y][line.index("×")].fg == "brightred"
-        week = next(line for line in terminal.lines if all(day in line for day in ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")))
-        assert week.count("●") == 5, week
-        terminal.wait("▸ 2 more schedules")
-        assert "Upcoming sync 3" not in terminal.text
-        click(terminal, "2 more schedules")
-        terminal.wait("Upcoming sync 4")
-        click(terminal, "Fewer schedules")
-        click(terminal, "▸ Snoozed (1)")
+        click(terminal, FAILING)
+        terminal.wait("CI failed")
+        assert "My open PRs" not in terminal.text and "↑↓ scroll" not in terminal.text
+        header = next(i for i, line in enumerate(terminal.lines) if FAILING in line and "×  │" in line)
+        footer = next(i for i, line in enumerate(terminal.lines) if "Esc close" in line)
+        assert sum(line.count(FAILING) for line in terminal.lines[header:footer]) == 1
+        terminal.send(ESC)
+        days_y = next(i for i, line in enumerate(terminal.lines)
+                      if all(day in line for day in ("Mo", "Tu", "We", "Th", "Fr", "Sa", "Su")))
+        days = terminal.lines[days_y]
+        start_day = re.search(r"\b(Mo|Tu|We|Th|Fr|Sa|Su)\b", days).start()
+        assert "●" not in days[start_day:] and "│" in days[start_day:]
+        assert terminal.lines[days_y + 1][start_day:].count("14:37") == 5
+        assert "Upcoming sync" not in terminal.text
+        click(terminal, "☾ 1")
         terminal.wait("hidden-snoozed")
         assert any("hidden-snoozed" in line and "4h" in line for line in terminal.lines)
-        click(terminal, "▾ Snoozed (1)")
+        click(terminal, "☾ 1")
         assert "hidden-snoozed" not in terminal.text
-        for heading in ["Needs you", "Pull requests", "Schedules ON", "Active agents"]:
+        for heading in ["Needs you", "Pull requests", "Active agents"]:
             assert any(f"{heading} ─" in line for line in terminal.lines), terminal.text
         pr_y = next(row for row, line in enumerate(terminal.lines) if "Pull requests ─" in line)
         merged_y = next(row for row, line in enumerate(terminal.lines) if "Recently merged" in line)
-        schedules_y = next(row for row, line in enumerate(terminal.lines) if "Schedules ON ─" in line)
+        schedules_y = next(row for row, line in enumerate(terminal.lines) if "WEEK" in line)
         assert pr_y < merged_y < schedules_y, terminal.text
         assert "╭" in terminal.lines[pr_y] and "╮" in terminal.lines[pr_y]
-        assert "╰" in terminal.lines[schedules_y - 1] and "╯" in terminal.lines[schedules_y - 1]
+        assert any("╯" in line for line in terminal.lines[merged_y:schedules_y])
         assert terminal.text.count("Recently merged") == 1, terminal.text
         terminal.resize(54, 44)
         terminal.wait("1 run · 2 act · 1 PR · 5 ON")
@@ -311,8 +333,16 @@ def dashboard_queue(binary, primary, secondary, routing):
     try:
         (root / "no-reviews").unlink()
         cold.wait("GitHub is unreachable")
+        cold.wait("WEEK")
+        click(cold, "WEEK")
         cold.wait(ENABLED)
         assert REVIEW not in cold.text and FAILING not in cold.text and MERGED not in cold.text
+        cold.send(ESC)
+        click(cold, "☾ 1")
+        prior = len(native_calls(primary, "orchestration.subscribeThread"))
+        click(cold, "hidden-snoozed")
+        call = wait_native_call(cold, primary, "orchestration.subscribeThread", since=prior)
+        assert call["threadId"] == "hidden-snoozed", call
         assert cold.close() == 0
     finally:
         cold.close()
@@ -338,6 +368,13 @@ def transcript_cards(binary, primary, routing):
         terminal.send(b"\x1bOQ")  # F2 opens the full Needs you list.
         terminal.wait("Question to answer")
         assert "Completed helper question" not in terminal.text and "hidden-snoozed" not in terminal.text
+        terminal.send(ESC)
+        terminal.send(b"\x1bOR")  # F3 opens Threads in this conversation.
+        click(terminal, "PROJECTS (")
+        terminal.wait("Failed fixture")
+        for hidden in ["Worker: shard", "Hidden child", "Nested remote", "Completed helper", "Settled work",
+                       "hidden-snoozed", "hidden-archived", "hidden-deleted", "hidden-settled"]:
+            assert hidden not in terminal.text, hidden
         assert terminal.close() == 0
     finally:
         terminal.close()
@@ -406,11 +443,13 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
         terminal.wait(REVIEW)
         terminal.wait("Scratchpad")
         click(terminal, "Scratchpad")
-        terminal.wait("⌘B Backlog")
-        terminal.wait("╭─────────╮")
+        terminal.wait("⌘B Backlog (0)")
+        count_y = next(i for i, line in enumerate(terminal.lines) if "⌘B Backlog (0)" in line)
+        empty_color = terminal.screen.buffer[count_y][terminal.lines[count_y].index("(0)")].fg
+        terminal.wait("~~~           ~~~~~")
         terminal.send(b"\x1b[98;9:1u\x1b[98;9:3u")
         terminal.wait("Backlog is empty")
-        assert "╭─────────╮" not in terminal.text
+        assert "~~~           ~~~~~" not in terminal.text
         click(terminal, "Dashboard")
         terminal.wait("Active agents")
         assert "/backlog" not in terminal.text, terminal.text
@@ -440,6 +479,9 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
         assert staged["entries"] == [], staged
         click(scratch, "Capture locally")
         scratch.wait(f"Note · {NOTE}")
+        scratch.wait("⌘B Backlog (1)")
+        count_y = next(i for i, line in enumerate(scratch.lines) if "⌘B Backlog (1)" in line)
+        assert scratch.screen.buffer[count_y][scratch.lines[count_y].index("(1)")].fg != empty_color
         wait_file(scratch, primary["state"], lambda state:
                   [entry["text"] for entry in state["scratchpad"]["entries"]] == [NOTE]
                   and state["scratchpad"]["draft"]["text"] == "")
