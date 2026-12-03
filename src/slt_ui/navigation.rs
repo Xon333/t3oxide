@@ -22,6 +22,7 @@ pub(super) struct State {
     collapsed: BTreeSet<String>,
     list: ListState,
     keys: Vec<String>,
+    section_gap: u32,
     displayed: Option<(String, String, String, String)>,
     content_geometry: Option<(u32, u32)>,
     list_scroll: ScrollState,
@@ -95,7 +96,7 @@ fn entries(view: &ui::View, state: &SurfaceState) -> Vec<Entry> {
         entries.extend(pinned_hubs);
     }
     if !pinned_threads.is_empty() {
-        entries.push(Entry::Heading("PINNED THREADS"));
+        entries.push(Entry::Heading("PINNED"));
         if browse && pinned_threads.len() > PIN_PREVIEW {
             let remaining = pinned_threads.split_off(PIN_PREVIEW);
             entries.extend(pinned_threads);
@@ -190,6 +191,7 @@ pub(super) fn draw_navigator(
                     ctx.text(&view.lane).dim().truncate();
                 }
             });
+            ctx.text("─".repeat(row_width as usize)).fg(theme.border);
             let entries = entries(view, state);
             let keys: Vec<_> = entries.iter().map(|entry| entry_key(entry, view)).collect();
             let layout_changed = keys != state.navigation.keys;
@@ -234,14 +236,20 @@ pub(super) fn draw_navigator(
                     .navigation
                     .list
                     .set_selected_index(selected.unwrap_or(0));
+                state.navigation.keys = keys;
+            }
+            let section_gap = if height >= 36 { 2 } else { 1 };
+            if layout_changed || section_gap != state.navigation.section_gap {
+                state.navigation.section_gap = section_gap;
                 state.navigation.list.set_item_heights(
                     entries
                         .iter()
                         .enumerate()
-                        .map(|(index, entry)| 1 + u32::from(index > 0 && entry.starts_section()))
+                        .map(|(index, entry)| {
+                            1 + section_gap * u32::from(index > 0 && entry.starts_section())
+                        })
                         .collect(),
                 );
-                state.navigation.keys = keys;
             }
             let clicked = Cell::new(None);
             let selected = state.navigation.list.selected_index();
@@ -255,7 +263,10 @@ pub(super) fn draw_navigator(
                 height.saturating_sub(4).max(2),
                 |ctx, index| {
                     if index > 0 && entries[index].starts_section() {
-                        ctx.text(" ");
+                        if section_gap == 2 {
+                            ctx.text(" ");
+                        }
+                        ctx.text("─".repeat(row_width as usize)).fg(theme.border);
                     }
                     let key = &state.navigation.keys[index];
                     let selected = focused && selected == Some(index);
@@ -331,7 +342,7 @@ pub(super) fn draw_navigator(
                                     theme.warning,
                                 ),
                                 Entry::Project { key, title } => {
-                                    (!collapsed.contains(key), title.clone(), theme.text_dim)
+                                    (!collapsed.contains(key), title.clone(), theme.secondary)
                                 }
                                 _ => unreachable!("section labels and threads are styled above"),
                             };

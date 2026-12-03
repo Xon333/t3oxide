@@ -77,6 +77,7 @@ pub struct Context {
     /// `Response::scroll_delta` when `scroll_pos` falls inside the widget rect.
     pub(crate) scroll_delta_frame: i32,
     pub(crate) prev_modal_active: bool,
+    pub(crate) capture_all_links: bool,
     pub(crate) app_link_scheme: Option<&'static str>,
     pub(crate) activated_links: Vec<String>,
     pub(crate) clipboard_text: Option<String>,

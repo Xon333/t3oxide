@@ -449,6 +449,17 @@ impl Context {
         self.app_link_scheme = Some(scheme);
     }
 
+    /// Deliver every widget activation to the application, including file links.
+    /// The OSC 8 preview remains independent of the activation target.
+    pub fn capture_all_links(&mut self) {
+        self.capture_all_links = true;
+    }
+
+    /// Use the same validated, terminal-safe opener as an ordinary link widget.
+    pub fn open_web_link(url: &str) -> Result<(), String> {
+        open_url(url).map_err(|error| error.to_string())
+    }
+
     /// Take the captured link activations from this frame.
     pub fn take_activated_links(&mut self) -> Vec<String> {
         std::mem::take(&mut self.activated_links)
@@ -505,9 +516,10 @@ impl Context {
         // Never print here: writing to stderr would corrupt the alternate
         // screen. Surface the failure as a toast instead.
         if activated {
-            if target
-                .split_once(':')
-                .is_some_and(|(scheme, _)| Some(scheme) == self.app_link_scheme)
+            if self.capture_all_links
+                || target
+                    .split_once(':')
+                    .is_some_and(|(scheme, _)| Some(scheme) == self.app_link_scheme)
             {
                 self.activated_links.push(target.to_owned());
             } else if let Err(e) = open_url(target) {

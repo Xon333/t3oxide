@@ -5,6 +5,7 @@
 | Open keyboard help | `?` while browsing or reading, F8 in any view |
 | Find a conversation from the launcher | `/` |
 | Run a scratchpad pointer or stage a note | Ctrl+Enter or **Run** |
+| Close the Scratchpad float or return from the expanded editor | Esc |
 | Open the backlog from the expanded Scratchpad | Cmd+B or **Backlog** |
 | Save the staged note to the local backlog | **Capture locally** |
 | Move between transcript cards | Left or Right when the transcript has focus |

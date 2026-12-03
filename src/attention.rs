@@ -136,7 +136,7 @@ impl Form {
         let source = Source::from_request(environment, thread, request)?;
         let questions = array(request, "questions");
         ensure!(
-            !questions.is_empty() && questions.len() <= 8,
+            !questions.is_empty() && questions.len() <= 64,
             "Unsupported native question count"
         );
         let mut fields = Vec::new();
@@ -158,7 +158,7 @@ impl Form {
                 "Unsupported native choice definition"
             );
             let options = array(question, "options");
-            ensure!(options.len() <= 24, "Unsupported native choice count");
+            ensure!(options.len() <= 128, "Unsupported native choice count");
             let mut choices = Vec::new();
             let mut choice_ids = HashSet::new();
             let mut choice_values = HashSet::new();
@@ -178,7 +178,7 @@ impl Form {
                 };
                 ensure!(
                     !label.is_empty()
-                        && label.len() <= 256
+                        && label.len() <= 4096
                         && valid_id(&choice_id)
                         && !value.trim().is_empty()
                         && value.len() <= MAX_DRAFT_BYTES
@@ -290,7 +290,7 @@ impl Form {
                     .context("Native multiple-choice answer needs a list")?;
                 let mut seen = HashSet::new();
                 ensure!(
-                    values.len() <= 32
+                    values.len() <= 128
                         && values
                             .iter()
                             .all(|value| value.as_str().is_some_and(|text| !text

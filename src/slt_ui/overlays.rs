@@ -3,7 +3,7 @@ use nucleo_matcher::{
     Config, Matcher, Utf32Str,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
-use slt::{Border, Context, KeyCode, KeyModifiers, ScrollState};
+use slt::{Context, KeyCode, KeyModifiers, ScrollState};
 use std::cmp::Reverse;
 use unicode_width::UnicodeWidthStr;
 
@@ -56,16 +56,17 @@ pub(super) fn draw_help(ctx: &mut Context, help: &mut Help, composer: bool) {
     let width = ctx.width().saturating_sub(4).clamp(1, 48);
     let height = ctx.height().saturating_sub(2).clamp(1, 15);
     ctx.modal(|ctx| {
-        let background = ctx.theme().bg;
-        ctx.group("t3oxide.help")
-            .w(width)
+        super::floating_panel(ctx, "t3oxide.help", width)
             .max_h(height)
-            .bg(background)
-            .border(Border::Rounded)
             .px(1)
             .col(|ctx| {
                 ctx.row(|ctx| {
-                    ctx.text("Keyboard shortcuts").bold().truncate().grow(1);
+                    let accent = ctx.theme().primary;
+                    ctx.text("Keyboard shortcuts")
+                        .fg(accent)
+                        .bold()
+                        .truncate()
+                        .grow(1);
                     if control(ctx, "×") {
                         help.close();
                     }
@@ -156,7 +157,8 @@ fn scroll_keys(ctx: &mut Context, scroll: &mut ScrollState, active: bool) {
 
 fn shortcut(ctx: &mut Context, keys: &str, action: &str) {
     ctx.container().gap(1).row(|ctx| {
-        ctx.text(keys).w(19).truncate().bold();
+        let color = ctx.theme().secondary;
+        ctx.text(keys).fg(color).w(19).truncate().bold();
         ctx.text(action).truncate().grow(1);
     });
 }
@@ -258,7 +260,7 @@ pub(super) fn draw_modal(
     } else {
         (58, 15)
     };
-    let preferred_width = if searchable || modal.editor || !modal.detail.is_empty() {
+    let preferred_width = if searchable || modal.editor {
         max_width
     } else {
         let widest_label = modal
@@ -274,6 +276,15 @@ pub(super) fn draw_modal(
             .max()
             .unwrap_or(0);
         let content = (modal.title.width() + 8)
+            .max(
+                modal
+                    .detail
+                    .lines()
+                    .map(UnicodeWidthStr::width)
+                    .max()
+                    .unwrap_or(0)
+                    + 4,
+            )
             .max(widest_label + 8)
             .max(widest_line.min(44) + 4)
             .max(modal.footer.width() + 4);
@@ -310,23 +321,9 @@ pub(super) fn draw_modal(
     let body_height = height.saturating_sub(reserved + guide_rows).max(1);
     let mut activation = None;
     ctx.modal(|ctx| {
-        let theme = if modal.question {
-            crate::theme::floating_card_theme(*ctx.theme())
-        } else {
-            *ctx.theme()
-        };
-        let background = if modal.question {
-            theme.surface
-        } else {
-            theme.bg
-        };
-        ctx.group("t3oxide.modal")
-            .theme(theme)
-            .fg(theme.text)
-            .bg(background)
-            .w(width)
+        let theme = crate::theme::floating_card_theme(*ctx.theme());
+        super::floating_panel(ctx, "t3oxide.modal", width)
             .max_h(height)
-            .border(Border::Rounded)
             .px(1)
             .col(|ctx| {
                 ctx.row(|ctx| {
@@ -335,7 +332,7 @@ pub(super) fn draw_modal(
                     } else {
                         &modal.title
                     };
-                    ctx.text(title).bold().truncate().grow(1);
+                    ctx.text(title).fg(theme.primary).bold().truncate().grow(1);
                     if control(ctx, "×") && ready {
                         actions.push(Action::CloseModal);
                     }
@@ -475,6 +472,14 @@ pub(super) fn draw_modal(
                                 && !query_changed
                             {
                                 activation.get_or_insert(Action::ModalChoice(index));
+                            }
+                            if modal.question
+                                && selected
+                                && item.label.width() > width.saturating_sub(6) as usize
+                            {
+                                ctx.container().pl(2).col(|ctx| {
+                                    ctx.text(&item.label).wrap();
+                                });
                             }
                             if !searchable && selected && !item.description.is_empty() {
                                 if modal.question {

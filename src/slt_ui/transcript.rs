@@ -447,11 +447,6 @@ pub(super) fn draw_transcript(
                 ..BorderSides::none()
             })
             .px(TRANSCRIPT_INSET / 2);
-        let viewport = if rows.iter().any(|row| row.message.card.is_some()) {
-            viewport.title("←/→ Cards · Enter/e")
-        } else {
-            viewport
-        };
         viewport.col(|ctx| {
             ctx.container()
                 .min_h(state.cards.min_content_height)
@@ -472,8 +467,8 @@ pub(super) fn draw_transcript(
                                 ctx.text(" ");
                             }
                             if let Some(card) = &row.message.card {
-                                let selected =
-                                    state.cards.selected.as_ref() == Some(&row.message.key);
+                                let selected = focused
+                                    && state.cards.selected.as_ref() == Some(&row.message.key);
                                 draw_card(ctx, row, card, geometry, selected);
                             } else {
                                 draw_message(
@@ -769,14 +764,21 @@ fn draw_card(
                     heading.bold();
                 }
                 if row.can_toggle() {
-                    let label = if row.expanded { "▾" } else { "▸" };
+                    let label = match (selected, row.expanded) {
+                        (true, true) => "e Fold ▾",
+                        (true, false) => "e Expand ▸",
+                        (false, true) => "▾",
+                        (false, false) => "▸",
+                    };
                     ctx.group(&row.toggle_group()).row(|ctx| {
                         ctx.text(label).fg(theme.primary).truncate();
                     });
                 }
                 if row.request_id().is_some() {
                     ctx.group(&row.review_group()).row(|ctx| {
-                        ctx.text("Review").fg(theme.primary).truncate();
+                        ctx.text(if selected { "Enter Review" } else { "Review" })
+                            .fg(theme.primary)
+                            .truncate();
                     });
                 }
             });
@@ -789,6 +791,7 @@ fn draw_card(
             if !collapsed_tools && !row.expanded && !card.summary.is_empty() {
                 let summary = if let Some(url) = row.summary_link() {
                     ctx.link(super::elide(url, inner_width as usize), url)
+                        .fg(theme.secondary)
                 } else {
                     ctx.text(&card.summary)
                 }
@@ -994,7 +997,7 @@ mod tests {
             card("first", ui::CardKind::Tool, "source", "run", None),
             card("second", ui::CardKind::Tool, "source", "run", None),
         ]);
-        transcript.backend.assert_contains("Cards · Enter/e");
+        transcript.backend.assert_not_contains("Cards · Enter/e");
         transcript.backend.assert_contains("2 ⚒");
         transcript.backend.assert_contains("first short summary");
         transcript.backend.assert_not_contains("second full body");

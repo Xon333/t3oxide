@@ -142,6 +142,35 @@ pub fn is_available() -> bool {
     current_rex_block().is_some()
 }
 
+/// Open a verified local source file on the client that owns this Rex block.
+pub(crate) fn open_local_file(path: &Path) -> Result<()> {
+    let output = if is_available() {
+        let (rex, block) = Rex::current()?;
+        // rex open uses the originating block to choose the display client.
+        Command::new(rex.bin)
+            .args(["--autostart=false", "open", "--"])
+            .env("REX_BLOCK", block)
+            .arg(path)
+            .output()?
+    } else {
+        #[cfg(target_os = "macos")]
+        {
+            if env::var_os("SSH_CONNECTION").is_some() || env::var_os("SSH_TTY").is_some() {
+                return Ok(());
+            }
+            Command::new("open").arg("-R").arg(path).output()?
+        }
+        #[cfg(not(target_os = "macos"))]
+        return Ok(());
+    };
+    ensure!(
+        output.status.success(),
+        "Could not open file · {}",
+        plain(String::from_utf8_lossy(&output.stderr).trim())
+    );
+    Ok(())
+}
+
 impl Rex {
     fn local() -> Self {
         Self {
@@ -284,9 +313,15 @@ impl Rex {
         session: String,
         anchor: Option<&Position>,
         placement: Placement,
+        view: PaneView,
         layout: Value,
         title: &str,
     ) -> Result<OpenResult> {
+        let bounds = if view == PaneView::Scratchpad {
+            [0.18, 0.20, 0.64, 0.60]
+        } else {
+            [0.10, 0.08, 0.80, 0.84]
+        };
         let (method, args) = match (placement, anchor) {
             (Placement::Split, Some(anchor)) => (
                 "session.new_split",
@@ -295,7 +330,7 @@ impl Rex {
             ),
             (Placement::Float, Some(anchor)) => (
                 "session.new_layer",
-                json!({"session_id":session,"window_id":anchor.window_id,"bounds":[0.1,0.08,0.8,0.84],
+                json!({"session_id":session,"window_id":anchor.window_id,"bounds":bounds,
                     "focus":true,"layout":layout}),
             ),
             _ => (
@@ -499,6 +534,7 @@ pub fn open(
         anchor.session_id.clone(),
         Some(&anchor),
         placement,
+        view,
         layout(args, source, view, &title)?,
         &title,
     )?;
@@ -598,6 +634,7 @@ fn open_workspace(
         session,
         active.as_ref(),
         args.rex_placement,
+        view,
         layout(args, source, view, &title)?,
         &title,
     )?;

@@ -10,14 +10,6 @@ use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
 pub(crate) const MINI_HEIGHT: u32 = 2;
-// Keep each line on the same origin so the two ridges meet the water.
-const HORIZON: [&str; 5] = [
-    r"                      .",
-    r"            /\               _",
-    r"       _   /  \_       /\  _/ \",
-    r"  _/\_/ \_/     \_____/  \/    \__",
-    r"        ~~~           ~~~~~",
-];
 const RUN: &str = "^⏎ Run";
 const HINT: &str = "/backlog · /pr · /find · /open";
 
@@ -62,6 +54,10 @@ impl Default for Surface {
 }
 
 impl Surface {
+    pub(super) fn collapse(&mut self) {
+        self.expanded = false;
+    }
+
     pub fn expanded(&self) -> bool {
         self.expanded
     }
@@ -118,8 +114,12 @@ pub(crate) fn draw_mini(ctx: &mut Context, surface: &mut Surface, width: u32) ->
         ctx.container().gap(1).row(|ctx| {
             let open_label = if width >= 23 { "Scratchpad" } else { "Pad" };
             if button(ctx, open_label) {
-                surface.expanded = true;
-                ctx.request_frame();
+                if surface.float_available {
+                    intents.push(Intent::Float);
+                } else {
+                    surface.expanded = true;
+                    ctx.request_frame();
+                }
             }
             let run_label = if width >= 23 { RUN } else { "Run" };
             if button(ctx, run_label) || run {
@@ -175,17 +175,18 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
                 .fg(theme.primary)
                 .truncate()
                 .grow(1);
-            let back = if inner_width >= 29 {
-                "Dashboard"
+            if surface.expanded {
+                let back = if inner_width >= 34 {
+                    "Esc Dashboard"
+                } else {
+                    "Esc Back"
+                };
+                if button(ctx, back) {
+                    surface.expanded = false;
+                    ctx.request_frame();
+                }
             } else {
-                "Back"
-            };
-            if surface.expanded && button(ctx, back) {
-                surface.expanded = false;
-                ctx.request_frame();
-            }
-            if surface.expanded && surface.float_available && button(ctx, "Float") {
-                intents.push(Intent::Float);
+                ctx.text("Esc close").fg(theme.text_dim);
             }
             if button(ctx, "? Help") {
                 intents.push(Intent::Help);
@@ -251,19 +252,22 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
                 });
         } else if surface.backlog {
             draw_backlog(ctx, surface, inner_width, remaining);
-        } else if surface.session.text().is_empty() && remaining >= 5 && inner_width >= 34 {
-            ctx.container()
-                .w(inner_width)
-                .h(remaining)
-                .align(slt::Align::Center)
-                .justify(slt::Justify::Center)
-                .col(|ctx| {
-                    ctx.container().w(34).col(|ctx| {
-                        for line in HORIZON {
-                            ctx.text(line).fg(theme.border).dim();
+        } else {
+            // The classic 10 PRINT diagonal maze, repeated as a quiet paper texture.
+            // Draw only in spare cells; the editor and review take priority at any size.
+            for y in 0..remaining {
+                let line: String = (0..inner_width)
+                    .map(|x| {
+                        let tile = (x / 4).wrapping_mul(31) ^ y.wrapping_mul(17);
+                        match (tile.count_ones() % 2, x % 4) {
+                            (0, 0) => '/',
+                            (1, 3) => '\\',
+                            _ => ' ',
                         }
-                    });
-                });
+                    })
+                    .collect();
+                ctx.text(line).fg(theme.border).dim().truncate();
+            }
         }
     });
     intents

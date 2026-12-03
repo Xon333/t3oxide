@@ -148,10 +148,19 @@ impl Flow {
                 Event::End(TagEnd::List(_)) => {
                     lists.pop();
                     paragraph_gap = lists.is_empty();
+                    if lists.is_empty() {
+                        marker.clear();
+                    }
                 }
                 Event::Start(Tag::Item) => {
                     flow.finish_line(&mut line, &mut marker, width);
-                    marker = "  ".repeat(lists.len().min(8));
+                    if lists.len() == 1
+                        && flow.lines.last().is_some_and(|(_, runs)| !runs.is_empty())
+                    {
+                        flow.lines.push(Default::default());
+                    }
+                    paragraph_gap = false;
+                    marker = "  ".repeat(lists.len().saturating_sub(1).min(8));
                     if let Some(Some(ordinal)) = lists.last_mut() {
                         marker.push_str(&format!("{ordinal}. "));
                         *ordinal = ordinal.saturating_add(1);
@@ -163,7 +172,11 @@ impl Flow {
                     flow.lines.push(Default::default());
                     paragraph_gap = false;
                 }
-                Event::End(TagEnd::Paragraph | TagEnd::Item) => {
+                Event::End(TagEnd::Paragraph) => {
+                    flow.finish_line(&mut line, &mut marker, width);
+                    paragraph_gap = true;
+                }
+                Event::End(TagEnd::Item) => {
                     flow.finish_line(&mut line, &mut marker, width);
                     paragraph_gap = lists.is_empty();
                     marker.clear();
@@ -303,11 +316,20 @@ impl Flow {
                             &target.activation,
                             target.preview.as_deref().unwrap_or(&target.activation),
                         )
+                        .fg(
+                            if target.activation.starts_with("t3-thread:") {
+                                theme.accent
+                            } else if target.activation.starts_with("file:") {
+                                theme.syntax.string
+                            } else {
+                                theme.secondary
+                            },
+                        )
                     } else {
                         ctx.styled(
                             text,
                             Style::new().fg(if format.code {
-                                theme.accent
+                                theme.syntax.string
                             } else {
                                 theme.text
                             }),

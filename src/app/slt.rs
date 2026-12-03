@@ -517,9 +517,24 @@ impl App {
     }
 
     pub(super) fn environment_badge(&self, profile: usize) -> String {
-        let remote = self.environments[profile].ssh_destination.is_some();
-        let symbol = if remote { "☁" } else { "▣" };
-        let same_route = |env: &crate::config::Environment| env.ssh_destination.is_some() == remote;
+        let icon = |env: &crate::config::Environment| {
+            let name = format!("{} {}", env.id, env.label).to_ascii_lowercase();
+            if name.contains("omv") || name.contains("linux") {
+                "\u{f17c}"
+            } else if name.contains("mac") || name.contains("m1") || name.contains("m4") {
+                "\u{f179}"
+            } else if env.ssh_destination.is_some() {
+                "⌁"
+            } else if cfg!(target_os = "macos") {
+                "\u{f179}"
+            } else if cfg!(target_os = "linux") {
+                "\u{f17c}"
+            } else {
+                "▤"
+            }
+        };
+        let symbol = icon(&self.environments[profile]);
+        let same_route = |env: &crate::config::Environment| icon(env) == symbol;
         if self
             .environments
             .iter()
@@ -953,6 +968,36 @@ impl App {
         }
     }
 
+    fn open_file_link(&mut self, link: &str, source: Option<&ui::Source>) -> Result<()> {
+        let path = url::Url::parse(link)?
+            .to_file_path()
+            .map_err(|_| anyhow::anyhow!("File link names another host"))?;
+        let location = path.to_str().context("File path is not UTF-8")?;
+        ensure!(
+            !location.chars().any(char::is_control),
+            "Invalid character in file path"
+        );
+        let profile = source.and_then(|source| self.environments.get(source.profile));
+        let host = profile.map_or("File", |env| env.label.as_str());
+        self.notice = format!("{host} · {location}");
+        if profile.is_none_or(|env| env.ssh_destination.is_some()) {
+            return Ok(());
+        }
+        let tx = self.tx.clone();
+        self.rex_pool.submit(move || {
+            // A linked environment can have the same absolute path on a different host.
+            // Only a local source may use a process-host file or native opener.
+            let result = if path.is_file() {
+                rex::open_local_file(&path)
+            } else {
+                Ok(())
+            };
+            if let Err(error) = result {
+                let _ = tx.send(Background::RexOpened(Err(error.to_string())));
+            }
+        })
+    }
+
     fn surface_command(&mut self, command: &str, surface: &mut SurfaceState) -> Result<()> {
         let name = command.split_whitespace().next().unwrap_or("");
         if self.is_read_only_pane() && !super::actions::companion_command(name) {
@@ -1139,6 +1184,27 @@ impl App {
                     .context("Conversation list changed")?;
                 self.focus = Focus::Navigator;
             }
+            Action::Snoozed(rows) => {
+                let description = if rows.is_empty() {
+                    "No snoozed threads"
+                } else {
+                    ""
+                };
+                let choices = rows
+                    .into_iter()
+                    .map(|(source, label)| {
+                        Choice::new(
+                            label,
+                            source.environment_label,
+                            Intent::Open(source.profile, source.thread),
+                        )
+                    })
+                    .collect();
+                self.menu("Snoozed", description, choices);
+                if let Some(dialog) = &mut self.dialog {
+                    dialog.kind = DialogKind::ThreadList;
+                }
+            }
             Action::QueueDetail(title, text) => self.detail(title, text),
             Action::Scratchpad(intent) => {
                 if let Some(intent) = surface.scratchpad.handle_local(intent, &self.state)? {
@@ -1147,7 +1213,7 @@ impl App {
                 }
             }
             Action::OpenSource(source) => self.open_selected_source(source, surface)?,
-            Action::OpenThreadLink(link) => {
+            Action::OpenLink(link) => {
                 let current = if surface.attention_mode {
                     surface
                         .retained_question
@@ -1156,9 +1222,19 @@ impl App {
                 } else {
                     surface.source.as_ref()
                 };
-                let source =
-                    super::thread_link::resolve(&link, current, &self.environments, &self.threads)?;
-                self.open_selected_source(source, surface)?;
+                if link.starts_with("t3-thread:") {
+                    let source = super::thread_link::resolve(
+                        &link,
+                        current,
+                        &self.environments,
+                        &self.threads,
+                    )?;
+                    self.open_selected_source(source, surface)?;
+                } else if url::Url::parse(&link).context("Invalid link")?.scheme() == "file" {
+                    self.open_file_link(&link, current)?;
+                } else {
+                    ::slt::Context::open_web_link(&link).map_err(anyhow::Error::msg)?;
+                }
             }
             Action::Command(command) => self.surface_command(&command, surface)?,
             Action::ReviewRequest(id) => {
@@ -1272,17 +1348,16 @@ impl App {
                     .context("Action changed")?
                     .intent
                     .clone();
-                let switching = self
-                    .dialog
-                    .as_ref()
-                    .is_some_and(|d| matches!(d.kind, DialogKind::Switcher));
+                let opening_thread = self.dialog.as_ref().is_some_and(|d| {
+                    matches!(d.kind, DialogKind::Switcher | DialogKind::ThreadList)
+                });
                 match choice {
                     Intent::Command(command) => {
                         self.preserve_open_form()?;
                         self.dialog = None;
                         self.surface_command(&command, surface)?;
                     }
-                    Intent::Open(profile, thread) if switching => {
+                    Intent::Open(profile, thread) if opening_thread => {
                         self.dialog = None;
                         self.open_selected_source(self.source(profile, &thread), surface)?;
                     }
@@ -1330,6 +1405,7 @@ impl App {
             match dialog.kind {
                 DialogKind::Text(target) => self.submit_text(target)?,
                 DialogKind::Menu
+                | DialogKind::ThreadList
                 | DialogKind::Question
                 | DialogKind::Palette
                 | DialogKind::Switcher => {
