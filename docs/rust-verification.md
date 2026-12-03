@@ -1,3 +1,20 @@
+# Actionable queue and shared scratchpad
+
+On macOS ARM64, 203 Rust tests, 280 Node tests and five Python unit tests passed.
+Formatting, strict Clippy and rustdoc passed. The Python loopback fixture
+verified the companion handshake and durable operation recovery across helper restarts.
+
+The release passed 29 SLT PTY checks. A separate Slice 2 PTY suite exercised
+review requests, failing CI, merged PRs, enabled schedules, cached results and
+a cold offline start. It opened the last of 36 pins, followed source-qualified
+hub links, and restored a dashboard draft in a separate scratchpad process.
+
+A connected smoke check opened the launcher with two existing profiles and
+isolated client state. Both profiles came online and the configured hub shelf
+appeared. A separate native Rex check opened the scratchpad in a float.
+Synthetic hosts supplied the schedule and GitHub failure cases. Owner visual
+review remains open.
+
 # Launcher and native thread cards
 
 On M1 Pro, all 191 Rust tests passed. Formatting, strict Clippy and rustdoc

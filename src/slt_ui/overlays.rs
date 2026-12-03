@@ -86,6 +86,7 @@ pub(super) fn draw_help(ctx: &mut Context, help: &mut Help, composer: bool) {
                     .max_h(height.saturating_sub(4).max(1))
                     .col(|ctx| {
                         for (keys, action) in [
+                            ("? / F8", "Help (F8 while typing)"),
                             ("F1 / Ctrl+P", "Actions"),
                             ("Ctrl+F", "Switch conversations"),
                             ("F2 / F3", "Needs you / Browse"),

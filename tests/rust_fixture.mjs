@@ -3,7 +3,7 @@
 // It runs the REAL companion admission, T3 projection, stream reducer and host
 // journal. Only native HTTP/RPC endpoints are replaced; no T3 service is used.
 // Configure through a private --config host.json. Optional fixture fields:
-// { stateFile, logFile, dropAckOnce, rejectSend, ackDelayMs, shellPauseFile, disconnectAfterMs, unavailable, stream }.
+// { stateFile, logFile, dropAckOnce, rejectSend, ackDelayMs, shellPauseFile, disconnectAfterMs, unavailable, stream, scheduledTasks }.
 import { readFileSync, writeFileSync, appendFileSync, existsSync, realpathSync, renameSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { run } from '../adapter/main.mjs';
@@ -19,6 +19,13 @@ const optionDescriptors = [
   { id: 'serviceTier', type: 'select', label: 'Speed', options: [
     { id: 'standard', label: 'Standard' }, { id: 'fast', label: 'Fast' },
   ] },
+];
+const sampleScheduledTasks = [
+  { id: 'fixture-daily', title: 'Review fixture releases', enabled: true, projectId: 'project-a',
+    threadId: 'thread-a', schedule: { type: 'fixed_time', timeOfDay: '09:00' }, nextRunAt: '2030-01-02T09:00:00.000Z' },
+  { id: 'fixture-webhook', title: 'Process fixture webhook', enabled: true, projectId: 'project-empty',
+    threadId: null, schedule: { type: 'webhook', signature: null }, nextRunAt: null },
+  { id: 'fixture-disabled', title: 'Disabled fixture task', enabled: false },
 ];
 const serverConfig = {
   settings: { defaultModelSelection: selection, defaultRuntimeMode: 'approval-required',
@@ -250,19 +257,36 @@ export function createFixture(config, emit) {
       } else return new Response('{}', { status: 404 });
       return new Response(JSON.stringify(value), { headers: { 'content-type': 'application/json' } });
     },
-    connectSocket: async () => ({
-      call(tag, payload, callback) {
-        if (tag !== 'orchestration.subscribeThread') return { promise: native(tag, payload), cancel() {} };
-        log({ native: tag, payload });
-        const stream = { threadId: payload.threadId, callback };
-        streams.add(stream);
-        let finish;
-        const promise = new Promise(resolve => { finish = resolve; });
-        later(() => { if (streams.has(stream)) { callback({ kind: 'synchronized' }); streamAnswer(payload.threadId); } }, 1);
-        return { promise, cancel() { streams.delete(stream); finish(); } };
-      },
-      close() { streams.clear(); for (const timer of timers) clearTimeout(timer); timers.clear(); },
-    }),
+    connectSocket: async () => {
+      let scheduleSocket = false;
+      return {
+        call(tag, payload, callback) {
+          if (tag === 'scheduledTasks.subscribe') {
+            scheduleSocket = true;
+            log({ native: tag, payload });
+            if (options.scheduledTasks === false)
+              return { promise: Promise.reject(new Fault('unsupported', 'Unknown fixture RPC.')), cancel() {} };
+            const tasks = options.scheduledTasks === true ? sampleScheduledTasks : options.scheduledTasks ?? [];
+            let finish;
+            const promise = new Promise(resolve => { finish = resolve; });
+            const timer = later(() => callback({ tasks }), 1);
+            return { promise, cancel() { clearTimeout(timer); timers.delete(timer); finish(); } };
+          }
+          if (tag !== 'orchestration.subscribeThread') return { promise: native(tag, payload), cancel() {} };
+          log({ native: tag, payload });
+          const stream = { threadId: payload.threadId, callback };
+          streams.add(stream);
+          let finish;
+          const promise = new Promise(resolve => { finish = resolve; });
+          later(() => { if (streams.has(stream)) { callback({ kind: 'synchronized' }); streamAnswer(payload.threadId); } }, 1);
+          return { promise, cancel() { streams.delete(stream); finish(); } };
+        },
+        close() {
+          if (scheduleSocket) return;
+          streams.clear(); for (const timer of timers) clearTimeout(timer); timers.clear();
+        },
+      };
+    },
   });
   if (options.disconnectAfterMs) later(() => process.exit(75), options.disconnectAfterMs);
   return backend;

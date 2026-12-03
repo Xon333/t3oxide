@@ -24,7 +24,9 @@ The reduced client is based on adopted Rust/SLT main `4543e73`, preserving the s
 | `src/ui.rs` | Frame data and measured transcript geometry shared by the controller and SLT. |
 | `adapter/` | Existing verified native integration, bounded source projection and durable host receipts. |
 
-An unattached conversation pane opens the launcher. It projects hubs, pins, active agents and actionable work from loaded shell metadata. It refreshes the first metadata page once per minute while visible. Browse and Switch can also open ordinary threads.
+An unattached conversation pane opens the launcher. It projects hubs, pins, active agents and native requests from loaded shell metadata. A separate bounded worker reads GitHub review requests, failed CI and recent merges through the authenticated CLI. Each category retains its last successful snapshot in memory. An optional companion-v1 `scheduled-tasks` read takes the first native `scheduledTasks.subscribe` list and closes the stream. Each profile reports its own readiness.
+
+The launcher and Scratchpad float share a revisioned draft in the client state. A conflicting save keeps the exact edit as a local backlog entry. Local capture appends a note and clears only its matching draft revision in the same transaction. Thread jumps use the existing source checks and Rex placement. The visible launcher refreshes the first metadata page once a minute.
 
 A writable pane owns one active conversation, its editor and its T3 subscription. Browse combines pinned hubs, Needs you and project groups. The native question queue and revision-bound form open on demand. The tab, split and float layout lives in Rex.
 

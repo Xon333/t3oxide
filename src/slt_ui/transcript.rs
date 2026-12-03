@@ -548,7 +548,10 @@ fn card_input_for_frame<'a, 'b>(
     let mouse = ctx.events().find_map(|event| match event {
         slt::Event::Mouse(mouse)
             if mouse.kind == slt::MouseKind::Down(slt::MouseButton::Left)
-                && mouse.modifiers == KeyModifiers::NONE =>
+                && mouse.modifiers == KeyModifiers::NONE
+                && !ctx
+                    .measured_rect(super::COMPLETION_PANEL)
+                    .is_some_and(|rect| rect.contains(mouse.x, mouse.y)) =>
         {
             Some((mouse.x, mouse.y))
         }
@@ -659,9 +662,7 @@ fn draw_card(
         ui::CardKind::Diff => "Diff",
     };
     let mut title = if !row.tools.is_empty() {
-        let count = row.tools.len();
-        let noun = if count == 1 { "event" } else { "events" };
-        format!("{count} tool {noun}")
+        format!("{} ⚒", row.tools.len())
     } else {
         kind.to_owned()
     };
@@ -704,7 +705,12 @@ fn draw_card(
                 header = header.content_bg(theme.selected_bg);
             }
             header.row(|ctx| {
-                ctx.text(title).bold().truncate().grow(1);
+                let heading = ctx.text(title).truncate().grow(1);
+                if collapsed_tools {
+                    heading.fg(theme.text_dim).dim();
+                } else {
+                    heading.bold();
+                }
                 if row.can_toggle() {
                     let label = match (!row.tools.is_empty(), row.expanded) {
                         (_, true) => "Fold",
@@ -921,7 +927,7 @@ mod tests {
             card("second", ui::CardKind::Tool, "source", "run", None),
         ]);
         transcript.backend.assert_contains("Cards · Enter/e");
-        transcript.backend.assert_contains("2 tool events");
+        transcript.backend.assert_contains("2 ⚒");
         transcript.backend.assert_contains("first short summary");
         transcript.backend.assert_not_contains("second full body");
         assert_eq!(
@@ -951,7 +957,7 @@ mod tests {
             .expect("visible fold control");
         transcript.frame(EventBuilder::new().click(x, y).build(), false);
         transcript.settle();
-        transcript.backend.assert_contains("2 tool events");
+        transcript.backend.assert_contains("2 ⚒");
         transcript.backend.assert_not_contains("second full body");
     }
 

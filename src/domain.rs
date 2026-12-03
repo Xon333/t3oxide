@@ -39,6 +39,117 @@ pub(crate) fn thread_key(profile: usize, thread: &str) -> String {
     format!("{profile}\0{thread}")
 }
 
+/// Enabled T3 task projected for display. Native scheduling stays on the server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduledTask {
+    pub id: String,
+    pub title: String,
+    pub project_id: String,
+    pub thread_id: Option<String>,
+    pub schedule_kind: String,
+    pub next_run_at: Option<OffsetDateTime>,
+    pub blocked: bool,
+}
+
+/// The last read state for a profile's scheduled tasks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ScheduledTaskStatus {
+    #[default]
+    Pending,
+    Ready,
+    Unsupported,
+    Unavailable,
+}
+
+/// Bounded task data for one verified environment. Unavailable feeds can retain stale rows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScheduledTaskFeed {
+    pub status: ScheduledTaskStatus,
+    pub tasks: Vec<ScheduledTask>,
+    pub total_count: u32,
+    pub more: bool,
+}
+
+impl ScheduledTaskFeed {
+    pub(crate) fn parse(value: &Value) -> Result<Self> {
+        let rows = value["tasks"]
+            .as_array()
+            .context("Missing scheduled tasks")?;
+        ensure!(
+            rows.len() <= 100 && serde_json::to_vec(rows)?.len() <= 64 * 1024,
+            "Scheduled tasks exceed their bounds"
+        );
+        let more = value["more"]
+            .as_bool()
+            .context("Missing scheduled task completeness")?;
+        let total_count: u32 = value["totalCount"]
+            .as_u64()
+            .context("Missing enabled schedule count")?
+            .try_into()?;
+        ensure!(
+            total_count as usize >= rows.len() && more == (total_count as usize > rows.len()),
+            "Inconsistent enabled schedule count"
+        );
+        let mut ids = HashSet::new();
+        let mut tasks = Vec::with_capacity(rows.len());
+        for row in rows {
+            let id = string(row, "id");
+            let title = string(row, "title");
+            let project_id = string(row, "projectId");
+            let schedule_kind = string(row, "scheduleKind");
+            ensure!(
+                valid_id(&id)
+                    && !id.trim().is_empty()
+                    && valid_id(&project_id)
+                    && !project_id.trim().is_empty()
+                    && ids.insert(id.clone())
+                    && !title.trim().is_empty()
+                    && title.len() <= 512
+                    && !title.chars().any(char::is_control)
+                    && schedule_kind.len() <= 32
+                    && schedule_kind.starts_with(|c: char| c.is_ascii_lowercase())
+                    && schedule_kind
+                        .bytes()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_'),
+                "Invalid or duplicate scheduled task fields"
+            );
+            let thread_id = match row.get("threadId") {
+                Some(Value::Null) => None,
+                Some(Value::String(id)) if valid_id(id) && !id.trim().is_empty() => {
+                    Some(id.clone())
+                }
+                _ => bail!("Invalid scheduled task thread identity"),
+            };
+            let next_run_at = match row.get("nextRunAt") {
+                Some(Value::Null) => None,
+                Some(Value::String(value)) if value.len() <= 64 => Some(
+                    OffsetDateTime::parse(value, &Rfc3339)
+                        .context("Invalid scheduled task next-run time")?,
+                ),
+                _ => bail!("Invalid scheduled task next-run time"),
+            };
+            let blocked = row["blocked"]
+                .as_bool()
+                .context("Missing scheduled task policy state")?;
+            tasks.push(ScheduledTask {
+                id,
+                title,
+                project_id,
+                thread_id,
+                schedule_kind,
+                next_run_at,
+                blocked,
+            });
+        }
+        Ok(Self {
+            status: ScheduledTaskStatus::Ready,
+            tasks,
+            total_count,
+            more,
+        })
+    }
+}
+
 /// Fleet's configured hub names, resolved against the native pin shelf.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct HubRouting {
@@ -1070,6 +1181,48 @@ mod tests {
     use serde_json::json;
     fn thread(profile: usize, id: &str, parent: Option<&str>) -> Thread {
         Thread::parse(profile,json!({"id":id,"title":id,"lineage":{"parentThreadId":parent,"relationshipToParent":parent.map(|_|"subagent")},"inbox":{"settled":false}})).unwrap()
+    }
+
+    #[test]
+    fn scheduled_tasks_decode_nullable_times_and_require_native_metadata() {
+        let task = json!({
+            "id": "task", "title": "Review releases", "projectId": "project",
+            "threadId": "hub-thread", "scheduleKind": "fixed_time",
+            "nextRunAt": "2030-01-02T09:00:00.000Z", "blocked": false,
+        });
+        let page = json!({"tasks": [task.clone()], "totalCount": 3, "more": true});
+        let feed = ScheduledTaskFeed::parse(&page).unwrap();
+        assert_eq!(feed.status, ScheduledTaskStatus::Ready);
+        assert!(feed.more);
+        assert_eq!(feed.total_count, 3);
+        assert_eq!(feed.tasks[0].next_run_at.unwrap().hour(), 9);
+        assert_eq!(feed.tasks[0].thread_id.as_deref(), Some("hub-thread"));
+
+        let mut webhook = task.clone();
+        webhook["scheduleKind"] = json!("webhook");
+        webhook["nextRunAt"] = Value::Null;
+        webhook["threadId"] = Value::Null;
+        webhook["blocked"] = json!(true);
+        let feed =
+            ScheduledTaskFeed::parse(&json!({"tasks": [webhook], "totalCount": 1, "more": false}))
+                .unwrap();
+        assert!(feed.tasks[0].next_run_at.is_none());
+        assert!(feed.tasks[0].thread_id.is_none());
+        assert!(feed.tasks[0].blocked);
+
+        let mut missing = task.clone();
+        missing.as_object_mut().unwrap().remove("nextRunAt");
+        let mut invalid = task.clone();
+        invalid["nextRunAt"] = json!("2030-02-30T09:00:00Z");
+        for bad in [
+            json!({"tasks": [missing], "totalCount": 1, "more": false}),
+            json!({"tasks": [invalid], "totalCount": 1, "more": false}),
+            json!({"tasks": [task.clone(), task], "totalCount": 2, "more": false}),
+            json!({"tasks": []}),
+            json!({"tasks": vec![Value::Null; 101], "more": true}),
+        ] {
+            assert!(ScheduledTaskFeed::parse(&bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Terminal palette, built-in presets and local theme overrides.
 use anyhow::{Context as _, Result, anyhow, bail};
-use slt::{ButtonVariant, Color, Context, SyntaxPalette, Theme, WidgetColors};
+use slt::{Color, Context, SyntaxPalette, Theme, WidgetColors};
 use std::{collections::BTreeMap, path::Path, str::FromStr};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -118,7 +118,6 @@ fn preset(base: Theme) -> Theme {
 
 fn rex_native() -> Theme {
     // Let Rex supply the default canvas and resolve the ANSI foreground slots.
-    let raised = Color::Rgb(31, 34, 39);
     Theme::builder()
         .primary(Color::LightCyan)
         .secondary(Color::LightBlue)
@@ -133,9 +132,9 @@ fn rex_native() -> Theme {
         .selected_bg(Color::Reset)
         .selected_fg(Color::Reset)
         .selection_bg(Color::DarkGray)
-        .surface(raised)
+        .surface(Color::Reset)
         .surface_hover(Color::Reset)
-        .surface_text(Color::LightWhite)
+        .surface_text(Color::Reset)
         .syntax(SyntaxPalette {
             keyword: Color::Magenta,
             string: Color::Green,
@@ -150,27 +149,15 @@ fn rex_native() -> Theme {
         .build()
 }
 
+/// Draw a compact, focusable action on the current terminal canvas.
 pub(crate) fn surface_button(ctx: &mut Context, label: &str, color: Color) -> bool {
-    let theme = *ctx.theme();
-    let button = ctx.button(label);
     let colors = WidgetColors {
-        bg: Some(if theme.selected_bg == Color::Reset {
-            theme.bg
-        } else {
-            theme.surface
-        }),
-        fg: Some(if button.hovered {
-            theme.selected_fg
-        } else {
-            color
-        }),
-        accent: Some(theme.surface_hover),
+        bg: Some(ctx.theme().bg),
+        fg: Some(color),
+        accent: Some(ctx.theme().text),
         ..WidgetColors::default()
     };
-    button
-        .variant(ButtonVariant::Primary)
-        .colors(&colors)
-        .clicked
+    ctx.button(label).colors(&colors).clicked
 }
 
 fn custom(path: &Path) -> Result<Theme> {

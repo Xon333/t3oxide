@@ -77,9 +77,10 @@ impl App {
                             )
                             .ok()
                         })
-                        .map(|at| {
-                            let at = at.to_offset(time::UtcOffset::UTC);
-                            format!("{:02}:{:02}Z", at.hour(), at.minute())
+                        .and_then(|at| {
+                            let offset = time::UtcOffset::local_offset_at(at).ok()?;
+                            let local = at.checked_to_offset(offset)?;
+                            Some(format!("{:02}:{:02}", local.hour(), local.minute()))
                         }),
                     text,
                     revision,

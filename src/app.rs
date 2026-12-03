@@ -1,6 +1,7 @@
 //! One event-driven client workspace. Background reads never acquire mutation
 //! authority; every write is journaled before it reaches the adapter.
 mod actions;
+mod dashboard;
 #[cfg(test)]
 mod lifecycle_tests;
 mod native;
@@ -15,7 +16,10 @@ mod workspace;
 use crate::{
     cli::Args,
     config::Environment,
-    domain::{self, Thread, ThreadPage, array, flag, plain, string},
+    domain::{
+        self, ScheduledTaskFeed, ScheduledTaskStatus, Thread, ThreadPage, array, flag, plain,
+        string,
+    },
     operation::Mutation,
     projection::Projection,
     rex::{self, PaneView},
@@ -69,6 +73,10 @@ pub(super) enum Background {
         append: bool,
         result: Result<Value, String>,
     },
+    ScheduledTasks {
+        profile: usize,
+        result: Result<ScheduledTaskFeed, ScheduledTaskStatus>,
+    },
     Opened {
         generation: u64,
         connection: Result<(Connection, Value), String>,
@@ -95,6 +103,7 @@ pub(super) enum Background {
     },
     RexOpened(Result<(), String>),
     TerminalClosed,
+    GithubReady,
     Saved {
         key: ThreadIdentity,
         version: u64,
@@ -287,6 +296,9 @@ pub(super) struct Host {
     refresh_loaded: bool,
     projects: Vec<Value>,
     projects_more: bool,
+    schedule: ScheduledTaskFeed,
+    schedule_requested_at: Option<Instant>,
+    schedule_loading: bool,
 }
 pub(super) type DraftCache = Arc<Mutex<HashMap<ThreadIdentity, (u64, String)>>>;
 
@@ -348,6 +360,7 @@ pub struct App {
     pub(super) form_save_at: Option<Instant>,
     pub(super) draft_error: String,
     pub(super) draft_lease: Option<Arc<StateLease>>,
+    scratchpad: crate::scratchpad::Session,
     rex_pool: Pool,
     hubs: domain::HubRouting,
     companion_started: bool,
@@ -437,6 +450,7 @@ impl App {
             draft_lease: None,
             rex_pool: Pool::new(1, 4),
             hubs,
+            scratchpad: Default::default(),
             companion_started: false,
             recents: VecDeque::new(),
             return_positions: HashMap::new(),
@@ -727,6 +741,14 @@ impl App {
                 } else {
                     self.filter.clone()
                 };
+                if !append
+                    && !search
+                    && self.lane == "Browse"
+                    && query.is_empty()
+                    && !self.hosts[profile].schedule_loading
+                {
+                    self.hosts[profile].schedule_requested_at = None;
+                }
                 self.refresh_profile(profile, append, native_search, query, false)?;
             }
         }
@@ -788,20 +810,58 @@ impl App {
             json!([])
         };
         let tx = self.tx.clone();
+        let load_schedule = browse_priority
+            && !navigation_pins_only
+            && !append
+            && !refresh_loaded
+            && query.is_empty()
+            && self.active.is_none()
+            && !host.schedule_loading
+            && host
+                .schedule_requested_at
+                .is_none_or(|at| at.elapsed() >= Duration::from_secs(45));
         host.request = Some((append, search, query.clone(), refresh_loaded));
-        let task=self.metadata_pool.submit(move||{
-            let result=(||->Result<Value>{let c=Connection::start(env)?;let result=(||{
-                c.hello()?;
-                let mut value=c.request("list",json!({"query":if search{query.clone()}else{String::new()},"serverSearch":search,"limit":200,"cursor":cursor,"lifecycle":"all","grouped":false,"includeChildren":true,"navigationPinsOnly":navigation_pins_only,"browsePriority":browse_priority,"dashboardPriority":browse_priority && !navigation_pins_only,"browseHubs":hubs,"includeThreadId":include_thread}),None)?;
-                value["_clientQuery"]=json!(if search{query}else{String::new()});
-                value["_clientBrowsePriority"]=json!(browse_priority);Ok(value)
-            })();c.close();result})();
-            let _=tx.send(Background::Page{profile,generation,append,result:result.map_err(|e|e.to_string())});
+        let task = self.metadata_pool.submit(move || {
+            let connection = Connection::start(env).and_then(|connection| {
+                let hello = connection.hello()?;
+                Ok((connection, hello))
+            });
+            let result = connection.as_ref().map_err(ToString::to_string).and_then(|(c, _)| {
+                let query = if search { query.as_str() } else { "" };
+                let fields = json!({
+                    "query": query, "serverSearch": search, "limit": 200, "cursor": cursor,
+                    "lifecycle": "all", "grouped": false, "includeChildren": true,
+                    "navigationPinsOnly": navigation_pins_only, "browsePriority": browse_priority,
+                    "dashboardPriority": browse_priority && !navigation_pins_only,
+                    "browseHubs": hubs, "includeThreadId": include_thread,
+                });
+                let mut value = c.request("list", fields, None).map_err(|error| error.to_string())?;
+                value["_clientQuery"] = json!(query);
+                value["_clientBrowsePriority"] = json!(browse_priority);
+                Ok(value)
+            });
+            let _ = tx.send(Background::Page {
+                profile,
+                generation,
+                append,
+                result,
+            });
+            if load_schedule {
+                let result = match &connection {
+                    Ok((c, hello)) => native::read_scheduled_tasks(c, hello),
+                    Err(_) => Err(ScheduledTaskStatus::Unavailable),
+                };
+                let _ = tx.send(Background::ScheduledTasks { profile, result });
+            }
         });
         if let Err(e) = task {
             host.loading = false;
             host.error = e.to_string();
             return Err(e);
+        }
+        if load_schedule {
+            host.schedule_loading = true;
+            host.schedule_requested_at = Some(Instant::now());
         }
         Ok(())
     }
@@ -1080,6 +1140,7 @@ impl App {
         match event {
             Background::RexOpened(result) => result.map_err(anyhow::Error::msg)?,
             Background::TerminalClosed => self.quit = true,
+            Background::GithubReady => {}
             Background::Saved {
                 key,
                 version,
@@ -1093,6 +1154,20 @@ impl App {
                             self.error(e);
                         }
                     }
+                }
+            }
+            Background::ScheduledTasks { profile, result } => {
+                let host = &mut self.hosts[profile];
+                host.schedule_loading = false;
+                match result {
+                    Ok(feed) => host.schedule = feed,
+                    Err(ScheduledTaskStatus::Unsupported) => {
+                        host.schedule = ScheduledTaskFeed {
+                            status: ScheduledTaskStatus::Unsupported,
+                            ..ScheduledTaskFeed::default()
+                        };
+                    }
+                    Err(status) => host.schedule.status = status,
                 }
             }
             Background::Page {

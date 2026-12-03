@@ -4,6 +4,7 @@
 mod dashboard;
 mod navigation;
 mod overlays;
+pub(crate) mod scratchpad;
 mod transcript;
 
 use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES};
@@ -14,8 +15,8 @@ use crate::{
 };
 use serde_json::Value;
 use slt::{
-    Border, BorderSides, Context, KeyCode, KeyModifiers, ListState, ScrollState, SpinnerState,
-    TextareaState,
+    Anchor, Border, BorderSides, Context, KeyCode, KeyModifiers, ListState, ScrollState,
+    SpinnerState, TextareaState,
 };
 use std::collections::HashMap;
 use unicode_segmentation::UnicodeSegmentation;
@@ -27,6 +28,7 @@ const TRANSCRIPT_INSET: u32 = 4;
 const MESSAGE_INSET: u32 = 2;
 const CARD_RIGHT_PADDING: u32 = 1;
 const MESSAGE_WIDTH: u32 = 86;
+const COMPLETION_PANEL: &str = "t3oxide.composer-completion";
 
 /// Source-qualified native question; reports and diagrams are supporting content only.
 #[derive(Clone, Debug, Default)]
@@ -61,6 +63,8 @@ pub enum Action {
     ModalSubmit,
     CloseModal,
     CopyId,
+    Scratchpad(crate::scratchpad::Intent),
+    QueueDetail(String, String),
 }
 
 /// Presentation state survives mode switches; native and durable state stays elsewhere.
@@ -78,6 +82,8 @@ pub struct SurfaceState {
     pub program_status: Option<::slt::ProgramStatus>,
     navigation: navigation::State,
     dashboard: dashboard::State,
+    pub(crate) queue: ui::DashboardQueue,
+    pub(crate) scratchpad: scratchpad::Surface,
     cards: transcript::CardState,
     pub browse_open: bool,
     pub details_open: bool,
@@ -104,7 +110,7 @@ pub struct SurfaceState {
     pub(crate) transcript_layout: Option<ui::TranscriptLayout>,
     pub(crate) transcript_jump: Option<(String, String, usize)>,
     controller_scroll: Option<(usize, bool)>,
-    viewport: Option<(u32, u32, u32, u32, bool)>,
+    viewport: Option<(u32, u32, u32, bool)>,
     focused_control: Option<String>,
     restore_modal_focus: bool,
     overlay_open: bool,
@@ -225,18 +231,7 @@ pub fn draw(
     let conversation_height =
         height.saturating_sub(3 + u32::from(height >= 12) + u32::from(!view.notice.is_empty()));
     let rows = editor_rows(&mut state.composer, conversation_height);
-    let completion_rows = if state.command_open {
-        completion_indices(
-            &state.composer.value(),
-            state.command_escape.as_deref(),
-            state.action_context,
-        )
-        .len()
-        .min(4) as u32
-    } else {
-        0
-    };
-    let geometry = (width, height, rows, completion_rows, state.navigator_shown);
+    let geometry = (width, height, rows, state.navigator_shown);
     let resized = state
         .viewport
         .replace(geometry)
@@ -262,6 +257,14 @@ pub fn draw(
         let layout = ctx.container().w(width).h(height).bg(background);
         layout.col(|ctx| {
             match state.pane {
+                PaneView::Scratchpad => {
+                    let intents = scratchpad::draw_dedicated(ctx, &mut state.scratchpad);
+                    actions.extend(intents.into_iter().map(Action::Scratchpad));
+                }
+                PaneView::Conversation if dashboard && state.scratchpad.expanded() => {
+                    let intents = scratchpad::draw_dedicated(ctx, &mut state.scratchpad);
+                    actions.extend(intents.into_iter().map(Action::Scratchpad));
+                }
                 PaneView::Conversation if dashboard => {
                     dashboard::draw(ctx, view, state, &mut actions);
                 }
@@ -315,7 +318,11 @@ pub fn draw(
                         // Keep the footer fixed while a full-width notice appears or clears.
                         ctx.row(|ctx| {
                             if state.navigator_shown {
-                                ctx.container().w(sidebar_width(width)).h(1).col(|_| {});
+                                ctx.container().w(sidebar_width(width)).h(1).row(|ctx| {
+                                    if control(ctx, "?") {
+                                        actions.push(Action::Command("help".into()));
+                                    }
+                                });
                             }
                             draw_composer_footer(ctx, view, composer, state, &mut actions);
                         });
@@ -327,6 +334,9 @@ pub fn draw(
             }
         });
     });
+    if has_composer && !overlay && !state.help.is_open() {
+        draw_completion(ctx, state, rows, !view.notice.is_empty(), &mut actions);
+    }
     if showing_help {
         overlays::draw_help(ctx, &mut state.help, has_composer);
     } else if let Some(modal) = modal {
@@ -464,11 +474,12 @@ fn control(ctx: &mut Context, label: &str) -> bool {
 fn choice_row(ctx: &mut Context, key: &str, label: &str, width: u32, selected: bool) -> bool {
     let theme = *ctx.theme();
     choice_row_content(ctx, key, width, selected, |ctx| {
-        ctx.text(label).truncate().grow(1).fg(if selected {
-            theme.selected_fg
+        let label = ctx.text(label).truncate().grow(1);
+        if selected {
+            label.fg(theme.selected_fg);
         } else {
-            theme.text
-        });
+            label.fg(theme.text_dim).dim();
+        }
     })
 }
 
@@ -486,8 +497,7 @@ fn choice_row_content(
         .group(key)
         .h(1)
         .w(width.max(1))
-        .hover_bg(theme.surface_hover)
-        .hover_fg(theme.primary);
+        .hover_bg(theme.surface_hover);
     if selected {
         row = row.bg(theme.selected_bg);
     }
@@ -533,38 +543,6 @@ fn draw_composer(
     rows: u32,
     actions: &mut Vec<Action>,
 ) {
-    let indices = if state.command_open {
-        completion_indices(
-            &state.composer.value(),
-            state.command_escape.as_deref(),
-            state.action_context,
-        )
-    } else {
-        Vec::new()
-    };
-    if !indices.is_empty() {
-        let width = pane_width(ctx.width(), state);
-        for (position, index) in indices
-            .iter()
-            .enumerate()
-            .skip(state.command_selected.saturating_sub(3))
-            .take(4)
-        {
-            let action = &domain::ACTIONS[*index];
-            let label = format!("/{}  {}", action.name, action.label);
-            if choice_row(
-                ctx,
-                action.name,
-                &label,
-                width,
-                position == state.command_selected,
-            ) {
-                actions.push(Action::Command(action.name.into()));
-                state.command_escape = Some(state.composer.value());
-                state.command_open = false;
-            }
-        }
-    }
     let focused = ctx.register_focusable_named("composer");
     let typed_slash = ctx
         .key_presses_when(focused)
@@ -594,6 +572,55 @@ fn draw_composer(
         });
 }
 
+fn draw_completion(
+    ctx: &mut Context,
+    state: &mut SurfaceState,
+    editor_rows: u32,
+    notice: bool,
+    actions: &mut Vec<Action>,
+) {
+    if !state.command_open {
+        return;
+    }
+    let indices = completion_indices(
+        &state.composer.value(),
+        state.command_escape.as_deref(),
+        state.action_context,
+    );
+    // Cover the top border, leaving the editable rows and footer visible.
+    let bottom = editor_rows + 2 + u32::from(notice);
+    let limit = ctx.height().saturating_sub(bottom + 1).min(4) as usize;
+    if indices.is_empty() || limit == 0 {
+        return;
+    }
+    let selected = state.command_selected.min(indices.len() - 1);
+    let width = pane_width(ctx.width(), state);
+    let x = ctx.width().saturating_sub(width);
+    let background = ctx.theme().bg;
+    ctx.overlay_at_offset(Anchor::BottomLeft, x as i32, bottom as i32, |ctx| {
+        ctx.group(COMPLETION_PANEL)
+            .w(width)
+            .bg(background)
+            .col(|ctx| {
+                for (position, &index) in indices
+                    .iter()
+                    .enumerate()
+                    .skip(selected.saturating_sub(limit - 1))
+                    .take(limit)
+                {
+                    let action = &domain::ACTIONS[index];
+                    let label = format!("/{}  {}", action.name, action.label);
+                    if choice_row(ctx, action.name, &label, width, position == selected) {
+                        actions.push(Action::Command(action.name.into()));
+                        state.command_escape = Some(state.composer.value());
+                        state.command_open = false;
+                        ctx.request_frame();
+                    }
+                }
+            });
+    });
+}
+
 fn draw_composer_footer(
     ctx: &mut Context,
     view: &ui::View,
@@ -610,6 +637,7 @@ fn draw_composer_footer(
     let stop = running || state.action_context.running;
     let show_send_hint = !stop && !text.is_empty() && width >= 41 && view.requests == 0;
     let reserved = 1
+        + usize::from(!state.navigator_shown) * chip_width("?")
         + usize::from(running) * 2
         + usize::from(view.requests > 0) * chip_width("Needs you")
         + usize::from(view.pending > 0) * chip_width("Recovery")
@@ -631,6 +659,9 @@ fn draw_composer_footer(
             actions.push(Action::Command("recover".into()));
         }
         ctx.spacer();
+        if !state.navigator_shown && control(ctx, "?") {
+            actions.push(Action::Command("help".into()));
+        }
         if stop {
             ctx.register_focusable_named("stop");
             if surface_button(ctx, "Stop", theme.error) {
@@ -643,8 +674,8 @@ fn draw_composer_footer(
 }
 
 fn chip_width(label: &str) -> usize {
-    // SLT's filled button adds a space on each side, plus one layout gap.
-    label.width() + 3
+    // SLT adds brackets and spaces, plus one layout gap.
+    label.width() + 5
 }
 
 fn draw_composer_settings(
@@ -785,6 +816,7 @@ fn composer_keys(
     }
     for index in consumed {
         ctx.consume_event(index);
+        ctx.request_frame();
     }
 }
 
@@ -816,6 +848,7 @@ fn global_actions(
             _ if showing_help => continue,
             KeyCode::Char('?')
                 if matches!(key.modifiers, KeyModifiers::NONE | KeyModifiers::SHIFT)
+                    && !state.scratchpad.editor_focused(ctx)
                     && !matches!(ctx.focused_name(), Some("composer" | "modal-editor")) =>
             {
                 state.show_help();
@@ -1428,8 +1461,8 @@ pub(crate) mod tests {
             for label in ["Browse", "Actions", QUILL, "Model", "retained draft"] {
                 backend.assert_contains(label);
             }
-            backend.assert_contains(" Model ");
-            backend.assert_not_contains("[ Model ]");
+            backend.assert_contains("[ Model ]");
+            backend.assert_contains("[ ? ]");
             backend.assert_not_contains("Stop");
             assert_eq!(state.navigator_shown, width >= 65);
             let (x, y) = backend
@@ -1646,6 +1679,13 @@ pub(crate) mod tests {
                     });
                 }
                 let rect = rect.expect("overlay has settled geometry");
+                if title == "Actions" {
+                    for (label, muted) in [("First choice", false), ("Second choice", true)] {
+                        let (x, y) = backend.find_text(label).expect("picker choice visible");
+                        let style = backend.buffer().get(x, y).style;
+                        assert_eq!(style.modifiers.contains(slt::Modifiers::DIM), muted);
+                    }
+                }
                 if title == "Confirm change" && width == 120 {
                     assert!(rect.width < 40, "short confirmation should fit its content");
                 }

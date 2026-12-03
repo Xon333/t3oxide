@@ -36,6 +36,28 @@ pub struct View {
     pub pending: usize,
 }
 
+/// A read-only queue row, keyed by its native URL or source-qualified schedule ID.
+#[derive(Clone, Debug)]
+pub(crate) struct QueueRow {
+    pub key: String,
+    pub title: String,
+    pub meta: String,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct DashboardQueue {
+    pub reviews: Vec<QueueRow>,
+    pub failures: Vec<QueueRow>,
+    pub merged: Vec<QueueRow>,
+    pub schedules: Vec<QueueRow>,
+    pub review_count: Option<u64>,
+    pub merged_known: bool,
+    pub github_status: String,
+    pub schedule_count: Option<usize>,
+    pub schedules_status: String,
+}
+
 /// Stable source shared by conversation tabs and actual human requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Source {

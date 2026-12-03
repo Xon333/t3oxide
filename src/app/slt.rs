@@ -50,7 +50,7 @@ impl App {
     pub(super) fn run_slt(mut self) -> Result<()> {
         if matches!(
             self.args.rex_view,
-            PaneView::Conversation | PaneView::Browse
+            PaneView::Conversation | PaneView::Browse | PaneView::Scratchpad
         ) {
             self.refresh(false, false)?;
         }
@@ -103,19 +103,25 @@ impl App {
                 .idle_redraw(false)
                 .max_fps(60);
             let dashboard_interval = Duration::from_secs(60);
+            let repo = std::env::var_os("T3OXIDE_GITHUB_REPO")
+                .map(|value| value.to_string_lossy().into_owned());
+            let mut github = crate::github_queue::GithubQueue::new(
+                repo.as_deref().filter(|value| !value.is_empty()),
+            );
+            let mut schedules_changed = true;
+            let mut next_github_refresh = Instant::now();
             let mut next_dashboard_refresh = Instant::now() + dashboard_interval;
             let session = runtime.block_on(async {
                 let run =
                     ::slt::run_async_with(config, move |ui, events: &mut Vec<Background>| {
                         let app = controller.app();
+                        schedules_changed |= events
+                            .iter()
+                            .any(|e| matches!(e, Background::ScheduledTasks { .. }));
                         for event in events.drain(..) {
                             if let Err(error) = app.handle(event) {
                                 app.error(error);
                             }
-                        }
-                        if app.quit {
-                            ui.quit();
-                            return;
                         }
                         if app
                             .save_at
@@ -146,15 +152,63 @@ impl App {
                             state
                         });
                         let mut surface = std::mem::take(state.get_mut(ui));
-                        if app.args.rex_view == PaneView::Conversation
-                            && app.active.is_none()
+                        if app.quit {
+                            ui.quit();
+                            return;
+                        }
+                        // Keep the draft in the controller between frames so teardown can flush
+                        // the last edit even if the terminal closes without another callback.
+                        std::mem::swap(&mut surface.scratchpad.session, &mut app.scratchpad);
+                        let launcher = matches!(
+                            app.args.rex_view,
+                            PaneView::Conversation | PaneView::Scratchpad
+                        ) && app.active.is_none()
                             && app.lane == "Browse"
                             && app.filter.is_empty()
                             && !app.server_search
                             && app.dialog.is_none()
                             && !surface.browse_open
-                            && !surface.attention_mode
-                        {
+                            && !surface.attention_mode;
+                        if launcher {
+                            surface.scratchpad.float_available = rex::is_available();
+                            if let Ok(Some(delay)) = surface
+                                .scratchpad
+                                .tick(&app.state)
+                                .map_err(|error| app.error(error))
+                            {
+                                ui.request_frame_after(delay);
+                            }
+                            if std::mem::take(&mut schedules_changed) {
+                                app.update_dashboard_schedules(&mut surface.queue);
+                            }
+                            match &mut github {
+                                Ok(queue) => {
+                                    if queue.poll() {
+                                        surface.queue.update_github(queue);
+                                    }
+                                    if Instant::now() >= next_github_refresh
+                                        && !queue.is_refreshing()
+                                    {
+                                        let tx = app.tx.clone();
+                                        let started = queue.refresh(move || {
+                                            let _ = tx.send(Background::GithubReady);
+                                        });
+                                        if !started {
+                                            surface.queue.update_github(queue);
+                                        } else if surface.queue.review_count.is_none() {
+                                            surface.queue.github_status = "Checking GitHub…".into();
+                                        }
+                                        next_github_refresh = Instant::now() + dashboard_interval;
+                                    }
+                                    if !queue.is_refreshing() {
+                                        ui.request_frame_after(
+                                            next_github_refresh
+                                                .saturating_duration_since(Instant::now()),
+                                        );
+                                    }
+                                }
+                                Err(error) => surface.queue.github_status = error.to_string(),
+                            }
                             let now = Instant::now();
                             if now >= next_dashboard_refresh {
                                 for profile in 0..app.hosts.len() {
@@ -205,6 +259,17 @@ impl App {
                             ui.request_frame();
                         }
                         for action in actions {
+                            if launcher
+                                && matches!(&action, Action::Command(name) if name == "refresh")
+                            {
+                                next_github_refresh = Instant::now();
+                            }
+                            if !matches!(&action, Action::Scratchpad(_))
+                                && let Err(error) = surface.scratchpad.flush(&app.state)
+                            {
+                                app.error(error);
+                                continue;
+                            }
                             if let Err(error) = app.surface_action(action, &mut surface) {
                                 app.error(error);
                             }
@@ -217,6 +282,7 @@ impl App {
                         if let Some(text) = app.clipboard_request.take() {
                             ui.copy_to_clipboard(text);
                         }
+                        std::mem::swap(&mut surface.scratchpad.session, &mut app.scratchpad);
                         *state.get_mut(ui) = surface;
                         if let Some(deadline) =
                             app.save_at.into_iter().chain(app.form_save_at).min()
@@ -279,6 +345,7 @@ impl App {
                 self.error(error);
             }
         };
+        let scratchpad = self.scratchpad.flush(&self.state);
         let form = self.preserve_open_form();
         let draft = self.flush_draft();
         let ui = self.save_ui();
@@ -289,6 +356,7 @@ impl App {
         if let Some(connection) = self.read_connection.take() {
             connection.close();
         }
+        scratchpad?;
         outcome?;
         form?;
         draft?;
@@ -761,7 +829,7 @@ impl App {
         self.command("activity")
     }
 
-    fn open_rex(
+    pub(super) fn open_rex(
         &mut self,
         source: Option<(usize, String)>,
         placement: Placement,
@@ -796,6 +864,7 @@ impl App {
                 PaneView::Browse => "Browse",
                 PaneView::Details => "Details",
                 PaneView::Activity => "Activity",
+                PaneView::Scratchpad => "Scratchpad",
             };
             let identity = source
                 .as_ref()
@@ -807,7 +876,7 @@ impl App {
         })
     }
 
-    fn open_selected_source(
+    pub(super) fn open_selected_source(
         &mut self,
         source: ui::Source,
         surface: &mut SurfaceState,
@@ -821,6 +890,15 @@ impl App {
                 Placement::Tab,
                 PaneView::Conversation,
             )
+        } else if self.args.rex_view == PaneView::Scratchpad {
+            // A standalone scratchpad has no Rex tab to open. Attach in this terminal.
+            surface.scratchpad.flush(&self.state)?;
+            self.args.rex_view = PaneView::Conversation;
+            let result = self.open(source.profile, source.thread);
+            if result.is_err() && self.active.is_none() {
+                self.args.rex_view = PaneView::Scratchpad;
+            }
+            result
         } else {
             self.open(source.profile, source.thread)
         }
@@ -1009,6 +1087,13 @@ impl App {
                     })
                     .context("Conversation list changed")?;
                 self.focus = Focus::Navigator;
+            }
+            Action::QueueDetail(title, text) => self.detail(title, text),
+            Action::Scratchpad(intent) => {
+                if let Some(intent) = surface.scratchpad.handle_local(intent, &self.state)? {
+                    surface.scratchpad.flush(&self.state)?;
+                    self.scratchpad_pointer(intent, surface)?;
+                }
             }
             Action::OpenSource(source) => self.open_selected_source(source, surface)?,
             Action::OpenThreadLink(link) => {

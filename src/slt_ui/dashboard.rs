@@ -9,6 +9,7 @@ const WIDE: u32 = 76;
 const MAX_WIDTH: u32 = 112;
 const GUTTER: u32 = 3;
 const PREVIEW_ROWS: usize = 3;
+const PIN_PAGE: usize = 6;
 const FOCUS: &str = "launcher-dashboard";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,6 +18,10 @@ enum Section {
     Pins,
     Active,
     Attention,
+    Reviews,
+    Failures,
+    Merged,
+    Schedules,
 }
 
 impl Section {
@@ -28,6 +33,10 @@ impl Section {
             Self::Pins => "Pins",
             Self::Active => "Active agents",
             Self::Attention => "Needs you",
+            Self::Reviews => "PRs waiting",
+            Self::Failures => "CI failures",
+            Self::Merged => "Recently merged",
+            Self::Schedules => "Schedules ON",
         }
     }
 
@@ -37,6 +46,8 @@ impl Section {
             Self::Pins => "pins",
             Self::Active => "agents",
             Self::Attention => "actions",
+            Self::Reviews | Self::Failures | Self::Merged => "PRs",
+            Self::Schedules => "schedules",
         }
     }
 }
@@ -48,7 +59,9 @@ type Target = (Section, Option<String>);
 #[derive(Debug, Default)]
 pub(super) struct State {
     selected: Option<Target>,
-    expanded: [bool; 4],
+    expanded: [bool; 8],
+    pin_page: usize,
+    merged_open: bool,
     top: usize,
     painted: Vec<(usize, usize, Target)>,
     geometry: Option<(u32, u32)>,
@@ -56,14 +69,22 @@ pub(super) struct State {
 
 impl SurfaceState {
     pub(crate) fn launcher_target(&self) -> Option<&str> {
-        self.dashboard.selected.as_ref()?.1.as_deref()
+        let (section, key) = self.dashboard.selected.as_ref()?;
+        Section::ALL
+            .contains(section)
+            .then_some(key.as_deref())
+            .flatten()
+            .filter(|key| !matches!(*key, "previous" | "next"))
     }
 }
 
 #[derive(Clone, Copy)]
 enum Content<'a> {
     Heading,
-    Empty(&'static str),
+    Empty(&'a str),
+    Queue(&'a ui::QueueRow),
+    Page(bool),
+    Drawer { count: usize, open: bool },
     Thread(&'a ui::ThreadView),
     Overflow { hidden: usize, expanded: bool },
 }
@@ -81,7 +102,12 @@ impl Entry<'_> {
         match self.content {
             Content::Heading | Content::Empty(_) => None,
             Content::Thread(row) => Some((self.section, Some(&row.key))),
-            Content::Overflow { .. } => Some((self.section, None)),
+            Content::Page(forward) => Some((
+                self.section,
+                Some(if forward { "next" } else { "previous" }),
+            )),
+            Content::Queue(row) => Some((self.section, Some(&row.key))),
+            Content::Drawer { .. } | Content::Overflow { .. } => Some((self.section, None)),
         }
     }
 
@@ -96,6 +122,7 @@ fn section_entries<'a>(
     rows: &[&'a ui::ThreadView],
     expanded: bool,
     keep: Option<&str>,
+    pin_page: usize,
 ) -> Vec<Entry<'a>> {
     if rows.is_empty() {
         return Vec::new();
@@ -116,11 +143,21 @@ fn section_entries<'a>(
     if hidden > 0 {
         entries.push(entry(Content::Overflow { hidden, expanded }));
         if expanded {
-            entries.extend(
-                rows[preview..]
-                    .iter()
-                    .map(|row| entry(Content::Thread(row))),
-            );
+            let remaining = &rows[preview..];
+            let visible = if section == Section::Pins {
+                let page = pin_page.min((remaining.len() - 1) / PIN_PAGE);
+                if page > 0 {
+                    entries.push(entry(Content::Page(false)));
+                }
+                let start = page * PIN_PAGE;
+                &remaining[start..(start + PIN_PAGE).min(remaining.len())]
+            } else {
+                remaining
+            };
+            entries.extend(visible.iter().map(|row| entry(Content::Thread(row))));
+            if section == Section::Pins && (pin_page + 1) * PIN_PAGE < remaining.len() {
+                entries.push(entry(Content::Page(true)));
+            }
         }
     }
     entries
@@ -131,11 +168,16 @@ fn layout<'a>(
     wide: bool,
     state: &State,
     empty_queue: &'static str,
+    queue: &'a ui::DashboardQueue,
 ) -> Vec<Line<'a>> {
     let selected = state.selected.as_ref().and_then(|(section, key)| {
         let key = key.as_deref()?;
         let preferred = *section as usize;
-        let contains = |index: usize| groups[index].iter().any(|row| row.key == key);
+        let contains = |index: usize| {
+            groups
+                .get(index)
+                .is_some_and(|group| group.iter().any(|row| row.key == key))
+        };
         let index = if contains(preferred) {
             preferred
         } else {
@@ -148,7 +190,13 @@ fn layout<'a>(
         let keep = selected
             .filter(|(selected_index, _)| *selected_index == index)
             .map(|(_, key)| key);
-        section_entries(section, &groups[index], state.expanded[index], keep)
+        section_entries(
+            section,
+            &groups[index],
+            state.expanded[index],
+            keep,
+            state.pin_page,
+        )
     });
     if attention.is_empty() {
         attention.extend(
@@ -157,6 +205,66 @@ fn layout<'a>(
                 content,
             }),
         );
+    }
+    for (section, rows) in [
+        (Section::Reviews, &queue.reviews),
+        (Section::Failures, &queue.failures),
+        (Section::Schedules, &queue.schedules),
+    ] {
+        if !rows.is_empty() {
+            attention.push(Entry {
+                section,
+                content: Content::Heading,
+            });
+            let expanded = state.expanded[section as usize];
+            let preview = PREVIEW_ROWS.min(rows.len());
+            attention.extend(rows[..preview].iter().map(|row| Entry {
+                section,
+                content: Content::Queue(row),
+            }));
+            if rows.len() > preview {
+                attention.push(Entry {
+                    section,
+                    content: Content::Overflow {
+                        hidden: rows.len() - preview,
+                        expanded,
+                    },
+                });
+                if expanded {
+                    attention.extend(rows[preview..].iter().map(|row| Entry {
+                        section,
+                        content: Content::Queue(row),
+                    }));
+                }
+            }
+        }
+        let status = match section {
+            Section::Reviews => &queue.github_status,
+            Section::Schedules => &queue.schedules_status,
+            _ => continue,
+        };
+        if !status.is_empty() {
+            attention.push(Entry {
+                section,
+                content: Content::Empty(status),
+            });
+        }
+    }
+    if queue.merged_known {
+        let section = Section::Merged;
+        attention.push(Entry {
+            section,
+            content: Content::Drawer {
+                count: queue.merged.len(),
+                open: state.merged_open,
+            },
+        });
+        if state.merged_open {
+            attention.extend(queue.merged.iter().map(|row| Entry {
+                section,
+                content: Content::Queue(row),
+            }));
+        }
     }
     let mut left = Vec::new();
     for section in [hubs, pins, active] {
@@ -193,6 +301,8 @@ pub(super) fn draw(
     state: &mut SurfaceState,
     actions: &mut Vec<Action>,
 ) {
+    let queue = &state.queue;
+    let scratchpad = &mut state.scratchpad;
     let state = &mut state.dashboard;
     let (width, height) = (ctx.width(), ctx.height());
     let inset = if width >= 40 { 2 } else { 0 };
@@ -204,14 +314,20 @@ pub(super) fn draw(
         content_width
     };
     let right_width = content_width.saturating_sub(left_width + GUTTER);
-    let footer_rows = if width < 32 && height >= 4 { 2 } else { 1 };
+    let footer_rows = if content_width < 39 && height >= 4 {
+        2
+    } else {
+        1
+    };
     let header_rows = if height >= 8 {
         3
     } else {
         2.min(height.saturating_sub(footer_rows))
     };
     let notice = !view.notice.is_empty() && height >= 10;
-    let page = height.saturating_sub(header_rows + footer_rows + u32::from(notice)) as usize;
+    let page = height.saturating_sub(
+        header_rows + footer_rows + super::scratchpad::MINI_HEIGHT + u32::from(notice),
+    ) as usize;
     let geometry = (width, height);
     let resized = state.geometry != Some(geometry);
 
@@ -232,11 +348,11 @@ pub(super) fn draw(
     let empty_queue = if view.loading {
         "Checking for actions…"
     } else if view.browse_incomplete {
-        "No loaded actions waiting"
+        "No loaded native requests"
     } else {
-        "No actions waiting"
+        "No native requests"
     };
-    let lines = layout(&groups, wide, state, empty_queue);
+    let lines = layout(&groups, wide, state, empty_queue, queue);
     let choices: Vec<_> = lines
         .iter()
         .enumerate()
@@ -274,7 +390,9 @@ pub(super) fn draw(
         let focused = ctx.register_focusable_named(FOCUS);
         ctx.register_focusable();
         let mut consumed = Vec::new();
-        for (index, key) in ctx.key_presses_when(!ctx.is_disabled()) {
+        for (index, key) in
+            ctx.key_presses_when(!ctx.is_disabled() && !scratchpad.editor_focused(ctx))
+        {
             let plain = key.modifiers == KeyModifiers::NONE;
             match key.code {
                 KeyCode::Char('/') if plain => actions.push(Action::Command("switch".into())),
@@ -372,7 +490,7 @@ pub(super) fn draw(
             header_rows,
             content_width,
             groups[Section::Active as usize].len(),
-            groups[Section::Attention as usize].len(),
+            queue,
         );
         if page > 0 {
             ctx.container().h(page as u32).w(content_width).col(|ctx| {
@@ -413,6 +531,11 @@ pub(super) fn draw(
         if notice {
             ctx.text(&view.notice).dim().w(content_width).truncate();
         }
+        actions.extend(
+            super::scratchpad::draw_mini(ctx, scratchpad)
+                .into_iter()
+                .map(Action::Scratchpad),
+        );
         footer(ctx, footer_rows, actions);
         state.painted = painted;
         state.geometry = Some(geometry);
@@ -423,7 +546,31 @@ pub(super) fn draw(
             match entry.content {
                 Content::Heading | Content::Empty(_) => {}
                 Content::Thread(row) => actions.push(Action::OpenSource(row.source.clone())),
+                Content::Queue(row) => {
+                    actions.push(Action::QueueDetail(row.title.clone(), row.detail.clone()))
+                }
+                Content::Drawer { .. } => {
+                    state.merged_open = !state.merged_open;
+                    ctx.request_frame();
+                }
+                Content::Page(forward) => {
+                    state.pin_page = if forward {
+                        state.pin_page.saturating_add(1)
+                    } else {
+                        state.pin_page.saturating_sub(1)
+                    };
+                    // Move to the first pin on the new page. This also keeps it visible in a short pane.
+                    if let Some(first) =
+                        groups[Section::Pins as usize].get(PREVIEW_ROWS + state.pin_page * PIN_PAGE)
+                    {
+                        state.selected = Some((Section::Pins, Some(first.key.clone())));
+                    }
+                    ctx.request_frame();
+                }
                 Content::Overflow { .. } => {
+                    if entry.section == Section::Pins {
+                        state.pin_page = 0;
+                    }
                     let expanded = &mut state.expanded[entry.section as usize];
                     *expanded = !*expanded;
                     ctx.request_frame();
@@ -437,7 +584,14 @@ pub(super) fn draw(
     });
 }
 
-fn header(ctx: &mut Context, view: &ui::View, rows: u32, width: u32, active: usize, needs: usize) {
+fn header(
+    ctx: &mut Context,
+    view: &ui::View,
+    rows: u32,
+    width: u32,
+    active: usize,
+    queue: &ui::DashboardQueue,
+) {
     if rows == 0 {
         return;
     }
@@ -464,10 +618,20 @@ fn header(ctx: &mut Context, view: &ui::View, rows: u32, width: u32, active: usi
         } else {
             ""
         };
-        ctx.text(format!("{scope}{active} active · {needs} waiting"))
-            .dim()
-            .w(width)
-            .truncate();
+        let schedules = queue
+            .schedule_count
+            .map_or_else(|| "–".into(), |n| n.to_string());
+        let reviews = queue
+            .review_count
+            .map_or_else(|| "–".into(), |n| n.to_string());
+        let counts =
+            format!("{scope}{active} running · {schedules} schedules ON · {reviews} PRs waiting");
+        let counts = if counts.width() <= width as usize {
+            counts
+        } else {
+            format!("{active} running · {schedules} ON · {reviews} PRs")
+        };
+        ctx.text(counts).dim().w(width).truncate();
     }
     if rows >= 3 {
         ctx.container().w(width).h(1).gap(2).row(|ctx| {
@@ -508,6 +672,38 @@ fn draw_entry(ctx: &mut Context, entry: Entry<'_>, width: u32, selected: bool) -
             ctx.text(message).w(width).dim().truncate();
             false
         }
+        Content::Queue(row) => choice_row_content(
+            ctx,
+            &format!("queue:{}:{}", entry.section.title(), row.key),
+            width,
+            selected,
+            |ctx| {
+                ctx.text(&row.title).grow(1).truncate();
+                if width >= 24 {
+                    ctx.text(super::elide(&row.meta, (width / 2) as usize))
+                        .dim()
+                        .truncate();
+                }
+            },
+        ),
+        Content::Drawer { count, open } => {
+            let arrow = if open { "▾" } else { "▸" };
+            super::choice_row(
+                ctx,
+                "queue:merged",
+                &format!("{arrow} Recently merged ({count})"),
+                width,
+                selected,
+            )
+        }
+        Content::Page(forward) => {
+            let label = if forward {
+                "Next pins ›"
+            } else {
+                "‹ Previous pins"
+            };
+            super::choice_row(ctx, label, label, width, selected)
+        }
         Content::Overflow { hidden, expanded } => {
             let name = entry.section.noun();
             let id = format!("launcher:{name}:overflow");
@@ -534,7 +730,7 @@ fn draw_entry(ctx: &mut Context, entry: Entry<'_>, width: u32, selected: bool) -
                         .w(label.width() as u32 + 2)
                         .fg(theme.warning);
                 }
-                if row.host_badge && width >= 20 {
+                if (row.host_badge || entry.section == Section::Hubs) && width >= 20 {
                     let label = super::elide(&row.source.environment_label, (width / 5) as usize);
                     ctx.text(format!("  {label}"))
                         .w(label.width() as u32 + 2)
@@ -621,7 +817,7 @@ mod tests {
         let mut state = SurfaceState::new();
         let mut backend = TestBackend::new(100, 24);
         settle(&mut backend, &view, &mut state);
-        backend.assert_contains("1 active · 1 waiting");
+        backend.assert_contains("1 running · – schedules ON · – PRs waiting");
         backend.assert_contains("1/2 online");
         backend.assert_contains("Desk");
         backend.assert_contains("Remote");
@@ -735,8 +931,8 @@ mod tests {
         let mut backend = TestBackend::new(40, 12);
         settle(&mut backend, &view, &mut state);
         backend.assert_contains("6 more pins");
-        backend.assert_contains("Loaded · 0 active · 0 waiting");
-        backend.assert_contains("No loaded actions waiting");
+        backend.assert_contains("0 running · – ON · – PRs");
+        // Below the folded pin shelf the queue remains reachable by scrolling.
         assert!(backend.find_text("Pin 8").is_none());
 
         let mut actions = Vec::new();

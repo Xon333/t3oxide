@@ -56,6 +56,7 @@ pub enum PaneView {
     Browse,
     Details,
     Activity,
+    Scratchpad,
 }
 
 impl PaneView {
@@ -65,6 +66,7 @@ impl PaneView {
             Self::Browse => "browse",
             Self::Details => "details",
             Self::Activity => "activity",
+            Self::Scratchpad => "scratchpad",
         }
     }
 
@@ -74,6 +76,7 @@ impl PaneView {
             Self::Browse => "Browse",
             Self::Details => "Details",
             Self::Activity => "Activity",
+            Self::Scratchpad => "Scratchpad",
         }
     }
 }
@@ -87,7 +90,8 @@ impl FromStr for PaneView {
             "browse" => Self::Browse,
             "details" => Self::Details,
             "activity" => Self::Activity,
-            _ => bail!("view must be conversation, browse, details or activity"),
+            "scratchpad" => Self::Scratchpad,
+            _ => bail!("view must be conversation, browse, details, activity or scratchpad"),
         })
     }
 }
@@ -390,6 +394,15 @@ fn layout(
                 path_argument(Path::new(&routing))?
             ),
         ]);
+    }
+    if let Some(repo) = env::var_os("T3OXIDE_GITHUB_REPO") {
+        if command.is_empty() {
+            command.push("/usr/bin/env".into());
+        }
+        let repo = repo
+            .to_str()
+            .context("GitHub repository scope must be UTF-8")?;
+        command.push(format!("T3OXIDE_GITHUB_REPO={repo}"));
     }
     command.extend([
         path_argument(&binary)?,

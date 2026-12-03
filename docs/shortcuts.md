@@ -4,6 +4,8 @@
 | --- | --- |
 | Open keyboard help | `?` while browsing or reading, F8 in any view |
 | Find a conversation from the launcher | `/` |
+| Run a scratchpad pointer or stage a note | Ctrl+Enter or **Run** |
+| Save the staged note to the local backlog | **Capture locally** |
 | Move between transcript cards | Left or Right when the transcript has focus |
 | Expand or fold a selected card | `e`, or Enter on a tool group |
 | Review the selected pending request | Enter or `r` |

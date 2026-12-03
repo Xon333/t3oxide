@@ -24,7 +24,13 @@ Use a current stable Rust toolchain (declared minimum 1.92), existing environmen
 
 `t3oxide rex` opens or reuses the dedicated local Rex session. Use `--session` to name another workspace, `--client` to select a Rex display explicitly, and `--placement split|float` to choose where a conversation opens. Browse and Switch open native tabs. Selecting an already writable source focuses its existing pane by environment and thread ID. Rex owns tab placement, splits, floats, focus and close.
 
-The launcher shows environment status, hubs, pins, active agents and a queue of native questions, approvals and reviews. Wide terminals put the queue on the right. Select a row to open its conversation. Press `/` to find a thread or `?` for keyboard help. The launcher refreshes the first loaded metadata page once a minute while idle. Requests on inactive threads with more than 14 days since their last known native activity stay available in the request list.
+The launcher shows hubs and running agents on the left. The queue on the right shows native requests, PRs waiting for your review, failing CI on your PRs, and enabled T3 schedules with their next run. Expand **Recently merged** to see your PRs merged in the past seven days. Select a queue row for details. Press `/` to find a thread, `?` outside an editor for help, or F8 while typing. The launcher refreshes about once a minute. Ctrl+R refreshes it on demand.
+
+GitHub reads use the local `gh` login. Set `T3OXIDE_GITHUB_REPO=owner/repo` to limit the scope. The queue keeps up to 25 rows per category. If a refresh fails, the open pane can still show its cached rows. A dash in the header marks an unknown count. A host without schedule support shows its status in the queue.
+
+The scratchpad under the launcher shares one draft and local backlog across tabs and hubs that use the same state file. Open **Scratchpad** to expand it, or run `t3oxide rex --placement float --view scratchpad`. Type a note and press Ctrl+Enter or **Run**, then **Capture locally**. Use `/backlog` for saved notes, `/pr open`, `/pr ci` or `/pr merged` for pull requests, `/find words` to search threads, and `/open t3-thread://v2/ENV/THREAD` to follow an exact link.
+
+Requests on inactive threads with more than 14 days since their last known native activity stay available in the request list.
 
 Browse starts with pinned hubs and up to three other pinned threads. Expand **More pins** or **Needs you** to see the remaining loaded pins or attention rows. Expand **Projects** to see individual project groups. Needs you shows native questions, approvals, child requests and plans awaiting review. A failed run stays in its project unless it also has an open action. Native pins keep T3 shelf order, and legacy navigation pins follow them. Point `T3OXIDE_HUB_ROUTING` at Fleet's existing manifest or place `hub-routing.json` alongside the profiles to give known hubs their own shelf. Host labels disambiguate equal titles.
 
@@ -32,7 +38,7 @@ The transcript and composer stay primary at 60 columns and below. F3 opens Brows
 
 In conversations, tool calls fold into expandable cards. Delegate, request, handoff, pull request and diff cards use the structured records supplied by the companion. Open a pending request card to review the current native offer.
 
-Activate a Markdown thread link to open its conversation in a Rex tab. An existing writable pane takes focus. In a standalone terminal, the conversation opens in the current view. Transcript times use UTC when the native item includes a timestamp. Wide tables preserve column alignment. Narrow tables can show fields under their column labels.
+Activate a Markdown thread link to open its conversation in a Rex tab. An existing writable pane takes focus. In a standalone terminal, the conversation opens in the current view. Transcript times use local time when the native item includes a timestamp. Wide tables preserve column alignment. Narrow tables can show fields under their column labels.
 
 Rex Native uses the host terminal's foreground, background and ANSI colors. Use **Actions → Theme** to switch to Violet, Cyan, Lime or [Custom](NATIVE.md#themes). The choice applies at once and new panes reuse it.
 

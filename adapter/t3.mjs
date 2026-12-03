@@ -10,6 +10,74 @@ import { threadList, threadSummary } from './navigation.mjs';
 import { ACTIVITY_KINDS, ACTIVITY_LIMIT, activityDetail, activityItem, activityPage, trimActivity } from './activity.mjs';
 import { projectPage, resolveDefaults, launchProjectCommand, launchWorkspaceMatches, threadActionCommand, navigationPinSupported, nativeRevision, reviewResult, effectiveProjectSetting, projectFileDefaults, nativeDefaultsReport } from './native.mjs';
 
+const MAX_TASKS = 100;
+const MAX_TASK_BYTES = 64 * 1024;
+const CONTROL = /\p{Cc}/u;
+const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+const taskIdentity = value => typeof value === 'string' && value.trim().length > 0 &&
+  value.isWellFormed() && Buffer.byteLength(value) <= 4096 && !CONTROL.test(value);
+
+export function scheduledTaskPage(result) {
+  requireThat(Array.isArray(result?.tasks), 'Invalid native scheduled task list.', 'incompatible');
+  const tasks = [], seen = new Set();
+  for (const task of result.tasks) {
+    requireThat(typeof task?.enabled === 'boolean', 'Invalid native scheduled task.', 'incompatible');
+    if (!task.enabled) continue;
+    const { id, title, projectId, threadId, schedule, nextRunAt, blockedByPolicy } = task;
+    const scheduleKind = schedule?.type;
+    const label = typeof title === 'string' ? title.replace(/\p{Cc}/gu, ' ').trim() : '';
+    requireThat(taskIdentity(id) && taskIdentity(projectId) && (threadId === null || taskIdentity(threadId)) &&
+      !seen.has(id) && label.length > 0 &&
+      typeof scheduleKind === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(scheduleKind) &&
+      (blockedByPolicy === undefined || typeof blockedByPolicy === 'string'),
+    'Invalid native scheduled task.', 'incompatible');
+    let date = null;
+    if (nextRunAt !== null) {
+      const next = typeof nextRunAt === 'string' && nextRunAt.length <= 64 &&
+        DATE_TIME.test(nextRunAt) ? Date.parse(nextRunAt) : NaN;
+      requireThat(Number.isFinite(next) && nextRunAt.slice(11, 13) !== '24',
+        'Invalid native next-run time.', 'incompatible');
+      const day = nextRunAt.slice(0, 10);
+      requireThat(new Date(day).toISOString().slice(0, 10) === day, 'Invalid native next-run day.', 'incompatible');
+      date = new Date(next).toISOString();
+      requireThat(/^\d{4}-/.test(date), 'Invalid native next-run year.', 'incompatible');
+    }
+    seen.add(id);
+    tasks.push({id, title:clip(label, 512).text, projectId, threadId,
+      scheduleKind, nextRunAt:date, blocked:blockedByPolicy !== undefined});
+  }
+  tasks.sort((a, b) => {
+    if (a.nextRunAt === b.nextRunAt) return a.id.localeCompare(b.id);
+    return (a.nextRunAt ?? '~') < (b.nextRunAt ?? '~') ? -1 : 1;
+  });
+  const page = [];
+  let bytes = 2;
+  for (const task of tasks) {
+    bytes += Buffer.byteLength(JSON.stringify(task)) + 1;
+    if (page.length === MAX_TASKS || bytes > MAX_TASK_BYTES) break;
+    page.push(task);
+  }
+  return {tasks:page, totalCount:tasks.length, more:page.length < tasks.length};
+}
+
+export async function firstScheduledTasks(rpc, signal) {
+  if (signal.aborted) throw new Fault('cancelled', 'Scheduled task read ended.');
+  let call, abort;
+  try {
+    const result = await new Promise((resolve, reject) => {
+      abort = () => reject(new Fault('cancelled', 'Scheduled task read ended.'));
+      signal.addEventListener('abort', abort, {once:true});
+      // This native stream emits a full list first. Later updates are optional.
+      call = rpc.call('scheduledTasks.subscribe', {}, resolve);
+      call.promise.then(() => reject(new Fault('unavailable', 'Scheduled task stream ended.')), reject);
+    });
+    return scheduledTaskPage(result);
+  } finally {
+    signal.removeEventListener('abort', abort);
+    call?.cancel();
+  }
+}
+
 // Coalesce useful frames without delaying every edit by a third of a second.
 // Structural reads have a separate sustained-rate ceiling: a burst can reveal
 // new content promptly without turning a busy stream into snapshot polling.
@@ -198,7 +266,7 @@ export class T3 {
       features: { ...FEATURES, modelSelection: d.capabilities?.serverResolvedCommandContext === true,
         nativeWorkflows: d.capabilities?.serverResolvedCommandContext === true,
         nativeDefaults: d.capabilities?.serverResolvedCommandContext === true,
-        readCancellation:true, inclusiveThreadList:true, nativeDefaultsWrite: false, threadPreview:true, serverSearch:true,
+        readCancellation:true, inclusiveThreadList:true, scheduledTasks:true, nativeDefaultsWrite: false, threadPreview:true, serverSearch:true,
         threadPinning:d.capabilities?.threadPinning === true, navigationPins:navigationPinSupported(d),
         launchModelSelection: d.capabilities?.serverResolvedCommandContext === true,
         messageModelOverride: d.capabilities?.serverResolvedCommandContext === true },
@@ -213,6 +281,35 @@ export class T3 {
     this.descriptor = receipt.descriptor;
     return receipt.hello;
   }
+  async openRpc(onClose, signal) {
+    this.stats.tickets++; this.mark('ticket-start');
+    const ticket = await this.http('/api/auth/websocket-ticket', 'POST', true, signal);
+    this.mark('ticket-ready');
+    requireThat(typeof ticket.ticket === 'string', 'Unsupported T3 ticket response.', 'incompatible');
+    const url = new URL('/ws', this.config.baseUrl);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    url.searchParams.set('wsTicket', ticket.ticket);
+    url.searchParams.set('orchestrationProtocol', '2');
+    this.stats.sockets++; this.mark('socket-start');
+    return this.connectSocket(url.href, onClose, undefined, signal);
+  }
+  async scheduledTasks() {
+    // Older servers can reject this optional method at the protocol level.
+    // Keep that exchange off any socket carrying active conversations or writes.
+    const request = this.readSignal();
+    const timeout = AbortSignal.timeout(3000);
+    const signal = request ? AbortSignal.any([request, timeout]) : timeout;
+    let rpc;
+    try {
+      requireThat(this.descriptor && !this.closed, 'Verified environment required.', 'unavailable');
+      rpc = await this.openRpc(() => {}, signal);
+      return await firstScheduledTasks(rpc, signal);
+    } catch (error) {
+      if (request?.aborted) throw new Fault('cancelled', 'Scheduled task read was cancelled.');
+      if (error?.code === 'unsupported') throw new Fault('unsupported', 'Scheduled tasks are unavailable on this server.');
+      throw new Fault('unavailable', 'Could not load native scheduled tasks.');
+    } finally { rpc?.close(); }
+  }
   async connect() {
     if (this.rpc) return;
     if (this.connecting) return this.connecting;
@@ -222,16 +319,7 @@ export class T3 {
     this.connecting = this.readContext.run(null, async () => {
       const generation = ++this.generation;
       const hello = this.consumeProbeReceipt(generation - 1) ?? await this.probe(false);
-      this.stats.tickets++; this.mark('ticket-start');
-      const ticket = await this.http('/api/auth/websocket-ticket', 'POST');
-      this.mark('ticket-ready');
-      requireThat(typeof ticket.ticket === 'string', 'Unsupported T3 ticket response.', 'incompatible');
-      const url = new URL('/ws', this.config.baseUrl);
-      url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-      url.searchParams.set('wsTicket', ticket.ticket);
-      url.searchParams.set('orchestrationProtocol', '2');
-      this.stats.sockets++; this.mark('socket-start');
-      const rpc = await this.connectSocket(url.href, () => {
+      const rpc = await this.openRpc(() => {
         if (generation === this.generation) this.disconnected();
       });
       if (this.closed || !this.wantConnection || generation !== this.generation) {

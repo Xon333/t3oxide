@@ -1,6 +1,40 @@
 use super::*;
 
+pub(super) fn read_scheduled_tasks(
+    connection: &Connection,
+    hello: &Value,
+) -> Result<ScheduledTaskFeed, ScheduledTaskStatus> {
+    if !flag(&hello["features"], "scheduledTasks") {
+        return Err(ScheduledTaskStatus::Unsupported);
+    }
+    let value = connection
+        .request_with_timeout("scheduled-tasks", json!({}), None, Duration::from_secs(5))
+        .map_err(|error| match error.code.as_str() {
+            "unsupported" => ScheduledTaskStatus::Unsupported,
+            _ => ScheduledTaskStatus::Unavailable,
+        })?;
+    ScheduledTaskFeed::parse(&value).map_err(|_| ScheduledTaskStatus::Unavailable)
+}
+
 impl App {
+    /// Iterate over the cached task feed for each configured environment profile.
+    pub fn scheduled_task_feeds(&self) -> impl Iterator<Item = (usize, &ScheduledTaskFeed)> {
+        self.hosts
+            .iter()
+            .enumerate()
+            .map(|(profile, host)| (profile, &host.schedule))
+    }
+
+    /// Find a hub only when the task names its exact pinned conversation.
+    pub fn scheduled_task_hub(&self, profile: usize, task: &domain::ScheduledTask) -> Option<&str> {
+        let environment = self.environments.get(profile)?;
+        let thread_id = task.thread_id.as_deref()?;
+        let thread = self.threads.iter().find(|row| {
+            row.profile == profile && row.id == thread_id && row.project_id == task.project_id
+        })?;
+        self.hubs.hub_name(thread, &environment.id)
+    }
+
     pub(super) fn begin_new(&mut self, purpose: NewPurpose) -> Result<()> {
         ensure!(
             !self.is_read_only_pane(),
