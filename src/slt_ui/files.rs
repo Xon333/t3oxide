@@ -118,9 +118,9 @@ impl FilePopup {
         }
         let path = query.paths.get(index)?;
         // T3 also treats some bare nested paths and decorator calls as plain text.
-        let mut mention = if path
-            .contains(|c: char| c.is_whitespace() || matches!(c, '@' | '"' | '\\' | '/' | '('))
-        {
+        let mut mention = if path.contains(|c: char| {
+            c.is_whitespace() || matches!(c, '\u{FEFF}' | '@' | '"' | '\\' | '/' | '(')
+        }) {
             format!("@\"{}\"", path.replace('\\', "\\\\").replace('"', "\\\""))
         } else {
             format!("@{path}")
@@ -210,6 +210,30 @@ mod tests {
             assert_eq!(editor.value(), expected);
             assert_eq!(editor.cursor_col, expected.graphemes(true).count());
         }
+    }
+
+    #[test]
+    fn completion_round_trips_a_path_with_a_byte_order_mark() {
+        let path = "file\u{FEFF}name.md";
+        let mut editor = super::super::bounded_editor();
+        super::super::sync_editor(&mut editor, "@file");
+        let mut popup = FilePopup::default();
+        popup.set_scope(Some(scope("a")));
+        popup.armed = true;
+        popup.update(&editor);
+        popup.query.as_mut().unwrap().paths.push(path.into());
+
+        assert!(matches!(
+            popup.accept(&mut editor, 0),
+            Some(Action::DraftChanged)
+        ));
+        // T3's bare mention stops at a JavaScript whitespace character, including U+FEFF.
+        // Its quoted branch preserves the full path and requires a trailing separator.
+        let draft = editor.value();
+        let parsed_path = draft
+            .strip_prefix("@\"")
+            .and_then(|quoted| quoted.strip_suffix("\" "));
+        assert_eq!(parsed_path, Some(path));
     }
 
     #[test]

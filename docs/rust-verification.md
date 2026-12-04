@@ -34,6 +34,24 @@ The focused tests checked mention quoting and escaping, the reading anchor when
 diffs rewrap at 100→132 columns, a native worktree change during a file search,
 and Enter in a seven-row terminal. All 61 SLT unit tests also passed on M1 Pro.
 
+## Sol-loop Round 2 fix
+
+All five checks passed on OMV (Linux x86_64) through `t3-check` with
+`NO_COLOR` unset. Both PTY suites used the release binary and synthetic native
+endpoints.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 250 Rust tests and rustdoc passed. |
+| `scripts/check.sh` | Syntax checks, 295 Node tests and five Python tests passed. |
+| `scripts/build-rust.sh` | Built t3oxide 0.11.0 with SLT. |
+| `tests/slt_terminal.py --binary dist/t3oxide` | All 31 PTY checks passed. |
+| `tests/slice2_terminal.py --binary dist/t3oxide` | Rail, file completion, dashboard, Scratchpad, boards, browser open and optional Leaf review returns passed. |
+
+The U+FEFF filename test failed before the fix and passed after it. The
+pinned T3 parser returned `file` for the bare mention and the full filename
+for the quoted mention. [T3 mention parser](https://github.com/pingdotgg/t3code/blob/ac8dce0cc3abd8a337f2d806b5082a6834b9b81a/packages/shared/src/composerInlineTokens.ts)
+
 # Optional Leaf reviews and Scratchpad boards
 
 The following checks ran on Apple M1 Pro with `NO_COLOR` unset.
