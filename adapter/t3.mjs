@@ -1133,7 +1133,25 @@ export class T3 {
           if (saved.result) { receipt.result = acceptedResult(op, a, saved.result); return op==='thread-action' ? this.threadActionResult(a,receipt.result) : receipt.result; }
         }
         const isLaunch=['launch','launch-project'].includes(op);
-        let result;
+        let result, reconciledSend = false;
+        if (op === 'send' && receipt.uncertain && receipt.payload.attachments?.length) {
+          // A sweep can remove the pending upload before native dispatch checks its receipt.
+          const {threadId,messageId,text,attachments} = receipt.payload;
+          const snapshot = await this.bounded(threadId);
+          const p = snapshot.projection;
+          // Native claim replaces the pending IDs. Check the message ID and image metadata.
+          const matches = m => m.threadId === threadId && m.text === text &&
+            Array.isArray(m.attachments) && m.attachments.length === attachments.length &&
+            attachments.every((image,i) => {
+              const accepted = m.attachments[i];
+              return accepted?.type === image.type && accepted.name === image.name &&
+                accepted.mimeType === image.mimeType && accepted.sizeBytes === image.sizeBytes;
+            });
+          reconciledSend = p.messages?.some(m => m?.id === messageId && m.role === 'user' && matches(m)) ||
+            p.visibleTurnItems.some(({item}) => item?.messageId === messageId &&
+              item.type === 'user_message' && matches(item));
+          if (reconciledSend) result = {sequence:snapshot.snapshotSequence};
+        }
         if (isLaunch && receipt.uncertain) {
           // Explicit recovery first reconciles the persisted exact native
           // thread/message identity. No title search or duplicate redispatch.
@@ -1147,17 +1165,18 @@ export class T3 {
             p.visibleTurnItems.some(r=>r.item?.messageId===payload.initialMessage.messageId);
           requireThat(same && hasMessage, 'Launch remains uncertain: exact native thread/message identity is not reconciled; no launch was retried.', 'uncertain_launch');
           result={threadId:payload.threadId,reconciled:true};
-        } else result = await this.rpc.call(receipt.tag, receipt.payload).promise;
+        } else result ??= await this.rpc.call(receipt.tag, receipt.payload).promise;
         if (!(isLaunch ? typeof result?.threadId === 'string' && result.threadId===receipt.payload.threadId : Number.isSafeInteger(result?.sequence) && result.sequence >= 0)) throw new Fault('incompatible', 'T3 returned an unfamiliar acknowledgement; inspect the thread before another action.', true);
-        const accepted = acceptedResult(op, a, isLaunch ? {threadId:result.threadId,...(result.reconciled?{reconciled:true}:{})} : {sequence:result.sequence});
-        // Only stable acknowledgement fields belong in the shared journal;
-        // helpers may observe different source metadata after the same ACK.
+        let accepted = acceptedResult(op, a, isLaunch
+          ? {threadId:result.threadId,...(result.reconciled?{reconciled:true}:{})}
+          : {sequence:result.sequence,...(reconciledSend?{reconciled:true}:{})});
+        // The shared journal keeps the first acceptance evidence for the exact command.
         // No success reaches the client until its receipt is durable too.
         // A storage failure after upstream acceptance remains retryable with
         // the original persisted payload, never with freshly derived controls.
         if (receipt.durable) {
           receipt.uncertain = true;
-          this.journal.acknowledge(receipt.durable, accepted);
+          accepted = this.journal.acknowledge(receipt.durable, accepted);
         }
         receipt.result = accepted;
         receipt.uncertain = false;

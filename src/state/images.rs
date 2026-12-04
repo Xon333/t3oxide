@@ -75,6 +75,162 @@ fn mime(bytes: &[u8]) -> Result<&'static str> {
     }
 }
 
+// Check container bounds and required image blocks without decoding pixels.
+fn png_structure(bytes: &[u8]) -> Option<()> {
+    let (header, mut chunks) = bytes.get(8..)?.split_at_checked(25)?;
+    if &header[..8] != b"\0\0\0\x0dIHDR" || header[8..12] == [0; 4] || header[12..16] == [0; 4] {
+        return None;
+    }
+    let mut has_data = false;
+    loop {
+        let (header, rest) = chunks.split_at_checked(8)?;
+        let size = u32::from_be_bytes(header[..4].try_into().ok()?) as usize;
+        let (_, rest) = rest.split_at_checked(size)?;
+        chunks = rest.get(4..)?; // CRC
+        match &header[4..] {
+            b"IDAT" => has_data |= size != 0,
+            b"IEND" => return (has_data && size == 0 && chunks.is_empty()).then_some(()),
+            _ => {}
+        }
+    }
+}
+
+fn jpeg_structure(bytes: &[u8]) -> Option<()> {
+    let mut segments = bytes.get(2..)?.strip_suffix(b"\xff\xd9")?;
+    let mut has_frame = false;
+    loop {
+        let mut marker = segments.strip_prefix(b"\xff")?;
+        while let Some(rest) = marker.strip_prefix(b"\xff") {
+            marker = rest;
+        }
+        let (&kind, rest) = marker.split_first()?;
+        let size = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?) as usize;
+        if size < 2 {
+            return None;
+        }
+        let (segment, next) = rest.split_at_checked(size)?;
+        match kind {
+            // SOF markers, excluding table segments and reserved markers.
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+                let components = *segment.get(7)? as usize;
+                if components == 0 || size != 8 + 3 * components || segment[5..7] == [0; 2] {
+                    return None;
+                }
+                has_frame = true;
+            }
+            0xda => {
+                let components = *segment.get(2)? as usize;
+                return (has_frame
+                    && components != 0
+                    && size == 6 + 2 * components
+                    && !next.is_empty())
+                .then_some(());
+            }
+            0x00 | 0xd0..=0xd9 => return None,
+            _ => {}
+        }
+        segments = next;
+    }
+}
+
+fn gif_color_table(bytes: &[u8], flags: u8) -> Option<&[u8]> {
+    let size = if flags & 0x80 == 0 {
+        0
+    } else {
+        3 << ((flags & 7) + 1)
+    };
+    bytes.get(size..)
+}
+
+fn gif_sub_blocks(mut bytes: &[u8]) -> Option<&[u8]> {
+    loop {
+        let (&size, rest) = bytes.split_first()?;
+        if size == 0 {
+            return Some(rest);
+        }
+        bytes = rest.get(size as usize..)?;
+    }
+}
+
+fn gif_structure(bytes: &[u8]) -> Option<()> {
+    let (screen, rest) = bytes.get(6..)?.split_at_checked(7)?;
+    if screen[..2] == [0; 2] || screen[2..4] == [0; 2] {
+        return None;
+    }
+    let mut blocks = gif_color_table(rest, screen[4])?;
+    let mut has_image = false;
+    loop {
+        let (&kind, rest) = blocks.split_first()?;
+        blocks = match kind {
+            0x21 => gif_sub_blocks(rest.get(1..)?)?, // Extension label, then sub-blocks.
+            0x2c => {
+                let (descriptor, rest) = rest.split_at_checked(9)?;
+                let (&code_size, data) = gif_color_table(rest, descriptor[8])?.split_first()?;
+                if descriptor[4..6] == [0; 2]
+                    || descriptor[6..8] == [0; 2]
+                    || !(2..=8).contains(&code_size)
+                    || *data.first()? == 0
+                {
+                    return None;
+                }
+                has_image = true;
+                gif_sub_blocks(data)?
+            }
+            0x3b => return (has_image && rest.is_empty()).then_some(()),
+            _ => return None,
+        };
+    }
+}
+
+fn webp_chunks(mut chunks: &[u8], allow_animation: bool) -> Option<()> {
+    let mut has_image = false;
+    while !chunks.is_empty() {
+        let (header, rest) = chunks.split_at_checked(8)?;
+        let size = u32::from_le_bytes(header[4..].try_into().ok()?) as usize;
+        let (body, rest) = rest.split_at_checked(size)?;
+        chunks = rest.get(size % 2..)?;
+        match &header[..4] {
+            b"VP8 " => {
+                if body.len() <= 10 || body[0] & 1 != 0 || body[3..6] != [0x9d, 0x01, 0x2a] {
+                    return None;
+                }
+                has_image = true;
+            }
+            b"VP8L" => {
+                if body.len() <= 5 || body[0] != 0x2f || body[4] >> 5 != 0 {
+                    return None;
+                }
+                has_image = true;
+            }
+            b"VP8X" if size != 10 => return None,
+            b"ANMF" if allow_animation => {
+                webp_chunks(body.get(16..)?, false)?;
+                has_image = true;
+            }
+            _ => {}
+        }
+    }
+    has_image.then_some(())
+}
+
+fn validate_structure(bytes: &[u8], mime_type: &str) -> Result<()> {
+    let valid = match mime_type {
+        "image/png" => png_structure(bytes),
+        "image/jpeg" => jpeg_structure(bytes),
+        "image/gif" => gif_structure(bytes),
+        "image/webp" => {
+            let size = u32::from_le_bytes(bytes[4..8].try_into()?);
+            if size as usize == bytes.len() - 8 {
+                webp_chunks(&bytes[12..], true)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    valid.context("Selected image is truncated or malformed")
+}
+
 fn image_bytes(path: &Path) -> Result<Vec<u8>> {
     let file = OpenOptions::new()
         .read(true)
@@ -130,13 +286,15 @@ impl State {
             "Unsupported image filename"
         );
         let bytes = image_bytes(path)?;
+        let mime_type = mime(&bytes)?;
+        validate_structure(&bytes, mime_type)?;
         let image = DraftImage {
             generation: new_id(),
             draft_generation,
             source_path: std::path::absolute(path)?,
             digest: format!("{:x}", Sha256::digest(&bytes)),
             name: name.into(),
-            mime_type: mime(&bytes)?.into(),
+            mime_type: mime_type.into(),
             size_bytes: bytes.len(),
             upload_operation: None,
             attachment_id: None,
@@ -148,8 +306,10 @@ impl State {
         let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
         temporary.write_all(&bytes)?;
         temporary.as_file().sync_all()?;
-        self.update(|value| {
-            let group = &mut value["draftImages"][source.key()];
+        let source_key = source.key();
+        let mut published_blob = false;
+        let staged = self.update(|value| {
+            let group = &mut value["draftImages"][&source_key];
             if group.is_null() {
                 *group = json!({});
             }
@@ -166,9 +326,22 @@ impl State {
             );
             rows.insert(image.generation.clone(), serde_json::to_value(&image)?);
             temporary.persist_noclobber(&blob)?;
+            published_blob = true;
             File::open(directory)?.sync_all()?;
             Ok(())
-        })?;
+        });
+        if staged.is_err() && published_blob {
+            // The state rename can succeed even when a later sync reports an error.
+            let mut saved = self.saved.lock().unwrap();
+            if self.refresh(&mut saved).is_ok()
+                && saved.value["draftImages"][&source_key]
+                    .get(&image.generation)
+                    .is_none()
+            {
+                let _ = fs::remove_file(blob);
+            }
+        }
+        staged?;
         Ok(image)
     }
 
@@ -367,6 +540,84 @@ pub(super) fn release_images(value: &mut Value, record: &Value) {
 mod tests {
     use super::*;
 
+    const GIF: &[u8] =
+        b"GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02\x44\x01\0;";
+
+    #[test]
+    fn staging_rejects_truncated_and_malformed_images() {
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+
+        let directory = tempfile::tempdir().unwrap();
+        let state = State::open(&directory.path().join("client.json")).unwrap();
+        let source = ThreadIdentity::new("one", "thread");
+        let path = directory.path().join("photo");
+        let png = STANDARD
+            .decode(concat!(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR42mNg",
+                "YGAAAAAEAAHI6uv5AAAAAElFTkSuQmCC",
+            ))
+            .unwrap();
+        let jpeg = STANDARD.decode(concat!(
+            "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4n",
+            "ICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIy",
+            "MjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAA",
+            "AAAAAAAAAAAAAAj/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFAEBAAAAAAAAAAAAAAAAAAAAAP/EABQRAQAA",
+            "AAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AB//Z",
+        )).unwrap();
+        let webp = STANDARD
+            .decode("UklGRhoAAABXRUJQVlA4TA4AAAAvAAAAAAcQEf0PRET/Aw==")
+            .unwrap();
+        for (bytes, mime_type, signature_len, invalid_offset, invalid_byte) in [
+            (png.as_slice(), "image/png", 8, 11, 12),
+            (&jpeg, "image/jpeg", 3, 5, 1),
+            (GIF, "image/gif", 6, 6, 0),
+            (&webp, "image/webp", 12, 16, 255),
+        ] {
+            let mut malformed = bytes.to_vec();
+            malformed[invalid_offset] = invalid_byte;
+            for invalid in [
+                &bytes[..signature_len],
+                &bytes[..bytes.len() - 1],
+                &malformed,
+            ] {
+                fs::write(&path, invalid).unwrap();
+                assert!(state.stage_image(&source, 7, &path).is_err(), "{mime_type}");
+            }
+            fs::write(&path, bytes).unwrap();
+            let image = state
+                .stage_image(&source, 7, &path)
+                .unwrap_or_else(|error| panic!("{mime_type}: {error:#}"));
+            assert_eq!(image.mime_type, mime_type);
+            state.remove_image(&source, &image.generation).unwrap();
+        }
+    }
+
+    #[test]
+    fn failed_image_state_commit_removes_private_copy() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = State::open(&directory.path().join("client.json")).unwrap();
+        let source = ThreadIdentity::new("one", "thread");
+        let path = directory.path().join("photo");
+        fs::write(&path, GIF).unwrap();
+        state
+            .update(|value| {
+                value["padding"] = json!("");
+                let size = serde_json::to_vec(value)?.len();
+                value["padding"] = json!("x".repeat(MAX_STATE_BYTES - size - 1));
+                Ok(())
+            })
+            .unwrap();
+        let error = state.stage_image(&source, 7, &path).unwrap_err();
+        assert!(error.to_string().contains("exceed 2 MiB"), "{error:#}");
+        assert!(state.images(&source).is_empty());
+        assert_eq!(
+            fs::read_dir(lock::sibling(state.path(), ".images"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
     #[test]
     fn staging_checks_file_signature_limit_and_private_copy() {
         let directory = tempfile::tempdir().unwrap();
@@ -377,30 +628,22 @@ mod tests {
         assert!(state.stage_image(&source, 7, directory.path()).is_err());
         fs::write(&path, b"text").unwrap();
         assert!(state.stage_image(&source, 7, &path).is_err());
-        for (prefix, expected) in [
-            (b"\x89PNG\r\n\x1a\n".as_slice(), "image/png"),
-            (b"\xff\xd8\xff", "image/jpeg"),
-            (b"GIF87a", "image/gif"),
-            (b"GIF89a", "image/gif"),
-            (b"RIFF1234WEBP", "image/webp"),
-        ] {
-            assert_eq!(mime(prefix).unwrap(), expected);
+        // A valid GIF comment uses 255-byte blocks. Fill the exact input limit.
+        let mut bytes = GIF[..GIF.len() - 1].to_vec();
+        bytes.extend_from_slice(b"\x21\xfe");
+        while MAX_IMAGE - bytes.len() > 258 {
+            bytes.push(255);
+            bytes.extend_from_slice(&[0; 255]);
         }
-        fs::write(&path, b"GIF89a").unwrap();
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(MAX_IMAGE as u64 + 1)
-            .unwrap();
-        assert!(state.stage_image(&source, 7, &path).is_err());
-        File::options()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(MAX_IMAGE as u64)
-            .unwrap();
+        let remainder = MAX_IMAGE - bytes.len() - 3;
+        bytes.push(u8::try_from(remainder).unwrap());
+        bytes.resize(MAX_IMAGE - 2, 0);
+        bytes.extend_from_slice(b"\0;");
+        fs::write(&path, &bytes).unwrap();
         let image = state.stage_image(&source, 7, &path).unwrap();
+        bytes.push(0);
+        fs::write(&path, &bytes).unwrap();
+        assert!(state.stage_image(&source, 7, &path).is_err());
         let blob = state.image_path(&image.generation).unwrap();
         assert_eq!(fs::metadata(&blob).unwrap().mode() & 0o777, 0o600);
         assert_eq!(
@@ -420,7 +663,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let state = State::open(&directory.path().join("state")).unwrap();
         let path = directory.path().join("image");
-        fs::write(&path, b"GIF89a").unwrap();
+        fs::write(&path, GIF).unwrap();
         let source = ThreadIdentity::new("env", "thread");
         let image = state.stage_image(&source, 1, &path).unwrap();
         let mut upload = image.fields("thread");

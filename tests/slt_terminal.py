@@ -1127,6 +1127,11 @@ def image_attachment_recovery(binary, directory):
         assert saved_operation(saved)["id"] == sent["commandId"]
         assert terminal.close() == 0
 
+        # The accepted message survives the sweep of its pending upload source.
+        native = json.loads(paths["native"].read_text())
+        del native["uploads"]["pending-2"]
+        private_json(paths["native"], native)
+
         terminal = open_thread()
         terminal.wait(newer.name)
         assert native_payloads(paths) == [stop, sent]
@@ -1135,7 +1140,7 @@ def image_attachment_recovery(binary, directory):
         assert saved["drafts"][key] == "next draft"
         remaining, = saved["draftImages"][key].values()
         assert remaining["name"] == newer.name and remaining["generation"] != image["generation"]
-        assert native_payloads(paths)[-1] == sent
+        assert native_payloads(paths) == [stop, sent]
         native = json.loads(paths["native"].read_text())
         assert native["effects"] == native["imageMints"] == 2
         requests = [json.loads(line) for line in paths["log"].read_text().splitlines()]
@@ -1150,7 +1155,7 @@ def image_attachment_recovery(binary, directory):
     return ["staged image chip survives restart and missing source; older host preserves draft",
             "expired mint requires explicit upload; independent Stop completes during held POST",
             "lost upload reply reconciles by exact native asset ID without reposting",
-            "lost send reply survives restart; exact reconciliation preserves the newer draft and chip"]
+            "lost send reply recovers after pending upload expiry; the newer draft and chip survive"]
 
 
 def main():

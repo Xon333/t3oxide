@@ -182,6 +182,10 @@ export function createFixture(config, emit) {
       .filter(p => p.thread.title.toLowerCase().includes(payload.query.toLowerCase()) || p.visibleTurnItems.some(r => r.item.text?.toLowerCase().includes(payload.query.toLowerCase())))
       .slice(0, payload.limit ?? 50).map(p => ({ threadId: p.thread.id, projectId: p.thread.projectId })) };
     if (!['orchestration.dispatchCommand', 'orchestration.launchThread'].includes(tag)) throw new Fault('unsupported', `Unknown fixture RPC: ${tag}`);
+    // T3 claims pending attachments before dispatch consults the command receipt.
+    if (payload.type === 'message.dispatch' &&
+        payload.attachments?.some(image => !state.uploads?.[image.id]))
+      throw new Fault('rejected', 'Fixture pending upload expired.');
     const fingerprint = hash({ tag, payload });
     const prior = state.receipts[payload.commandId];
     if (prior) {
@@ -210,7 +214,10 @@ export function createFixture(config, emit) {
           if (ackDelayMs) await new Promise(resolve => later(resolve, ackDelayMs));
           throw new Fault('invalid_request', 'Fixture rejected this exact send.');
         }
-        const row = wrap(p.thread.id, { id: `${payload.commandId}-user`, messageId: payload.messageId, type: 'user_message', text: payload.text });
+        const row = wrap(p.thread.id, { id: `${payload.commandId}-user`, messageId: payload.messageId,
+          type: 'user_message', text: payload.text, attachments: payload.attachments?.map(image => ({
+            ...image, id: `${p.thread.id}-${image.id}`,
+          })) ?? [] });
         p.visibleTurnItems.push(row); p.turnItems.push(row.item);
         const answer = wrap(p.thread.id, { id: `${payload.commandId}-answer`, messageId: `${payload.commandId}-response`, type: 'assistant_message', text: 'Accepted exact fixture message.', streaming: true });
         p.visibleTurnItems.push(answer); p.turnItems.push(answer.item);

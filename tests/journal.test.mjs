@@ -54,6 +54,20 @@ test('restart replays prepared exact Stop, never derives a new run from fresh st
   server.close();
 });
 
+test('attachment send reconciliation keeps the first durable acceptance evidence', async t => {
+  const journal = new Journal(await directory(t), scope);
+  const a = { ...action, id:'image-send' };
+  const fingerprint = hash(a);
+  const record = journal.access(a.id, fingerprint, { tag:prepared.tag, payload:{
+    type:'message.dispatch', commandId:a.id, threadId:a.threadId,
+    attachments:[{id:'pending-1'}],
+  } });
+  assert.deepEqual(journal.acknowledge(record, {sequence:12}), {sequence:12});
+  assert.deepEqual(journal.acknowledge(record, {sequence:15,reconciled:true}), {sequence:12});
+  assert.deepEqual(journal.access(a.id, fingerprint).result, {sequence:12});
+  assert.throws(() => journal.acknowledge(record, {sequence:15}), {code:'journal'});
+});
+
 test('durable accepted answer survives restart without redispatch or new control validation', async t => {
   const path = await directory(t), s = state();
   s.projection.turnItems = [{ id: 'question', type: 'user_input_request', requestId: 'request-a',

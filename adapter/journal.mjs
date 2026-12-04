@@ -157,7 +157,7 @@ export class Journal {
     this.writeEvidence(record, {attachmentId}, '.mint');
   }
   acknowledge(record, result) {
-    this.writeEvidence(record, result, '.ack');
+    return this.writeEvidence(record, result, '.ack');
   }
   writeEvidence(record, result, suffix) {
     let fd;
@@ -169,8 +169,14 @@ export class Journal {
         fingerprint: record.fingerprint, payloadHash: record.payloadHash, result }, fd);
       const saved = this.access(record.payload.commandId,record.fingerprint);
       const observed = suffix === '.mint' ? {attachmentId:saved?.attachmentId} : saved?.result;
+      // A snapshot proves acceptance at its observed sequence. It can race a
+      // native ACK or another snapshot with a different sequence.
+      const reconciledSend = suffix === '.ack' && record.payload.type === 'message.dispatch' &&
+        record.payload.attachments?.length && (observed?.reconciled === true || result.reconciled === true) &&
+        Number.isSafeInteger(result.sequence) && result.sequence >= 0;
       if (saved?.path!==record.path || saved.payloadHash!==record.payloadHash ||
-          hash(stableAcknowledgement(record,observed))!==hash(stableAcknowledgement(record,result))) throw fault();
+          (!reconciledSend && hash(stableAcknowledgement(record,observed))!==hash(stableAcknowledgement(record,result)))) throw fault();
+      return reconciledSend ? observed : result;
     } catch (e) { if (e instanceof Fault) throw e; throw fault(); }
     finally { if (fd !== undefined) closeSync(fd); }
   }

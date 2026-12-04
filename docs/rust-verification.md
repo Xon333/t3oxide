@@ -1,12 +1,12 @@
 # Phase 3 · Slice 3 · File-backed composer images
 
-All checks ran on Apple M1 Pro (arm64) with `NO_COLOR` unset. Both PTY suites used the release binary, the real companion and disposable native HTTP/RPC fixtures.
+The Round 1 checks ran on OMV (Linux x86_64) through `t3-check` with `NO_COLOR` unset. Both PTY suites used the release binary, the real companion and disposable native HTTP/RPC fixtures.
 
 | Check | Result |
 | --- | --- |
-| `scripts/check-rust.sh` | Formatting, strict Clippy, 252 Rust tests and rustdoc passed. |
-| `scripts/check.sh` | Syntax checks, 297 Node tests and five Python tests passed. |
-| `scripts/build-rust.sh` | Built t3oxide 0.11.0. The release executable passed `codesign --verify`. |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 254 Rust tests and rustdoc passed. |
+| `scripts/check.sh` | Syntax checks, 298 Node tests and five Python tests passed. |
+| `scripts/build-rust.sh` | Built t3oxide 0.11.0 with SLT. |
 | `tests/slt_terminal.py --binary dist/t3oxide` | All 35 SLT PTY checks passed. |
 | `tests/slice2_terminal.py --binary dist/t3oxide` | Rail, file completion, dashboard, Scratchpad, boards, browser open and optional Leaf review returns passed. |
 
@@ -15,12 +15,12 @@ All checks ran on Apple M1 Pro (arm64) with `NO_COLOR` unset. Both PTY suites us
 | Restart after staging | A host without upload support preserved the caption and chip. After the source file was removed, the next client uploaded the private copy with its original SHA-256 digest. |
 | Expiry after mint | An expired URL produced zero POSTs. The chip returned to Staged. An explicit upload created the next mint. |
 | Lost upload acknowledgement | The fixture stored the bytes and dropped the POST reply. After restart, Recovery verified the minted ID with `assets.createUrl`. The fixture recorded one POST in total. |
-| Lost send acknowledgement | The original send remained pending across restart. Explicit reconciliation used the same command ID, message ID, caption and native image reference. The fixture applied one message. |
+| Lost send acknowledgement | The fixture removed the pending upload before restart. Recovery matched the accepted message and claimed image metadata. The fixture recorded one dispatch for the send. |
 | New draft before send acknowledgement | The next caption and image survived reconciliation of the older send. Remove acted on the remaining chip. |
 
-The fixture held the upload POST open until the native Stop completed. The image exceeded the 96 KiB companion input limit and arrived in 48 KiB chunks. Additional tests checked all four MIME signatures, the exact 10 MiB boundary, private file permissions, digest mismatch, same-host URL validation and host journal contents.
+The fixture held the upload POST open until the native Stop completed. The image exceeded the 96 KiB companion input limit and arrived in 48 KiB chunks. Staging tests covered valid, truncated and malformed PNG, JPEG, GIF and WebP files, the exact 10 MiB boundary, private permissions and digest mismatch. A failed state commit removed the private copy after a fresh read confirmed its record was absent. The journal test preserved the first durable receipt when a later snapshot had a different sequence.
 
-The native contract cross-check used T3 revision `bf137e6b54356c15cbf3aaf913e7891dc8badbb3`. It covered the upload capability, metadata limits, signed route, HTTP 204 response, asset lookup and message attachment shape. Live provider delivery and raw clipboard bitmap paste were outside these checks.
+The native contract cross-check used T3 revision `bf137e6b54356c15cbf3aaf913e7891dc8badbb3`. It covered the upload capability, metadata limits, signed route, HTTP 204 response, asset lookup and message attachment shape. The Round 1 cross-check confirmed that claim precedes dispatch and replaces pending IDs. [T3 message intake](https://github.com/pingdotgg/t3code/blob/98fd43f78b67e0a1088c0f33c568f2b3a2836072/apps/server/src/orchestration-v2/ThreadMessageIntake.ts) · [Attachment claims](https://github.com/pingdotgg/t3code/blob/98fd43f78b67e0a1088c0f33c568f2b3a2836072/apps/server/src/orchestration-v2/AttachmentClaims.ts)
 
 # Phase 3 · Slice 2 · Thread context and file completion
 
