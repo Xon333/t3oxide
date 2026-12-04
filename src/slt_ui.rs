@@ -2,6 +2,7 @@
 //! Controller actions retain native source identities; a widget never acknowledges a write.
 
 mod dashboard;
+pub(crate) mod files;
 
 const PIN_PREVIEW: usize = 8;
 mod navigation;
@@ -30,6 +31,9 @@ const TRANSCRIPT_INSET: u32 = 4;
 const MESSAGE_INSET: u32 = 2;
 const CARD_RIGHT_PADDING: u32 = 1;
 const MESSAGE_WIDTH: u32 = 86;
+const RAIL_WIDTH: u32 = 32;
+const RAIL_BREAKPOINT: u32 =
+    TRANSCRIPT_INSET + MESSAGE_INSET + MESSAGE_WIDTH + CARD_RIGHT_PADDING + RAIL_WIDTH;
 const COMPLETION_PANEL: &str = "t3oxide.composer-completion";
 
 /// Source-qualified native question; reports and diagrams are supporting content only.
@@ -70,6 +74,9 @@ pub enum Action {
     QueueDetail(String, String),
     PrDetail(String, String, String),
     TranscriptReview(String),
+    TranscriptItem(String, String),
+    ToggleRail,
+    LinkedPr(String, String),
     Snoozed(Vec<(Source, String)>),
 }
 
@@ -93,6 +100,8 @@ pub struct SurfaceState {
     cards: transcript::CardState,
     pub browse_open: bool,
     pub details_open: bool,
+    pub(crate) rail_collapsed: bool,
+    rail_scroll: ScrollState,
     pub pane: crate::rex::PaneView,
     pub writable: bool,
     pub action_context: domain::ActionContext,
@@ -123,6 +132,7 @@ pub struct SurfaceState {
     modal_scroll: ScrollState,
     modal_guidance_scroll: ScrollState,
     context_scroll: ScrollState,
+    pub(crate) files: files::FilePopup,
     command_selected: usize,
     command_escape: Option<String>,
     command_open: bool,
@@ -197,6 +207,8 @@ pub fn draw(
         state.pending_transcript_down = None;
         state.command_escape = None;
         state.command_open = false;
+        state.files.dismiss();
+        state.rail_scroll = ScrollState::new();
         state.browse_open = false;
         state.help = overlays::Help::default();
         state.modal_focus = None;
@@ -241,7 +253,15 @@ pub fn draw(
     let conversation_height =
         height.saturating_sub(3 + u32::from(height >= 12) + u32::from(!view.notice.is_empty()));
     let rows = editor_rows(&mut state.composer, conversation_height);
-    let geometry = (width, height, rows, state.navigator_shown);
+    // Leave room for both composer borders, the footer and the popup border.
+    let completion_bottom = rows + 3 + u32::from(!view.notice.is_empty());
+    let completion_limit = height.saturating_sub(completion_bottom + 3).min(4) as usize;
+    let geometry = (
+        pane_width(width, state),
+        height,
+        rows,
+        state.navigator_shown,
+    );
     let resized = state
         .viewport
         .replace(geometry)
@@ -314,6 +334,18 @@ pub fn draw(
                                     if control(ctx, browse_label) {
                                         actions.push(Action::Command("browse".into()));
                                     }
+                                    if rail_available(width, state)
+                                        && control(
+                                            ctx,
+                                            if state.rail_collapsed {
+                                                "F6 Show context"
+                                            } else {
+                                                "F6 Hide context"
+                                            },
+                                        )
+                                    {
+                                        actions.push(Action::ToggleRail);
+                                    }
                                     if control(ctx, "F1 Actions") {
                                         actions.push(Action::Command("palette".into()));
                                     }
@@ -323,9 +355,19 @@ pub fn draw(
                                     if height >= 12 {
                                         ctx.container().h(1).col(|_| {});
                                     }
-                                    draw_composer(ctx, composer, state, rows, &mut actions);
+                                    draw_composer(
+                                        ctx,
+                                        composer,
+                                        state,
+                                        rows,
+                                        completion_limit > 0,
+                                        &mut actions,
+                                    );
                                 }
                             });
+                        if rail_shown(width, state) {
+                            draw_rail(ctx, view, state, &mut actions);
+                        }
                     });
                     if !view.notice.is_empty() {
                         ctx.text(&view.notice).dim().truncate();
@@ -351,7 +393,16 @@ pub fn draw(
         });
     });
     if has_composer && !overlay && !state.help.is_open() {
-        draw_completion(ctx, state, rows, !view.notice.is_empty(), &mut actions);
+        draw_completion(
+            ctx,
+            state,
+            composer,
+            completion_bottom,
+            completion_limit,
+            &mut actions,
+        );
+    } else {
+        state.files.dismiss();
     }
     if showing_help {
         overlays::draw_help(ctx, &mut state.help, has_composer);
@@ -547,12 +598,70 @@ fn sidebar_width(width: u32) -> u32 {
     }
 }
 
-fn pane_width(width: u32, state: &SurfaceState) -> u32 {
+fn thread_width(width: u32, state: &SurfaceState) -> u32 {
     width.saturating_sub(if state.navigator_shown {
         sidebar_width(width)
     } else {
         0
     })
+}
+
+fn rail_available(width: u32, state: &SurfaceState) -> bool {
+    state.pane == crate::rex::PaneView::Conversation
+        && !state.active_key.is_empty()
+        && thread_width(width, state) >= RAIL_BREAKPOINT
+}
+
+fn rail_shown(width: u32, state: &SurfaceState) -> bool {
+    !state.rail_collapsed && rail_available(width, state)
+}
+
+fn pane_width(width: u32, state: &SurfaceState) -> u32 {
+    thread_width(width, state)
+        - if rail_shown(width, state) {
+            RAIL_WIDTH
+        } else {
+            0
+        }
+}
+
+fn draw_rail(
+    ctx: &mut Context,
+    view: &ui::View,
+    state: &mut SurfaceState,
+    actions: &mut Vec<Action>,
+) {
+    ctx.container()
+        .w(RAIL_WIDTH)
+        .border(Border::Rounded)
+        .border_sides(BorderSides {
+            left: true,
+            ..BorderSides::none()
+        })
+        .px(1)
+        .col(|ctx| {
+            ctx.text("Thread context").bold();
+            ctx.scrollable(&mut state.rail_scroll)
+                .grow(1)
+                .gap(1)
+                .col(|ctx| {
+                    if view.context.is_empty() {
+                        ctx.text("No thread context yet").dim();
+                    }
+                    for item in view.context.iter() {
+                        ctx.container().col(|ctx| {
+                            let accent = ctx.theme().primary;
+                            ctx.text(item.heading).fg(accent);
+                            ctx.text(&item.summary).wrap();
+                            for (label, action) in &item.actions {
+                                if ctx.button(*label).clicked {
+                                    actions.push(action.clone());
+                                }
+                            }
+                        });
+                    }
+                });
+        });
 }
 
 fn editor_rows(editor: &mut TextareaState, height: u32) -> u32 {
@@ -569,12 +678,34 @@ fn draw_composer(
     text: &mut String,
     state: &mut SurfaceState,
     rows: u32,
+    completion_visible: bool,
     actions: &mut Vec<Action>,
 ) {
     let focused = ctx.register_focusable_named("composer");
     let typed_slash = ctx
         .key_presses_when(focused)
         .any(|(_, key)| key.code == KeyCode::Char('/') && key.modifiers == KeyModifiers::NONE);
+    let pasted = ctx.paste().is_some();
+    let editing = ctx.key_presses_when(focused).any(|(_, k)| {
+        matches!(
+            k.code,
+            KeyCode::Char(_)
+                | KeyCode::Backspace
+                | KeyCode::Delete
+                | KeyCode::Left
+                | KeyCode::Right
+        )
+    });
+    if pasted || !focused {
+        state.files.dismiss();
+    } else if editing {
+        state.files.armed = true;
+    }
+    state.files.update(&state.composer);
+    let accepted = file_keys(ctx, focused, completion_visible, state, actions);
+    if accepted {
+        *text = state.composer.value();
+    }
     composer_keys(ctx, focused, state, actions);
     let theme = *ctx.theme();
     let width = pane_width(ctx.width(), state);
@@ -600,14 +731,55 @@ fn draw_composer(
         });
 }
 
+fn file_keys(
+    ctx: &mut Context,
+    focused: bool,
+    completion_visible: bool,
+    state: &mut SurfaceState,
+    actions: &mut Vec<Action>,
+) -> bool {
+    let Some(q) = &mut state.files.query else {
+        return false;
+    };
+    let Some((index, code)) = ctx
+        .key_presses_when(focused)
+        .filter(|(_, key)| key.modifiers == KeyModifiers::NONE)
+        .find_map(|(i, k)| {
+            (k.code == KeyCode::Esc
+                || completion_visible
+                    && !q.paths.is_empty()
+                    && matches!(k.code, KeyCode::Up | KeyCode::Down | KeyCode::Enter))
+            .then(|| (i, k.code.clone()))
+        })
+    else {
+        return false;
+    };
+    ctx.consume_event(index);
+    ctx.request_frame();
+    match code {
+        KeyCode::Esc => state.files.dismiss(),
+        KeyCode::Up => q.selected = q.selected.saturating_sub(1),
+        KeyCode::Down => q.selected = (q.selected + 1).min(q.paths.len() - 1),
+        _ => {
+            let selected = q.selected;
+            actions.extend(state.files.accept(&mut state.composer, selected));
+            return true;
+        }
+    }
+    false
+}
+
 fn draw_completion(
     ctx: &mut Context,
     state: &mut SurfaceState,
-    editor_rows: u32,
-    notice: bool,
+    composer: &mut String,
+    bottom: u32,
+    limit: usize,
     actions: &mut Vec<Action>,
 ) {
-    if !state.command_open {
+    state.files.update(&state.composer);
+    let file_count = state.files.query.as_ref().map_or(0, |q| q.paths.len());
+    if !state.command_open && file_count == 0 {
         return;
     }
     let indices = completion_indices(
@@ -615,17 +787,42 @@ fn draw_completion(
         state.command_escape.as_deref(),
         state.action_context,
     );
-    // Leave room for both composer borders, the footer and the popup border.
-    let bottom = editor_rows + 3 + u32::from(notice);
-    let limit = ctx.height().saturating_sub(bottom + 3).min(4) as usize;
-    if indices.is_empty() || limit == 0 {
+    if (indices.is_empty() && file_count == 0) || limit == 0 {
         return;
     }
-    let selected = state.command_selected.min(indices.len() - 1);
+    let selected = state.command_selected.min(indices.len().saturating_sub(1));
     let width = pane_width(ctx.width(), state);
-    let x = ctx.width().saturating_sub(width);
+    let x = ctx.width() - thread_width(ctx.width(), state);
     ctx.overlay_at_offset(Anchor::BottomLeft, x as i32, bottom as i32, |ctx| {
         floating_panel(ctx, COMPLETION_PANEL, width).col(|ctx| {
+            if let Some(q) = &state.files.query
+                && file_count > 0
+            {
+                let mut clicked = None;
+                for (i, path) in q
+                    .paths
+                    .iter()
+                    .enumerate()
+                    .skip(q.selected.saturating_sub(limit - 1))
+                    .take(limit)
+                {
+                    if choice_row(
+                        ctx,
+                        &format!("file-{}-{i}", q.id),
+                        path,
+                        width.saturating_sub(2),
+                        i == q.selected,
+                    ) {
+                        clicked = Some(i);
+                    }
+                }
+                if let Some(i) = clicked {
+                    actions.extend(state.files.accept(&mut state.composer, i));
+                    *composer = state.composer.value();
+                    ctx.request_frame();
+                }
+                return;
+            }
             for (position, &index) in indices
                 .iter()
                 .enumerate()
@@ -896,6 +1093,9 @@ fn global_actions(
             KeyCode::F(2) if !modal => Some(Action::Command("needs-you".into())),
             KeyCode::F(3) if !modal || browse_can_close => Some(Action::Command("browse".into())),
             KeyCode::F(4) if !modal => Some(Action::Command("details".into())),
+            KeyCode::F(6) if !modal && rail_available(ctx.width(), state) => {
+                Some(Action::ToggleRail)
+            }
             KeyCode::F(5) if !modal => Some(Action::Command("activity".into())),
             KeyCode::PageUp if key.modifiers.contains(KeyModifiers::ALT) => {
                 Some(Action::Command("earlier".into()))
@@ -1460,6 +1660,7 @@ pub(crate) mod tests {
                     &mut state,
                     reports::Geometry {
                         width: pane_width - MESSAGE_INSET,
+                        prose_width: pane_width - MESSAGE_INSET,
                         height: 8,
                     },
                     pane_width,
@@ -1483,6 +1684,156 @@ pub(crate) mod tests {
                     "canvas beyond the card on row {y} of {text:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn rail_breakpoints_preserve_the_scrolled_item_with_and_without_navigation() {
+        let mut backend = ResizableBackend::new(170, 24);
+        let mut state = SurfaceState::new();
+        state.active_key = "env/thread".into();
+        let mut view = ui::View {
+            messages: (0..20)
+                .map(|i| ui::MessageView {
+                    key: format!("item-{i}"),
+                    role: "Agent".into(),
+                    text: format!("Item {i}\n\n```diff\n+{}\n```", "text ".repeat(24)).into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut draft = "Retained draft · 日本語".to_owned();
+        let mut modal = String::new();
+        for (width, nav, expected_rail) in [
+            (170, false, true),
+            (124, false, false),
+            (125, false, true),
+            (158, true, false),
+            (159, true, true),
+            (150, true, false),
+            (150, false, true),
+        ] {
+            state.browse_open = nav;
+            for step in 0..5 {
+                let events = if step == 0 {
+                    vec![slt::Event::Resize(width, 24)]
+                } else {
+                    vec![]
+                };
+                backend.run_with_events(events, |ctx| {
+                    draw(ctx, &view, &mut draft, &mut modal, None, &mut state);
+                });
+                if let Some(layout) = &state.transcript_layout {
+                    view.transcript_scroll = layout.top;
+                    view.follow = layout.follow;
+                }
+            }
+            assert_eq!(
+                backend.find_text("Thread context").is_some(),
+                expected_rail,
+                "{width}, nav {nav}"
+            );
+            let layout = state.transcript_layout.as_ref().unwrap();
+            if width == 170 {
+                view.transcript_scroll = layout.item_offset("item-5").unwrap() + 1;
+                view.follow = false;
+                for _ in 0..2 {
+                    backend.render(|ctx| {
+                        draw(ctx, &view, &mut draft, &mut modal, None, &mut state);
+                    });
+                }
+            }
+            let layout = state.transcript_layout.as_ref().unwrap();
+            assert_eq!(
+                layout.item_at(layout.top),
+                Some(("item-5", 1)),
+                "{width}, nav {nav}"
+            );
+            assert_eq!(draft, "Retained draft · 日本語");
+        }
+    }
+
+    #[test]
+    fn opening_the_rail_at_the_same_pane_width_preserves_the_diff_anchor() {
+        let mut backend = ResizableBackend::new(100, 24);
+        let mut state = SurfaceState::new();
+        state.active_key = "env/thread".into();
+        let mut view = ui::View {
+            messages: (0..20)
+                .map(|i| ui::MessageView {
+                    key: format!("item-{i}"),
+                    role: "Agent".into(),
+                    text: format!("Item {i}\n\n```diff\n+{}\n```", "x".repeat(90)).into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let mut draft = String::new();
+        let mut modal = String::new();
+        let mut frame = |events, requested: Option<usize>| {
+            if let Some(top) = requested {
+                view.transcript_scroll = top;
+            }
+            backend.run_with_events(events, |ctx| {
+                draw(ctx, &view, &mut draft, &mut modal, None, &mut state);
+            });
+            if let Some(layout) = &state.transcript_layout {
+                view.transcript_scroll = layout.top;
+                view.follow = layout.follow;
+            }
+            state.transcript_layout.clone()
+        };
+
+        frame(vec![], None);
+        let wide = frame(vec![], None).unwrap();
+        let top = wide.item_offset("item-12").unwrap() + 1;
+        let before = frame(vec![], Some(top)).unwrap();
+        assert_eq!(before.item_at(before.top), Some(("item-12", 1)));
+
+        assert!(frame(vec![slt::Event::Resize(132, 24)], None).is_none());
+        frame(vec![], None);
+        let after = frame(vec![], None).unwrap();
+        assert_eq!(after.width, before.width);
+        assert!(after.top > before.top, "diff lines wrap with the rail open");
+        assert_eq!(after.item_at(after.top), Some(("item-12", 1)));
+        backend.assert_contains("Thread context");
+    }
+
+    #[test]
+    fn closing_the_rail_widens_tables_and_diffs_and_keeps_prose_wrapped() {
+        let mut backend = ResizableBackend::new(158, 36);
+        let mut state = SurfaceState::new();
+        state.active_key = "env/thread".into();
+        let view = ui::View { messages: vec![ui::MessageView {
+            key: "wide".into(), role: "Agent".into(),
+            text: format!("{}ProseTail\n\n| Header | Value |\n|---|---|\n| {} | TableTail |\n\n```diff\n+{}DiffTail\n```", "word ".repeat(20), "column ".repeat(13), "a".repeat(103)).into(),
+            ..Default::default()
+        }].into(), ..Default::default() };
+        for collapsed in [false, true] {
+            state.rail_collapsed = collapsed;
+            for _ in 0..4 {
+                backend.render(|ctx| {
+                    draw(
+                        ctx,
+                        &view,
+                        &mut String::new(),
+                        &mut String::new(),
+                        None,
+                        &mut state,
+                    );
+                });
+            }
+            let x = |word| {
+                backend
+                    .find_text(word)
+                    .unwrap_or_else(|| panic!("missing {word}\n{}", backend.text()))
+                    .0
+            };
+            assert!(x("ProseTail") < MESSAGE_WIDTH);
+            assert_eq!(x("DiffTail") > MESSAGE_WIDTH, collapsed);
+            assert_eq!(x("TableTail") > MESSAGE_WIDTH, collapsed);
         }
     }
 
@@ -2191,6 +2542,47 @@ pub(crate) mod tests {
         assert!(actions.iter().any(
             |action| matches!(action, Action::OpenSource(source) if source == &question.source)
         ));
+    }
+
+    #[test]
+    fn enter_edits_the_draft_when_the_file_popup_is_too_short_to_render() {
+        let mut backend = ResizableBackend::new(100, 8);
+        let mut state = SurfaceState::new();
+        state.active_key = "env/thread".into();
+        state.files.set_scope(Some(files::FileScope {
+            environment: "env".into(),
+            thread: "thread".into(),
+            root: "/fixture/worktree".into(),
+            generation: 1,
+        }));
+        let view = ui::View::default();
+        let mut editor = "@file".to_owned();
+        let mut modal_editor = String::new();
+        backend.render(|ctx| {
+            draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+            ctx.focus_by_name("composer");
+        });
+        state.files.armed = true;
+        state.files.update(&state.composer);
+        let id = state.files.query.as_ref().unwrap().id.clone();
+        state.files.receive(&id, vec!["file-result.md".into()]);
+        backend.render(|ctx| {
+            draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+        });
+        backend.assert_contains("file-result.md");
+
+        backend.run_with_events(vec![slt::Event::Resize(100, 7)], |ctx| {
+            draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+        });
+        assert!(backend.find_text("file-result.md").is_none());
+        assert_eq!(state.files.query.as_ref().unwrap().paths.len(), 1);
+        backend.run_with_events(
+            slt::EventBuilder::new().key_code(KeyCode::Enter).build(),
+            |ctx| {
+                draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
+            },
+        );
+        assert_eq!(editor, "@file\n");
     }
 
     #[test]

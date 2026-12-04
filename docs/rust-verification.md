@@ -1,3 +1,57 @@
+# Phase 3 · Slice 2 · Thread context and file completion
+
+The checks ran on Apple M1 Pro (arm64) with `NO_COLOR` unset. Both PTY suites used the release binary, the real adapter and synthetic native endpoints.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 246 Rust tests and rustdoc passed. |
+| `scripts/check.sh` | Syntax checks, 294 Node tests and five Python tests passed. |
+| `scripts/build-rust.sh` | Built t3oxide 0.11.0. `codesign --verify dist/t3oxide` passed. |
+| `tests/slt_terminal.py --binary dist/t3oxide` | All 31 SLT PTY checks passed. |
+| `tests/slice2_terminal.py --binary dist/t3oxide` | Rail, file completion, dashboard, Scratchpad, browser and optional Leaf workflows passed. |
+
+The SLT frame tests crossed 124/125 columns with the navigator closed and 158/159 with it open. The same transcript item and inner row stayed at the top. Closing the rail widened the table and diff. Prose kept its 86-column limit.
+
+The Slice 2 PTY opened a native question from the rail and resized the open form. The edited draft survived. Two host fixtures shared thread IDs. Only the selected host received `projects.searchEntries`, with its exact worktree and a 16-file limit. Escape dismissed the results. Bracketed paste preserved its literal newline and mention. The older companion accepted the draft without a search capability.
+
+Separate tests replaced a token at a Unicode caret while preserving the suffix and the spaces in the selected path. They rejected late responses across query and thread changes, exercised native RPC cancellation, and retained the active plan and checkpoint after transcript paging.
+
+## Sol-loop Round 1 fixes
+
+All five checks passed on OMV (Linux x86_64) through `t3-check` with
+`NO_COLOR` unset. Both PTY suites used the release binary and synthetic native
+endpoints.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 249 Rust tests and rustdoc passed. |
+| `scripts/check.sh` | Syntax checks, 295 Node tests and five Python tests passed. |
+| `scripts/build-rust.sh` | Built t3oxide 0.11.0 with SLT. |
+| `tests/slt_terminal.py --binary dist/t3oxide` | All 31 PTY checks passed. |
+| `tests/slice2_terminal.py --binary dist/t3oxide` | Rail, file completion, dashboard, Scratchpad, boards, browser open and optional Leaf review returns passed. |
+
+The focused tests checked mention quoting and escaping, the reading anchor when
+diffs rewrap at 100→132 columns, a native worktree change during a file search,
+and Enter in a seven-row terminal. All 61 SLT unit tests also passed on M1 Pro.
+
+## Sol-loop Round 2 fix
+
+All five checks passed on OMV (Linux x86_64) through `t3-check` with
+`NO_COLOR` unset. Both PTY suites used the release binary and synthetic native
+endpoints.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 250 Rust tests and rustdoc passed. |
+| `scripts/check.sh` | Syntax checks, 295 Node tests and five Python tests passed. |
+| `scripts/build-rust.sh` | Built t3oxide 0.11.0 with SLT. |
+| `tests/slt_terminal.py --binary dist/t3oxide` | All 31 PTY checks passed. |
+| `tests/slice2_terminal.py --binary dist/t3oxide` | Rail, file completion, dashboard, Scratchpad, boards, browser open and optional Leaf review returns passed. |
+
+The U+FEFF filename test failed before the fix and passed after it. The
+pinned T3 parser returned `file` for the bare mention and the full filename
+for the quoted mention. [T3 mention parser](https://github.com/pingdotgg/t3code/blob/ac8dce0cc3abd8a337f2d806b5082a6834b9b81a/packages/shared/src/composerInlineTokens.ts)
+
 # Optional Leaf reviews and Scratchpad boards
 
 The following checks ran on Apple M1 Pro with `NO_COLOR` unset.

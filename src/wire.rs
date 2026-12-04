@@ -13,7 +13,7 @@ use std::os::fd::AsRawFd;
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{
     Arc, Mutex, MutexGuard,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -321,6 +321,28 @@ impl Connection {
         id: Option<&str>,
         timeout: Duration,
     ) -> Reply {
+        self.request_inner(op, fields, id, timeout, None)
+    }
+
+    pub(crate) fn request_cancellable(
+        &self,
+        op: &str,
+        fields: Value,
+        id: &str,
+        timeout: Duration,
+        cancelled: &AtomicBool,
+    ) -> Reply {
+        self.request_inner(op, fields, Some(id), timeout, Some(cancelled))
+    }
+
+    fn request_inner(
+        &self,
+        op: &str,
+        fields: Value,
+        id: Option<&str>,
+        timeout: Duration,
+        cancelled: Option<&AtomicBool>,
+    ) -> Reply {
         let mutation = Mutation::parse(op);
         let cancellable = mutation.is_none() && op != "hello";
         if mutation.is_none()
@@ -337,6 +359,7 @@ impl Connection {
                     | "inspect-item"
                     | "projects"
                     | "launch-defaults"
+                    | "search-files"
                     | "thread-review"
                     | "thread-preview"
                     | "native-defaults"
@@ -398,6 +421,10 @@ impl Connection {
                 ));
             }
             transport.state.check_access(op, mutation)?;
+            // A queued worker can reach admission after the composer has changed.
+            if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(Fault::new("cancelled", "File search dismissed.", false));
+            }
             let queues = &mut transport.queues;
             let stop = mutation == Some(Mutation::Stop);
             let count = queues.pending.values().filter(|p| p.stop == stop).count();

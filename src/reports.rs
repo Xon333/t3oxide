@@ -40,6 +40,7 @@ const AMBIENT_OVERRIDES: &[&str] = &[
 /// Available report cells; resize participates in memoization and overflow checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geometry {
+    pub prose_width: u32,
     pub width: u32,
     pub height: u32,
 }
@@ -216,7 +217,7 @@ impl Cache {
                             for warning in warnings {
                                 ctx.text(warning).fg(theme.warning).wrap();
                             }
-                            draw_source(ctx, original, geometry.width);
+                            draw_source(ctx, original, geometry.prose_width);
                         }
                     }
                 }
@@ -276,7 +277,7 @@ pub fn draw_markdown(ctx: &mut Context, markdown: &str, width: u32) {
     let width = width.max(1);
     draw_markdown_blocks(
         ctx,
-        &prepare_markdown(markdown, width, &LinkContext::default()),
+        &prepare_markdown(markdown, width, width, &LinkContext::default()),
         width,
     );
 }
@@ -290,11 +291,17 @@ enum MarkdownBlock {
     Table(table::Table),
 }
 
-fn prepare_markdown(markdown: &str, width: u32, links: &LinkContext) -> Vec<MarkdownBlock> {
+fn prepare_markdown(
+    markdown: &str,
+    width: u32,
+    prose_width: u32,
+    links: &LinkContext,
+) -> Vec<MarkdownBlock> {
     let mut blocks = Vec::new();
     let mut preceding = 0;
     let mut depth = 0usize;
     let mut block: Option<(usize, usize, TagEnd)> = None;
+    let mut code_width = prose_width;
     let mut code = String::new();
     for (event, range) in Parser::new_ext(markdown, Options::ENABLE_TABLES).into_offset_iter() {
         match event {
@@ -308,6 +315,14 @@ fn prepare_markdown(markdown: &str, width: u32, links: &LinkContext) -> Vec<Mark
                             | Tag::Table(_)
                     )
                 {
+                    code_width = match &tag {
+                        Tag::CodeBlock(CodeBlockKind::Fenced(lang))
+                            if matches!(lang.as_ref(), "diff" | "patch") =>
+                        {
+                            width
+                        }
+                        _ => prose_width,
+                    };
                     block = Some((range.start, depth, tag.to_end()));
                     code.clear();
                 }
@@ -322,13 +337,13 @@ fn prepare_markdown(markdown: &str, width: u32, links: &LinkContext) -> Vec<Mark
                     if !markdown[preceding..start].trim().is_empty() {
                         blocks.push(MarkdownBlock::Inline(inline::Flow::prepare(
                             &markdown[preceding..start],
-                            width,
+                            prose_width,
                             links,
                         )));
                     }
                     let source = &markdown[start..range.end];
                     let block = match kind {
-                        TagEnd::CodeBlock => MarkdownBlock::Code(source_lines(&code, width)),
+                        TagEnd::CodeBlock => MarkdownBlock::Code(source_lines(&code, code_width)),
                         TagEnd::Heading(_) => {
                             let mut first = source.len();
                             let mut last = 0;
@@ -344,7 +359,7 @@ fn prepare_markdown(markdown: &str, width: u32, links: &LinkContext) -> Vec<Mark
                             }
                             MarkdownBlock::Heading(inline::Flow::prepare(
                                 source.get(first..last).unwrap_or_default(),
-                                width,
+                                prose_width,
                                 links,
                             ))
                         }
@@ -360,7 +375,7 @@ fn prepare_markdown(markdown: &str, width: u32, links: &LinkContext) -> Vec<Mark
                                 })
                                 .collect::<Vec<_>>()
                                 .join("\n");
-                            MarkdownBlock::Quote(prepare_markdown(&text, width, links))
+                            MarkdownBlock::Quote(prepare_markdown(&text, width, prose_width, links))
                         }
                         TagEnd::Table => {
                             MarkdownBlock::Table(table::Table::prepare(source, width, links))
@@ -377,7 +392,7 @@ fn prepare_markdown(markdown: &str, width: u32, links: &LinkContext) -> Vec<Mark
     if !markdown[preceding..].trim().is_empty() {
         blocks.push(MarkdownBlock::Inline(inline::Flow::prepare(
             &markdown[preceding..],
-            width,
+            prose_width,
             links,
         )));
     }
@@ -474,6 +489,7 @@ fn prepare_document(
                         parts.push(Part::Markdown(prepare_markdown(
                             &markdown[preceding..start],
                             geometry.width,
+                            geometry.prose_width,
                             links,
                         )));
                     }
@@ -481,7 +497,14 @@ fn prepare_document(
                     parts.push(Part::Mermaid {
                         offset: start,
                         original,
-                        rendered: render_flowchart(&code, geometry, runtime),
+                        rendered: render_flowchart(
+                            &code,
+                            Geometry {
+                                width: geometry.prose_width.min(geometry.width),
+                                ..geometry
+                            },
+                            runtime,
+                        ),
                     });
                     preceding = range.end;
                 }
@@ -493,6 +516,7 @@ fn prepare_document(
         parts.push(Part::Markdown(prepare_markdown(
             &markdown[preceding..],
             geometry.width,
+            geometry.prose_width,
             links,
         )));
     }
@@ -681,6 +705,7 @@ mod tests {
     const FLOWCHART: &str = "Before\n\n```mermaid\nflowchart TD\n A[Complete source revision label] --> B[日本語 🦀 ready]\n```\n\nAfter";
     const GEOMETRY: Geometry = Geometry {
         width: 100,
+        prose_width: 100,
         height: 35,
     };
 
@@ -705,6 +730,7 @@ mod tests {
         let markdown = "```mermaid\nflowchart TD\n A[Review source] --> B[Check draft]\n B --> C[Submit answer]\n C --> D[Wait for receipt]\n D --> E[Native acknowledgement]\n```\n\n## Remaining\nEnd of report";
         let geometry = Geometry {
             width: 80,
+            prose_width: 80,
             height: 8,
         };
         let document = cache.prepare(
@@ -774,6 +800,7 @@ mod tests {
                         markdown,
                         Geometry {
                             width: 28,
+                            prose_width: 28,
                             height: 44,
                         },
                         &LinkContext::default(),
@@ -1091,6 +1118,7 @@ mod tests {
                         markdown,
                         Geometry {
                             width: 28,
+                            prose_width: 28,
                             height: 32,
                         },
                         &LinkContext::default(),

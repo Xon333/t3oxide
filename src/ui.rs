@@ -28,6 +28,7 @@ pub struct View {
     pub browse_incomplete: bool,
     pub selected: usize,
     pub messages: Arc<[MessageView]>,
+    pub(crate) context: Arc<[ContextItem]>,
     pub transcript_scroll: usize,
     pub follow: bool,
     pub status: String,
@@ -35,6 +36,13 @@ pub struct View {
     pub inspector: Vec<(String, String)>,
     pub requests: usize,
     pub pending: usize,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ContextItem {
+    pub heading: &'static str,
+    pub summary: String,
+    pub actions: Vec<(&'static str, crate::slt_ui::Action)>,
 }
 
 #[derive(Clone, Debug)]

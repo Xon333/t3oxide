@@ -66,3 +66,6 @@ workspace, examples/bench targets and dev-only dependencies, and records the
 base and patch above. No upstream examples, workspace crates or dependency
 sources are bundled. Application regressions exercise the shared frame kernel
 through TestBackend and the real run_async_with terminal entry point.
+
+TextareaState::replace_selection exposes the existing bounded, undoable edit
+for inserting a file completion over its grapheme range.

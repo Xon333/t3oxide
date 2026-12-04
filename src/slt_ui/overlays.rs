@@ -95,6 +95,7 @@ pub(super) fn draw_help(ctx: &mut Context, help: &mut Help, composer: bool) {
                             ("Ctrl+R", "Refresh"),
                             ("Ctrl+S", "Stop"),
                             ("Tab / Shift+Tab", "Move focus"),
+                            ("F6", "Toggle context on wide threads"),
                             ("↑↓ / Enter", "Move / select"),
                             ("Ctrl+Q", "Exit"),
                         ] {

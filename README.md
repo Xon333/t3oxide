@@ -48,6 +48,10 @@ Activate a Markdown thread link to open its conversation in a Rex tab. An existi
 
 Rex Native uses the host terminal's foreground, background and ANSI colors. Use **Actions → Theme** to switch to Violet, Cyan, Lime or [Custom](NATIVE.md#themes). The choice applies at once and new panes reuse it.
 
+Wide conversations show a 32-column context rail with pending requests, the proposed plan, linked PR checks and the latest file change. Press **F6** to hide or show it. Prose wraps at 86 columns. Tables and diffs can use the spare width when the rail closes.
+
+In the composer, type `@query` to search files on the thread’s worktree host. Use the arrow keys to select a result and **Enter** to insert its relative path. **Esc** dismisses the list. Older companions keep ordinary text entry.
+
 ## Input
 
 | Input | Action |
