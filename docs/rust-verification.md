@@ -45,6 +45,28 @@ The JPEG fixture put an APP1 segment after scan data with a stuffed byte and a
 restart marker. Validation rejected its overlong segment even though end-of-image
 bytes were present. The same fixture passed with the correct segment length.
 
+## Sol-loop Round 3 fix
+
+The checks ran on OMV (Linux x86_64) through `t3-check` with `NO_COLOR` unset.
+Both PTY suites used the release binary and synthetic native endpoints.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check.sh` | Syntax checks, 299 Node tests and five Python tests passed. |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 255 Rust tests and rustdoc passed. |
+| `scripts/build-rust.sh` | Built t3oxide 0.11.0 with SLT. |
+| `tests/slt_terminal.py --binary dist/t3oxide` | All 35 SLT PTY checks passed. |
+| `tests/slice2_terminal.py --binary dist/t3oxide` | Rail, file completion, dashboard, Scratchpad, boards, browser open and optional Leaf review returns passed. |
+
+The journal fixture lost the reply and expired the pending upload. Recovery
+followed `nextCursor` and saved the matching receipt from page two. The fixture
+recorded one total dispatch. Repeated cursors, missing continuation cursors and
+detached pages without a match kept the operation pending.
+
+The native contract confirms that a detached page can skip rows between the
+requested cursor and the target.
+[Native history contract](https://github.com/pingdotgg/t3code/blob/98fd43f78b67e0a1088c0f33c568f2b3a2836072/packages/contracts/src/environmentHttp.ts#L758)
+
 # Phase 3 · Slice 2 · Thread context and file completion
 
 The checks ran on Apple M1 Pro (arm64) with `NO_COLOR` unset. Both PTY suites used the release binary, the real adapter and synthetic native endpoints.

@@ -1152,14 +1152,30 @@ export class T3 {
           reconciledSend = p.messages?.some(m => m?.id === messageId && m.role === 'user' && matches(m)) ||
             p.visibleTurnItems.some(matchesItem);
           if (reconciledSend) result = {sequence:snapshot.snapshotSequence};
-          else if (snapshot.historyCursor) {
-            const params = new URLSearchParams({cursor:snapshot.historyCursor, throughEntryId:messageId,
-              view:'conversation', detach:'1'});
-            const page = await this.http(`/api/orchestration/threads/${encodeURIComponent(threadId)}/history?${params}`);
-            requireThat(Array.isArray(page.items) && Number.isSafeInteger(page.snapshotSequence),
-              'Unsupported T3 history page.', 'incompatible');
-            reconciledSend = page.items.some(matchesItem);
-            if (reconciledSend) result = {sequence:page.snapshotSequence};
+          else {
+            const visited = new Set();
+            let cursor = snapshot.historyCursor;
+            let complete = cursor == null && snapshot.hasMoreHistory === false;
+            let contiguous = true;
+            while (typeof cursor === 'string' && cursor && !visited.has(cursor) && visited.size < 32) {
+              visited.add(cursor);
+              const params = new URLSearchParams({cursor, throughEntryId:messageId,
+                view:'conversation', detach:'1'});
+              const page = await this.http(`/api/orchestration/threads/${encodeURIComponent(threadId)}/history?${params}`);
+              requireThat(Array.isArray(page.items) && Number.isSafeInteger(page.snapshotSequence),
+                'Unsupported T3 history page.', 'incompatible');
+              if (page.items.some(matchesItem)) {
+                reconciledSend = true;
+                result = {sequence:page.snapshotSequence};
+                break;
+              }
+              // A detached page can jump over history between the cursor and the target.
+              contiguous &&= page.detached !== true;
+              cursor = page.nextCursor;
+              complete = contiguous && cursor === null && page.hasMoreHistory === false;
+            }
+            requireThat(reconciledSend || complete,
+              'Send remains uncertain: native history is incomplete. The saved send was not replayed.', 'uncertain_send');
           }
         }
         if (isLaunch && receipt.uncertain) {

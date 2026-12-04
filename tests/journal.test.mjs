@@ -54,7 +54,7 @@ test('restart replays prepared exact Stop, never derives a new run from fresh st
   server.close();
 });
 
-test('attachment send recovers from older history after its pending upload expires', async t => {
+test('attachment send recovers from the second history page after its pending upload expires', async t => {
   const path = await directory(t), s = state();
   const image = {type:'image', id:'pending-1', name:'image.gif', mimeType:'image/gif', sizeBytes:35};
   const a = {id:'older-image-send', environmentId:'env-a', threadId:'thread-a',
@@ -76,16 +76,34 @@ test('attachment send recovers from older history after its pending upload expir
   t.after(() => server.close());
   server.bounded = async () => ({snapshotSequence:20, historyCursor:'older-cursor', hasMoreHistory:true,
     projection:{...s.projection, visibleTurnItems:[{item:{...accepted, messageId:'newer-message'}}]}});
+  const cursors = [];
+  let secondPage;
   server.http = async request => {
     const url = new URL(request, 'https://fixture.invalid');
     assert.equal(url.pathname, '/api/orchestration/threads/thread-a/history');
-    assert.equal(url.searchParams.get('cursor'), 'older-cursor');
+    const cursor = url.searchParams.get('cursor');
+    cursors.push(cursor);
     assert.equal(url.searchParams.get('throughEntryId'), accepted.messageId);
     assert.equal(url.searchParams.get('detach'), '1');
-    return {snapshotSequence:21, items:[{item:accepted}]};
+    if (cursor === 'older-cursor') return {snapshotSequence:20, items:[], nextCursor:'page-2', hasMoreHistory:true};
+    assert.equal(cursor, 'page-2');
+    return secondPage;
   };
+  for (const pagination of [
+    {nextCursor:'older-cursor', hasMoreHistory:true},
+    {nextCursor:null, hasMoreHistory:true},
+    {nextCursor:null, hasMoreHistory:false, detached:true},
+  ]) {
+    secondPage = {snapshotSequence:21, items:[], ...pagination};
+    await assert.rejects(server.act('send', a), {code:'uncertain_send', uncertain:true});
+    assert.deepEqual(cursors.splice(0), ['older-cursor', 'page-2']);
+    assert.equal(s.calls.length, 1);
+    assert.equal(server.journal.access(a.id, hash({op:'send',...a})).result, undefined);
+  }
+  secondPage = {snapshotSequence:21, items:[{item:accepted}], nextCursor:null, hasMoreHistory:false};
   const result = await server.act('send', a);
   assert.deepEqual(result, {sequence:21, reconciled:true});
+  assert.deepEqual(cursors, ['older-cursor', 'page-2']);
   assert.equal(s.calls.length, 1);
   assert.deepEqual(server.journal.access(a.id, hash({op:'send',...a})).result, result);
 });
