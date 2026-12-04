@@ -54,6 +54,42 @@ test('restart replays prepared exact Stop, never derives a new run from fresh st
   server.close();
 });
 
+test('attachment send recovers from older history after its pending upload expires', async t => {
+  const path = await directory(t), s = state();
+  const image = {type:'image', id:'pending-1', name:'image.gif', mimeType:'image/gif', sizeBytes:35};
+  const a = {id:'older-image-send', environmentId:'env-a', threadId:'thread-a',
+    message:'Original caption', attachments:[image]};
+  let pendingUpload = image.id, accepted;
+  s.dispatch = async (_tag, payload) => {
+    if (payload.attachments[0].id !== pendingUpload) throw new Fault('rejected', 'Pending upload expired.');
+    accepted = {threadId:payload.threadId, messageId:payload.messageId, type:'user_message',
+      text:payload.text, attachments:[{...image, id:'claimed-1'}]};
+    throw new Fault('disconnected', 'Lost acknowledgement.', true);
+  };
+  let server = backend(path, s);
+  server.descriptor.capabilities.attachmentUploads = true;
+  await assert.rejects(server.act('send', a), {uncertain:true});
+  server.close();
+
+  pendingUpload = null;
+  server = backend(path, s);
+  t.after(() => server.close());
+  server.bounded = async () => ({snapshotSequence:20, historyCursor:'older-cursor', hasMoreHistory:true,
+    projection:{...s.projection, visibleTurnItems:[{item:{...accepted, messageId:'newer-message'}}]}});
+  server.http = async request => {
+    const url = new URL(request, 'https://fixture.invalid');
+    assert.equal(url.pathname, '/api/orchestration/threads/thread-a/history');
+    assert.equal(url.searchParams.get('cursor'), 'older-cursor');
+    assert.equal(url.searchParams.get('throughEntryId'), accepted.messageId);
+    assert.equal(url.searchParams.get('detach'), '1');
+    return {snapshotSequence:21, items:[{item:accepted}]};
+  };
+  const result = await server.act('send', a);
+  assert.deepEqual(result, {sequence:21, reconciled:true});
+  assert.equal(s.calls.length, 1);
+  assert.deepEqual(server.journal.access(a.id, hash({op:'send',...a})).result, result);
+});
+
 test('attachment send reconciliation keeps the first durable acceptance evidence', async t => {
   const journal = new Journal(await directory(t), scope);
   const a = { ...action, id:'image-send' };

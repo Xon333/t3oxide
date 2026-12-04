@@ -1147,10 +1147,20 @@ export class T3 {
               return accepted?.type === image.type && accepted.name === image.name &&
                 accepted.mimeType === image.mimeType && accepted.sizeBytes === image.sizeBytes;
             });
+          const matchesItem = ({item}) => item?.messageId === messageId &&
+            item.type === 'user_message' && matches(item);
           reconciledSend = p.messages?.some(m => m?.id === messageId && m.role === 'user' && matches(m)) ||
-            p.visibleTurnItems.some(({item}) => item?.messageId === messageId &&
-              item.type === 'user_message' && matches(item));
+            p.visibleTurnItems.some(matchesItem);
           if (reconciledSend) result = {sequence:snapshot.snapshotSequence};
+          else if (snapshot.historyCursor) {
+            const params = new URLSearchParams({cursor:snapshot.historyCursor, throughEntryId:messageId,
+              view:'conversation', detach:'1'});
+            const page = await this.http(`/api/orchestration/threads/${encodeURIComponent(threadId)}/history?${params}`);
+            requireThat(Array.isArray(page.items) && Number.isSafeInteger(page.snapshotSequence),
+              'Unsupported T3 history page.', 'incompatible');
+            reconciledSend = page.items.some(matchesItem);
+            if (reconciledSend) result = {sequence:page.snapshotSequence};
+          }
         }
         if (isLaunch && receipt.uncertain) {
           // Explicit recovery first reconciles the persisted exact native

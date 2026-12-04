@@ -95,15 +95,45 @@ fn png_structure(bytes: &[u8]) -> Option<()> {
     }
 }
 
+fn jpeg_scan_end(mut bytes: &[u8]) -> Option<&[u8]> {
+    let mut has_data = false;
+    loop {
+        let offset = bytes.iter().position(|&byte| byte == 0xff)?;
+        has_data |= offset != 0;
+        let marker = &bytes[offset..];
+        let mut code = &marker[1..];
+        while let Some(rest) = code.strip_prefix(b"\xff") {
+            code = rest;
+        }
+        let (&kind, rest) = code.split_first()?;
+        match kind {
+            0x00 => has_data = true, // A stuffed 0xff data byte.
+            0xd0..=0xd7 => {}        // Restart markers stay inside the scan.
+            _ => return has_data.then_some(marker),
+        }
+        bytes = rest;
+    }
+}
+
 fn jpeg_structure(bytes: &[u8]) -> Option<()> {
-    let mut segments = bytes.get(2..)?.strip_suffix(b"\xff\xd9")?;
+    let mut segments = bytes.strip_prefix(b"\xff\xd8")?;
     let mut has_frame = false;
+    let mut has_scan = false;
     loop {
         let mut marker = segments.strip_prefix(b"\xff")?;
         while let Some(rest) = marker.strip_prefix(b"\xff") {
             marker = rest;
         }
         let (&kind, rest) = marker.split_first()?;
+        match kind {
+            0xd9 => return (has_scan && rest.is_empty()).then_some(()),
+            0x00 | 0xd0..=0xd8 => return None,
+            0x01 => {
+                segments = rest;
+                continue;
+            }
+            _ => {}
+        }
         let size = u16::from_be_bytes(rest.get(..2)?.try_into().ok()?) as usize;
         if size < 2 {
             return None;
@@ -120,13 +150,13 @@ fn jpeg_structure(bytes: &[u8]) -> Option<()> {
             }
             0xda => {
                 let components = *segment.get(2)? as usize;
-                return (has_frame
-                    && components != 0
-                    && size == 6 + 2 * components
-                    && !next.is_empty())
-                .then_some(());
+                if !has_frame || components == 0 || size != 6 + 2 * components {
+                    return None;
+                }
+                segments = jpeg_scan_end(next)?;
+                has_scan = true;
+                continue;
             }
-            0x00 | 0xd0..=0xd9 => return None,
             _ => {}
         }
         segments = next;
@@ -590,6 +620,16 @@ mod tests {
             assert_eq!(image.mime_type, mime_type);
             state.remove_image(&source, &image.generation).unwrap();
         }
+    }
+
+    #[test]
+    fn jpeg_rejects_truncated_app1_after_scan() {
+        let scan = b"\xff\xd8\xff\xc0\0\x0b\x08\0\x01\0\x01\x01\x01\x11\0\
+                     \xff\xda\0\x08\x01\x01\0\0\x3f\0\xff\0\xff\xd0\x01";
+        let complete = [scan.as_slice(), b"\xff\xe1\0\x04ab\xff\xd9"].concat();
+        let truncated = [scan.as_slice(), b"\xff\xe1\0\x10ab\xff\xd9"].concat();
+        assert!(validate_structure(&complete, "image/jpeg").is_ok());
+        assert!(validate_structure(&truncated, "image/jpeg").is_err());
     }
 
     #[test]
