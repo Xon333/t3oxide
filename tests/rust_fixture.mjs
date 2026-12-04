@@ -5,6 +5,7 @@
 // Configure through a private --config host.json. Optional fixture fields:
 // { stateFile, logFile, dropAckOnce, rejectSend, ackDelayMs, shellPauseFile, disconnectAfterMs, unavailable, stream, scheduledTasks, reviewSourcesFile }.
 import { readFileSync, writeFileSync, appendFileSync, existsSync, realpathSync, renameSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { run } from '../adapter/main.mjs';
 import { T3 } from '../adapter/t3.mjs';
@@ -151,6 +152,17 @@ export function createFixture(config, emit) {
   };
   const native = async (tag, payload) => {
     log({ native: tag, payload });
+    if (tag === 'attachments.createUploadUrl') {
+      state.imageMints = (state.imageMints ?? 0) + 1;
+      persist();
+      const attachmentId = 'pending-' + state.imageMints;
+      return {attachmentId, relativeUrl:'/api/attachments/upload/' + attachmentId,
+        expiresAt:Date.now() + (options.expireFirstMint && state.imageMints === 1 ? -1 : 60_000)};
+    }
+    if (tag === 'assets.createUrl') {
+      if (!state.uploads?.[payload.resource.attachmentId]) throw new Fault('missing','Image not stored');
+      return {relativeUrl:'/fixture/asset', expiresAt:Date.now()+60_000};
+    }
     if (tag === 'server.getConfig') return structuredClone(serverConfig);
     if (tag === 'server.getSettings') return structuredClone(serverConfig.settings);
     if (tag === 'projects.searchEntries') {
@@ -170,6 +182,10 @@ export function createFixture(config, emit) {
       .filter(p => p.thread.title.toLowerCase().includes(payload.query.toLowerCase()) || p.visibleTurnItems.some(r => r.item.text?.toLowerCase().includes(payload.query.toLowerCase())))
       .slice(0, payload.limit ?? 50).map(p => ({ threadId: p.thread.id, projectId: p.thread.projectId })) };
     if (!['orchestration.dispatchCommand', 'orchestration.launchThread'].includes(tag)) throw new Fault('unsupported', `Unknown fixture RPC: ${tag}`);
+    // T3 claims pending attachments before dispatch consults the command receipt.
+    if (payload.type === 'message.dispatch' &&
+        payload.attachments?.some(image => !state.uploads?.[image.id]))
+      throw new Fault('rejected', 'Fixture pending upload expired.');
     const fingerprint = hash({ tag, payload });
     const prior = state.receipts[payload.commandId];
     if (prior) {
@@ -198,7 +214,10 @@ export function createFixture(config, emit) {
           if (ackDelayMs) await new Promise(resolve => later(resolve, ackDelayMs));
           throw new Fault('invalid_request', 'Fixture rejected this exact send.');
         }
-        const row = wrap(p.thread.id, { id: `${payload.commandId}-user`, messageId: payload.messageId, type: 'user_message', text: payload.text });
+        const row = wrap(p.thread.id, { id: `${payload.commandId}-user`, messageId: payload.messageId,
+          type: 'user_message', text: payload.text, attachments: payload.attachments?.map(image => ({
+            ...image, id: `${p.thread.id}-${image.id}`,
+          })) ?? [] });
         p.visibleTurnItems.push(row); p.turnItems.push(row.item);
         const answer = wrap(p.thread.id, { id: `${payload.commandId}-answer`, messageId: `${payload.commandId}-response`, type: 'assistant_message', text: 'Accepted exact fixture message.', streaming: true });
         p.visibleTurnItems.push(answer); p.turnItems.push(answer.item);
@@ -239,7 +258,7 @@ export function createFixture(config, emit) {
     state.receipts[payload.commandId] = { fingerprint, result };
     persist();
     if (ackDelayMs) await new Promise(resolve => later(resolve, ackDelayMs));
-    if (options.dropAckOnce && !state.dropped) {
+    if ((options.dropAckOnce || options.dropSendAck && payload.type === 'message.dispatch') && !state.dropped) {
       state.dropped = true; persist();
       throw new Fault('timeout', 'Fixture lost acknowledgement after the native effect.', true);
     }
@@ -252,7 +271,18 @@ export function createFixture(config, emit) {
       log({ http: init?.method ?? 'GET', path });
       let value;
       if (path === '/.well-known/t3/environment') value = { environmentId: config.environmentId, serverVersion: options.serverVersion ?? '0.1.8-nightly.20261104.4179',
-        orchestrationProtocolVersion: 2, platform: { machine: 'server' }, capabilities: { serverResolvedCommandContext: true, threadPinning: true } };
+        orchestrationProtocolVersion: 2, platform: { machine: 'server' }, capabilities: { serverResolvedCommandContext: true, threadPinning: true, attachmentUploads:options.images === true } };
+      else if (path.startsWith('/api/attachments/upload/')) {
+        while (options.uploadPauseFile && existsSync(options.uploadPauseFile))
+          await new Promise(resolve => later(resolve, 25));
+        const id = path.split('/').at(-1);
+        state.uploads ??= {};
+        state.uploads[id] = {method:init.method, mime:init.headers['content-type'], size:init.body.length,
+          digest:createHash('sha256').update(init.body).digest('hex')};
+        persist();
+        if (options.dropUploadAck) throw new Error('POST response lost');
+        return new Response(null,{status:204});
+      }
       else if (path === '/api/auth/websocket-ticket') value = { ticket: 'fixture-ticket' };
       else if (path === '/api/orchestration/shell') {
         while (options.shellPauseFile && existsSync(options.shellPauseFile))

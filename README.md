@@ -52,6 +52,8 @@ Wide conversations show a 32-column context rail with pending requests, the prop
 
 In the composer, type `@query` to search files on the thread’s worktree host. Use the arrow keys to select a result and **Enter** to insert its relative path. **Esc** dismisses the list. Older companions keep ordinary text entry.
 
+Press **Ctrl+G** or choose **Attach image** to select a file on the client. The composer accepts PNG, JPEG, GIF and WebP files up to 10 MiB each. **Uploaded** means the image is ready to send. **Remove** takes it out of the draft. If a host lacks upload support, the file stays staged. Use **Upload staged image** after the host is ready.
+
 ## Input
 
 | Input | Action |

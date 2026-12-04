@@ -123,6 +123,8 @@ export async function run(argv = process.argv.slice(2), {
         case 'inspect-item': result = await backend.inspectActivity(a); break;
         case 'watch': result = await backend.watch(a.threadId, a.transcriptCards === true); break;
         case 'history': result = await backend.history(a.cursor); break;
+        case 'image-chunk': result = backend.imageChunk(a); break;
+        case 'upload-image': result = await backend.uploadImage(a); break;
         case 'send': case 'stop': case 'answer': case 'launch': case 'launch-project': case 'thread-action': case 'select-model': result = await backend.act(a.op,a); break;
         default: throw new Fault('invalid_request','Unsupported companion operation.');
       }

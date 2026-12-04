@@ -4,7 +4,7 @@ import { constants, openSync, closeSync, fstatSync, fsyncSync, readFileSync, wri
   mkdirSync, lstatSync, readdirSync, linkSync, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { Fault, LIMIT, hash, requireThat } from './core.mjs';
+import { Fault, LIMIT, hash, requireThat, validAttachmentId } from './core.mjs';
 
 export const JOURNAL_SLOTS = 4096;
 const RECORD_BYTES = LIMIT.input + 16384;
@@ -47,6 +47,10 @@ export class Journal {
     this.directory = directory; this.scope = scope; this.slots = slots;
     requireThat(Number.isInteger(slots) && slots > 0 && slots <= JOURNAL_SLOTS, 'Invalid journal capacity.', 'configuration');
   }
+  imageUploads() {
+    // Older helpers scan the numeric operation slots and cannot decode upload records.
+    return new Journal(this.directory + '-images', this.scope, {slots:this.slots});
+  }
   directoryFd() {
     try {
       mkdirSync(this.directory, { mode: 0o700 });
@@ -70,7 +74,7 @@ export class Journal {
   }
   validate(record) {
     if (record?.v !== 1 || !HEX.test(record.key) || !HEX.test(record.scope) || !HEX.test(record.fingerprint) ||
-        !['orchestration.dispatchCommand', 'orchestration.launchThread'].includes(record.tag) ||
+        !['orchestration.dispatchCommand', 'orchestration.launchThread', 'attachments.createUploadUrl'].includes(record.tag) ||
         typeof record.payload?.commandId !== 'string' || hash(record.payload.commandId) !== record.key ||
         hash({ tag: record.tag, payload: record.payload }) !== record.payloadHash) throw fault();
   }
@@ -131,30 +135,48 @@ export class Journal {
         requireThat(record.scope === this.scope, 'This operation belongs to a different account or environment.', 'identity_mismatch');
         requireThat(record.fingerprint === fingerprint, 'An operation id cannot be reused with different content.', 'invalid_request');
         const ack = this.read(path + '.ack');
+        const mint = record.tag === 'attachments.createUploadUrl' ? this.read(path + '.mint') : null;
+        if (mint && (mint.v !== 1 || mint.key !== key || mint.scope !== record.scope ||
+            mint.fingerprint !== fingerprint || mint.payloadHash !== record.payloadHash || !validAttachmentId(mint.result?.attachmentId))) throw fault();
         if (ack && (ack.v !== 1 || ack.key !== key || ack.scope !== record.scope || ack.fingerprint !== fingerprint ||
             ack.payloadHash !== record.payloadHash || !(record.tag === 'orchestration.launchThread' ?
-              typeof ack.result?.threadId === 'string' : Number.isSafeInteger(ack.result?.sequence) && ack.result.sequence >= 0))) throw fault();
+              typeof ack.result?.threadId === 'string' : record.tag === 'attachments.createUploadUrl' ?
+              validAttachmentId(ack.result?.attachmentId) && ack.result.attachmentId === mint?.result.attachmentId : Number.isSafeInteger(ack.result?.sequence) && ack.result.sequence >= 0))) throw fault();
         // A second helper can observe publication before its writer fsyncs the
         // directory. It must establish durability too before dispatch/reply.
         fsyncSync(fd);
-        return { ...record, path, ...(ack ? { result: ack.result } : {}) };
+        return { ...record, path, ...(mint ? {attachmentId:mint.result.attachmentId} : {}), ...(ack ? { result: ack.result } : {}) };
       }
       requireThat(!prepared, 'The operation journal is full. Existing retries remain available; preserve the journal and inspect host storage.', 'backpressure');
       return null;
     } catch (e) { if (e instanceof Fault) throw e; throw fault(); }
     finally { if (fd !== undefined) closeSync(fd); }
   }
+  recordMint(record, attachmentId) {
+    requireThat(record.tag === 'attachments.createUploadUrl' && validAttachmentId(attachmentId), 'Invalid minted upload identity.');
+    this.writeEvidence(record, {attachmentId}, '.mint');
+  }
   acknowledge(record, result) {
+    return this.writeEvidence(record, result, '.ack');
+  }
+  writeEvidence(record, result, suffix) {
     let fd;
     try {
       this.validate(record);
       requireThat(record.scope===this.scope, 'This operation belongs to a different account or environment.', 'identity_mismatch');
       fd = this.directoryFd(); this.cleanup();
-      this.publish(record.path + '.ack', { v: 1, key: record.key, scope: record.scope,
+      this.publish(record.path + suffix, { v: 1, key: record.key, scope: record.scope,
         fingerprint: record.fingerprint, payloadHash: record.payloadHash, result }, fd);
       const saved = this.access(record.payload.commandId,record.fingerprint);
+      const observed = suffix === '.mint' ? {attachmentId:saved?.attachmentId} : saved?.result;
+      // A snapshot proves acceptance at its observed sequence. It can race a
+      // native ACK or another snapshot with a different sequence.
+      const reconciledSend = suffix === '.ack' && record.payload.type === 'message.dispatch' &&
+        record.payload.attachments?.length && (observed?.reconciled === true || result.reconciled === true) &&
+        Number.isSafeInteger(result.sequence) && result.sequence >= 0;
       if (saved?.path!==record.path || saved.payloadHash!==record.payloadHash ||
-          hash(stableAcknowledgement(record,saved.result))!==hash(stableAcknowledgement(record,result))) throw fault();
+          (!reconciledSend && hash(stableAcknowledgement(record,observed))!==hash(stableAcknowledgement(record,result)))) throw fault();
+      return reconciledSend ? observed : result;
     } catch (e) { if (e instanceof Fault) throw e; throw fault(); }
     finally { if (fd !== undefined) closeSync(fd); }
   }

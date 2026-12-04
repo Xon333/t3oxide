@@ -5,6 +5,7 @@ use std::fmt;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Mutation {
     Send,
+    UploadImage,
     Stop,
     Answer,
     Launch,
@@ -14,8 +15,9 @@ pub(crate) enum Mutation {
 }
 
 impl Mutation {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Send,
+        Self::UploadImage,
         Self::Stop,
         Self::Answer,
         Self::Launch,
@@ -31,6 +33,7 @@ impl Mutation {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Send => "send",
+            Self::UploadImage => "upload-image",
             Self::Stop => "stop",
             Self::Answer => "answer",
             Self::Launch => "launch",

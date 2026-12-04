@@ -430,6 +430,20 @@ impl App {
             "destination" => self.destination_menu()?,
             "native-defaults" => self.begin_new(NewPurpose::NativeDefaults)?,
             "batch-receipts" => self.batch_receipts()?,
+            "attach-image" => {
+                let source = self.image_source()?;
+                if args.is_empty() {
+                    self.text_dialog(
+                        "Attach image",
+                        "Path on this client · PNG, JPEG, GIF, or WebP · up to 10 MiB",
+                        InputTarget::ImagePath(source),
+                        String::new(),
+                    );
+                } else {
+                    self.attach_image(&source, args)?;
+                }
+            }
+            "upload-image" | "remove-image" | "restore-image" => self.image_action(name, args)?,
             "send" | "literal-send" => self.send_draft()?,
             "stop" => {
                 let a = self.active.as_ref().context("Open a conversation first")?;
@@ -641,18 +655,132 @@ impl App {
         Ok(())
     }
 
+    fn image_source(&self) -> Result<ThreadIdentity> {
+        ensure!(
+            self.draft_lease.is_some() && !self.is_read_only_pane(),
+            "Open the writable conversation first"
+        );
+        self.draft_key().context("Open a conversation first")
+    }
+
+    pub(super) fn attach_image(&mut self, source: &ThreadIdentity, path: &str) -> Result<()> {
+        ensure!(
+            &self.image_source()? == source,
+            "Image destination changed; reopen Attach image"
+        );
+        ensure!(
+            self.staging_image.is_none(),
+            "Wait for the selected file to finish staging"
+        );
+        self.flush_draft()?;
+        let lease = self.draft_lease.clone().context("Open a writable draft")?;
+        let source = source.clone();
+        let path = std::path::PathBuf::from(path);
+        let state = self.state.clone();
+        let tx = self.tx.clone();
+        let version = self.draft_version;
+        self.staging_image = Some(source.clone());
+        thread::spawn(move || {
+            let result = state
+                .stage_image(&source, version, &path)
+                .map(|image| image.generation)
+                .map_err(|error| format!("{error:#}"));
+            drop(lease);
+            let _ = tx.send(Background::StagedImage { source, result });
+        });
+        self.notice = "Staging image".into();
+        Ok(())
+    }
+
+    pub(super) fn image_action(&mut self, name: &str, generation: &str) -> Result<()> {
+        let source = self.image_source()?;
+        let images = self.state.images(&source);
+        if generation.is_empty() {
+            ensure!(!images.is_empty(), "No staged images");
+            let choices = images
+                .iter()
+                .map(|image| {
+                    Choice::new(
+                        image.label(),
+                        "",
+                        Intent::Command(format!("{name} {}", image.generation)),
+                    )
+                })
+                .collect();
+            self.menu(
+                match name {
+                    "upload-image" => "Upload image",
+                    "restore-image" => "Restore image",
+                    _ => "Remove image",
+                },
+                "Choose a staged image",
+                choices,
+            );
+            return Ok(());
+        }
+        let image = images
+            .iter()
+            .find(|i| i.generation == generation)
+            .context("Image draft changed")?;
+        if name == "restore-image" {
+            self.state.restore_image(&source, generation)?;
+            self.notice = "Image restored to current draft".into();
+            return Ok(());
+        }
+        if name == "remove-image" {
+            self.state.remove_image(&source, generation)?;
+            self.notice = "Image removed from draft".into();
+            return Ok(());
+        }
+        let active = self.active.as_ref().context("Open a conversation first")?;
+        ensure!(
+            flag(&active.hello["features"], "imageUpload"),
+            "This host does not advertise image uploads. Your image is staged."
+        );
+        ensure!(
+            image.upload_operation.is_none(),
+            "Upload awaiting acknowledgement. Use Recovery to reconcile it."
+        );
+        ensure!(
+            !image.needs_restore,
+            "Restore this image before uploading it for the current draft"
+        );
+        self.mutate(
+            active.profile,
+            Mutation::UploadImage,
+            image.fields(&source.thread),
+            None,
+        )
+    }
+
     fn send_draft(&mut self) -> Result<()> {
         let text = self.text();
-        ensure!(
-            !text.trim().is_empty() && text.len() <= MAX_DRAFT_BYTES,
-            "Message must contain text and fit 64 KiB"
-        );
         let a = self.active.as_ref().context("Open a conversation first")?;
         let profile = a.profile;
         let thread = a.thread.clone();
         let env = &self.environments[profile];
         let source = ThreadIdentity::new(&env.environment_id, &thread);
         let mut fields = json!({"threadId":thread,"message":text,"mode":self.delivery});
+        ensure!(
+            self.staging_image.as_ref() != Some(&source),
+            "Wait for image staging before sending"
+        );
+        let images = self.state.images(&source);
+        ensure!(
+            (!text.trim().is_empty() || !images.is_empty()) && text.len() <= MAX_DRAFT_BYTES,
+            "Message needs text or an image and must fit 64 KiB"
+        );
+        if !images.is_empty() {
+            ensure!(
+                flag(&a.hello["features"], "imageUpload"),
+                "This host does not advertise image uploads. Your draft is preserved."
+            );
+            let attachments = images
+                .iter()
+                .map(crate::state::DraftImage::attachment)
+                .collect::<Result<Vec<_>>>()?;
+            fields["attachments"] = json!(attachments);
+        }
         if let Some(selection) = self.state.model_override(&source) {
             ensure!(
                 flag(&a.hello["features"], "messageModelOverride"),
@@ -909,6 +1037,7 @@ impl App {
 
 fn recovery_action_name(op: &str) -> &str {
     match op {
+        "upload-image" => "Upload image",
         "send" => "Send message",
         "stop" => "Stop turn",
         "answer" => "Submit answer",

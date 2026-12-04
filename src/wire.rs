@@ -121,7 +121,9 @@ impl ConnectionState {
                 false,
             ));
         }
-        if mutation.is_some() && !matches!(self, Self::Verified { writable: true }) {
+        if (mutation.is_some() || op == "image-chunk")
+            && !matches!(self, Self::Verified { writable: true })
+        {
             return Err(Fault::new(
                 "read_only",
                 "this verified environment has not enabled human mutations",
@@ -344,11 +346,12 @@ impl Connection {
         cancelled: Option<&AtomicBool>,
     ) -> Reply {
         let mutation = Mutation::parse(op);
-        let cancellable = mutation.is_none() && op != "hello";
+        let cancellable = mutation.is_none() && !matches!(op, "hello" | "image-chunk");
         if mutation.is_none()
             && !matches!(
                 op,
                 "hello"
+                    | "image-chunk"
                     | "list"
                     | "scheduled-tasks"
                     | "watch"

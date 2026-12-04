@@ -117,6 +117,10 @@ impl Pool {
 }
 
 pub(super) enum Background {
+    StagedImage {
+        source: ThreadIdentity,
+        result: Result<String, String>,
+    },
     Files {
         id: String,
         paths: Vec<String>,
@@ -203,6 +207,7 @@ pub(super) enum ModelScope {
 pub(super) enum InputTarget {
     Search,
     LoadedSearch,
+    ImagePath(ThreadIdentity),
     LaunchTitle,
     LaunchMessage,
     Question,
@@ -420,6 +425,7 @@ pub struct App {
     pub(super) save_at: Option<Instant>,
     pub(super) form_save_at: Option<Instant>,
     pub(super) draft_error: String,
+    staging_image: Option<ThreadIdentity>,
     pub(super) draft_lease: Option<Arc<StateLease>>,
     scratchpad: crate::scratchpad::Session,
     leaf: Option<std::path::PathBuf>,
@@ -523,6 +529,7 @@ impl App {
             save_at: None,
             form_save_at: None,
             draft_error: String::new(),
+            staging_image: None,
             draft_lease: None,
             rex_pool: Pool::new(1, 4),
             hubs,
@@ -1640,6 +1647,18 @@ impl App {
                     Err(error) => {
                         self.notice = error;
                     }
+                }
+            }
+            Background::StagedImage { source, result } => {
+                self.staging_image = None;
+                match result {
+                    Ok(generation) if self.draft_key().as_ref() == Some(&source) => {
+                        if let Err(error) = self.image_action("upload-image", &generation) {
+                            self.notice = format!("Image staged · {error}");
+                        }
+                    }
+                    Ok(_) => self.notice = "Image staged in its original conversation".into(),
+                    Err(error) => self.error(error),
                 }
             }
             Background::Mutation {
