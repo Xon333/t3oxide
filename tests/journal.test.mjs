@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, chmod, readdir, writeFile, symlink, stat } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFile, mkdtemp, rm, chmod, readdir, writeFile, symlink, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
@@ -196,4 +197,65 @@ test('legacy thread ACK decoration cannot hide a conflicting sequence, source or
     finally {closeSync(fd)}
     assert.throws(()=>journal.acknowledge(record,{sequence:12}),{code:'journal',uncertain:true});
   }
+});
+
+test('upload journal binds the native ID and excludes signed tickets and image bytes', async t => {
+  const path = await directory(t), s = state(), server = backend(path, s);
+  const bytes = Buffer.from('GIF89a-private-fixture');
+  const digest = createHash('sha256').update(bytes).digest('hex');
+  const a = {id:'image-operation', threadId:'thread-a', environmentId:'env-a', imageGeneration:'draft-a',
+    name:'image.gif', mimeType:'image/gif', sizeBytes:bytes.length, digest};
+  const ticket = '/api/attachments/upload/private-fixture-ticket';
+  server.config.baseUrl = 'http://127.0.0.1:1234/';
+  server.descriptor.capabilities.attachmentUploads = true;
+  const uploads = server.journal.imageUploads().directory;
+  const evidence = async () => Promise.all((await readdir(uploads)).map(file => readFile(join(uploads,file),'utf8')));
+  s.dispatch = async (tag, metadata) => {
+    assert.equal(tag,'attachments.createUploadUrl');
+    assert.deepEqual(metadata,{type:'image',name:a.name,mimeType:a.mimeType,sizeBytes:a.sizeBytes});
+    assert.equal(JSON.parse((await evidence())[0]).payload.commandId,a.id);
+    return {attachmentId:'pending-a',expiresAt:Date.now()+60_000,relativeUrl:ticket};
+  };
+  let posts = 0;
+  server.fetch = async (url, init) => {
+    posts++;
+    assert.equal(url.href, new URL(ticket,server.config.baseUrl).href);
+    assert.deepEqual(init.headers, {'content-type':'image/gif'});
+    assert.deepEqual(init.body,bytes);
+    assert.equal(init.redirect,'error');
+    assert.ok((await evidence()).some(entry => JSON.parse(entry).result?.attachmentId === 'pending-a'));
+    return new Response(null,{status:204});
+  };
+  const chunk = {environmentId:'env-a',uploadId:a.id,sizeBytes:bytes.length,offset:0,data:bytes.toString('base64')};
+  assert.throws(() => server.imageChunk({...chunk, sizeBytes:10*1024*1024+1}));
+  assert.throws(() => server.imageChunk({...chunk, data:chunk.data+'!'}));
+  server.imageChunk(chunk);
+  await assert.rejects(server.uploadImage({...a,digest:'0'.repeat(64)}), /changed image bytes/);
+  assert.equal(s.calls.length,0);
+  assert.deepEqual(await server.uploadImage(a),{attachmentId:'pending-a'});
+  assert.deepEqual(await server.uploadImage({...a,reconcile:true}),{attachmentId:'pending-a'});
+  assert.equal(s.calls.length,1);
+  assert.equal(posts,1);
+  const records = (await evidence()).join('');
+  assert.ok(!records.includes(ticket) && !records.includes(bytes.toString()) && !records.includes(chunk.data));
+  server.close();
+});
+
+test('native upload ticket must stay on the configured relative upload route', async t => {
+  const path = await directory(t), s = state(), server = backend(path, s);
+  server.config.baseUrl = 'http://127.0.0.1:1234/';
+  server.descriptor.capabilities.attachmentUploads = true;
+  const bytes = Buffer.from('GIF89a');
+  let posts = 0;
+  server.fetch = async () => { posts++; };
+  for (const [index,relativeUrl] of ['https://other.invalid/image','//other.invalid/image',
+    '/api/attachments/upload/..','/api/attachments/upload/a?redirect=1','/api/auth/token'].entries()) {
+    const id = 'mint-' + index;
+    s.dispatch = async () => ({attachmentId:'pending-a',relativeUrl,expiresAt:Date.now()+1000});
+    server.imageChunk({environmentId:'env-a',uploadId:id,sizeBytes:bytes.length,offset:0,data:bytes.toString('base64')});
+    await assert.rejects(server.uploadImage({id,environmentId:'env-a',threadId:'thread-a',imageGeneration:'draft-a',
+      name:'image.gif',mimeType:'image/gif',sizeBytes:bytes.length,digest:createHash('sha256').update(bytes).digest('hex')}), /Invalid/);
+  }
+  assert.equal(posts,0);
+  server.close();
 });

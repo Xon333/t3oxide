@@ -1,9 +1,10 @@
+import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 // T3-specific compatibility boundary; never imported by the native app.
 import { readFile, lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Journal, journalScope } from './journal.mjs';
-import { Fault, HISTORY_BUDGET, LIMIT, SOURCE, messageRow, pageRows, clip, command, hash, historyAnchor, identifier, requireThat, requests, restoreBoundedSnapshot, targetThread, text, trimView, validateDescriptor, view } from './core.mjs';
+import { Fault, HISTORY_BUDGET, LIMIT, MAX_IMAGE_BYTES, imageMetadata, validAttachmentId, SOURCE, messageRow, pageRows, clip, command, hash, historyAnchor, identifier, requireThat, requests, restoreBoundedSnapshot, targetThread, text, trimView, validateDescriptor, view } from './core.mjs';
 import { multiFileChange, WORKSPACE_REVIEW_HINT } from './transcript-cards.mjs';
 import { connectSocket } from './wire.mjs';
 import { FEATURES, catalog, contextExcerpt, launchCommand, modelCommand, modelView, sameSelection } from './models.mjs';
@@ -267,6 +268,7 @@ export class T3 {
       features: { ...FEATURES, modelSelection: d.capabilities?.serverResolvedCommandContext === true,
         nativeWorkflows: d.capabilities?.serverResolvedCommandContext === true,
         nativeDefaults: d.capabilities?.serverResolvedCommandContext === true,
+        imageUpload: d.capabilities?.attachmentUploads === true && Boolean(this.config.journalDirectory || this.journal),
         fileSearch:true, readCancellation:true, inclusiveThreadList:true, scheduledTasks:true, nativeDefaultsWrite: false, threadPreview:true, serverSearch:true,
         threadPinning:d.capabilities?.threadPinning === true, navigationPins:navigationPinSupported(d), linkedPinParents:true,
         launchModelSelection: d.capabilities?.serverResolvedCommandContext === true,
@@ -984,6 +986,90 @@ export class T3 {
     } catch { /* acceptance remains authentic; metadata remains visibly stale */ }
     return accepted;
   }
+  checkImageAccess(a) {
+    requireThat(this.config.allowWrites === true && this.descriptor?.capabilities?.serverResolvedCommandContext === true,
+      'Host writes unavailable.', 'read_only');
+    requireThat(a.environmentId === this.config.environmentId, 'Environment identity mismatch.', 'identity_mismatch');
+    requireThat(this.descriptor?.capabilities?.attachmentUploads === true, 'Image uploads unavailable on this host.', 'unsupported');
+  }
+
+  imageChunk(a) {
+    this.checkImageAccess(a);
+    const operation = identifier(a.uploadId);
+    requireThat(Number.isSafeInteger(a.sizeBytes) && a.sizeBytes > 0 && a.sizeBytes <= MAX_IMAGE_BYTES &&
+      typeof a.data === 'string' && a.data.length > 0 && a.data.length <= 65536, 'Invalid image chunk.');
+    const bytes = Buffer.from(a.data,'base64');
+    requireThat(bytes.length > 0 && bytes.toString('base64') === a.data, 'Invalid image chunk encoding.');
+    // One bounded, disposable buffer per pipe. This has no native side effect.
+    if (a.offset === 0) this.imageTransfer = {operation, offset:0, buffer:Buffer.alloc(a.sizeBytes)};
+    const t = this.imageTransfer;
+    requireThat(t && t.operation === operation && t.buffer.length === a.sizeBytes && t.offset === a.offset &&
+      t.offset + bytes.length <= t.buffer.length, 'Image transfer changed; staged bytes retained.');
+    bytes.copy(t.buffer, t.offset);
+    t.offset += bytes.length;
+    return {offset:t.offset};
+  }
+
+  async uploadImage(a) {
+    this.checkImageAccess(a);
+    await this.connect();
+    this.checkImageAccess(a);
+    requireThat(this.journal, 'Image uploads require a private host journal.', 'configuration');
+    const journal = this.journal.imageUploads();
+    const id = identifier(a.id), metadata = imageMetadata(a);
+    const fingerprint = hash({op:'upload-image', id, metadata, threadId:identifier(a.threadId),
+      digest:a.digest, imageGeneration:identifier(a.imageGeneration)});
+    requireThat(typeof a.digest === 'string' && /^[a-f0-9]{64}$/.test(a.digest), 'Invalid image digest.');
+    const saved = journal.access(id, fingerprint);
+    if (saved?.result) return saved.result;
+    if (saved || a.reconcile === true) {
+      // A recovery request can only read native evidence. It never mints or posts.
+      if (!saved?.attachmentId) throw new Fault('unconfirmed', 'No minted upload in this journal. Review and clear the local operation before uploading again.', true);
+      const attachmentId = saved.attachmentId;
+      try {
+        const asset = await this.rpc.call('assets.createUrl', {resource:{_tag:'attachment',attachmentId}}).promise;
+        requireThat(typeof asset?.relativeUrl === 'string' && asset.relativeUrl.startsWith('/'), 'Invalid asset receipt.');
+        journal.acknowledge(saved, {attachmentId});
+        return {attachmentId};
+      } catch {
+        throw new Fault('unconfirmed', 'The minted image could not be verified. Inspect Recovery before starting a new upload.', true);
+      }
+    }
+    const t = this.imageTransfer;
+    requireThat(t?.operation === id && t.offset === metadata.sizeBytes && t.buffer.length === t.offset &&
+      createHash('sha256').update(t.buffer).digest('hex') === a.digest, 'Incomplete or changed image bytes.');
+    this.imageTransfer = null;
+    // Publish the mint intent before RPC. Only the helper that won publication can mint.
+    // The signed URL stays in memory. Persist its native identity before POST.
+    const attemptId = randomUUID();
+    const durable = journal.access(id, fingerprint, {tag:'attachments.createUploadUrl',
+      payload:{commandId:id, attemptId, metadata, threadId:a.threadId, digest:a.digest, imageGeneration:a.imageGeneration}});
+    if (durable.payload.attemptId !== attemptId) throw new Fault('unconfirmed','Another helper owns this upload. Reconcile its receipt.', true);
+    const minted = await this.rpc.call('attachments.createUploadUrl', metadata).promise;
+    const attachmentId = minted?.attachmentId;
+    requireThat(validAttachmentId(attachmentId) && typeof minted.relativeUrl === 'string' &&
+      /^\/api\/attachments\/upload\/[A-Za-z0-9_.-]+$/.test(minted.relativeUrl) && Number.isFinite(minted.expiresAt),
+      'Invalid native image upload ticket.', 'incompatible');
+    const url = new URL(minted.relativeUrl, this.config.baseUrl);
+    requireThat(url.origin === new URL(this.config.baseUrl).origin && url.pathname === minted.relativeUrl, 'Invalid image upload origin.');
+    journal.recordMint(durable, attachmentId);
+    if (minted.expiresAt <= Date.now()) throw new Fault('expired','Image upload URL expired. The image is staged for an explicit new upload.');
+    const controller = new AbortController();
+    this.controllers.add(controller);
+    try {
+      const response = await this.fetch(url, {method:'POST', headers:{'content-type':metadata.mimeType},
+        redirect:'error', body:t.buffer, signal:AbortSignal.any([controller.signal,AbortSignal.timeout(HTTP_TIMEOUT_MS)])});
+      await response.body?.cancel();
+      if ([400,404,410,413].includes(response.status)) throw new Fault('rejected',
+        'The upload URL expired or T3 rejected the image. The staged file is available for a new upload.');
+      if (response.status !== 204) throw new Fault('unconfirmed','Unexpected upload acknowledgement. Reconcile the original upload.', true);
+      journal.acknowledge(durable,{attachmentId});
+      return {attachmentId};
+    } catch (e) {
+      if (e instanceof Fault) throw e;
+      throw new Fault('unconfirmed','Image upload acknowledgement lost. Reconcile the original upload.', true);
+    } finally { this.controllers.delete(controller); }
+  }
   async act(op, a) {
     requireThat(this.config.allowWrites === true, 'Writes are disabled in this host configuration.', 'read_only');
     requireThat(a.environmentId === this.config.environmentId, 'Environment identity mismatch.', 'identity_mismatch');
@@ -1099,6 +1185,7 @@ export class T3 {
     return receipt.promise;
   }
   close() {
+    this.imageTransfer = null;
     this.closed = true; this.wantConnection = false; this.probeReceipt = null; this.cancelPreview(); this.cancelNavigation();
     for (const timer of [this.emitTimer,this.refreshTimer,this.retryTimer]) clearTimeout(timer);
     this.emitTimer = null; this.refreshTimer = null; this.retryTimer = null;

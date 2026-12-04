@@ -88,6 +88,7 @@ pub struct SurfaceState {
     pub projects: Vec<Source>,
     pub questions: Vec<AttentionItem>,
     pub attention_mode: bool,
+    pub(crate) images: Vec<(String, String)>,
     pub composer_model: String,
     pub composer_effort: String,
     pub composer_override: bool,
@@ -352,7 +353,25 @@ pub fn draw(
                                 });
                                 transcript::draw_transcript(ctx, view, state, &mut actions);
                                 if state.writable {
-                                    if height >= 12 {
+                                    if let Some((generation, label)) = state.images.first() {
+                                        ctx.container().h(1).gap(1).row(|ctx| {
+                                            if control(ctx, "Remove") {
+                                                actions.push(Action::Command(format!(
+                                                    "remove-image {generation}"
+                                                )));
+                                            }
+                                            if state.images.len() > 1
+                                                && control(
+                                                    ctx,
+                                                    &format!("+{}", state.images.len() - 1),
+                                                )
+                                            {
+                                                actions
+                                                    .push(Action::Command("remove-image".into()));
+                                            }
+                                            ctx.text(label).truncate();
+                                        });
+                                    } else if height >= 12 {
                                         ctx.container().h(1).col(|_| {});
                                     }
                                     draw_composer(
@@ -862,7 +881,10 @@ fn draw_composer_footer(
         .as_ref()
         .is_some_and(|status| status.state == slt::ProgramState::Working);
     let stop = running || state.action_context.running;
-    let show_send_hint = !stop && !text.is_empty() && width >= 41 && view.requests == 0;
+    let show_send_hint = !stop
+        && (!text.is_empty() || !state.images.is_empty())
+        && width >= 41
+        && view.requests == 0;
     let reserved = 1
         + usize::from(!state.navigator_shown) * chip_width("? Help")
         + usize::from(running) * 2
@@ -1009,7 +1031,10 @@ fn composer_keys(
     };
     let mut consumed = Vec::new();
     for (index, key) in ctx.key_presses_when(focused) {
-        if send_key(&key.code, key.modifiers)
+        if key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL {
+            actions.push(Action::Command("attach-image".into()));
+            consumed.push(index);
+        } else if send_key(&key.code, key.modifiers)
             && !(key.code == KeyCode::Enter && !completion.is_empty())
         {
             actions.push(Action::Send);

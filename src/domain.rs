@@ -916,6 +916,30 @@ pub const ACTIONS: &[Action] = &[
         key: "F2",
     },
     Action {
+        name: "attach-image",
+        label: "Attach image",
+        description: "Stage a local PNG, JPEG, GIF, or WebP",
+        key: "Ctrl+G",
+    },
+    Action {
+        name: "upload-image",
+        label: "Upload staged image",
+        description: "Start an upload for a staged image",
+        key: "",
+    },
+    Action {
+        name: "restore-image",
+        label: "Restore image",
+        description: "Use an image from a rejected or cleared send in the current draft",
+        key: "",
+    },
+    Action {
+        name: "remove-image",
+        label: "Remove image",
+        description: "Remove an image from this draft",
+        key: "",
+    },
+    Action {
         name: "send",
         label: "Send draft",
         description: "Send the human message with native delivery semantics",

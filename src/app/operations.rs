@@ -1,6 +1,7 @@
 //! Admission, dispatch, and receipt handling for explicit native mutations.
 use super::*;
 use crate::state::DraftAcknowledgement;
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 impl App {
     pub(super) fn mutate(
@@ -255,6 +256,12 @@ impl App {
                         flag(&hello, "writesEnabled"),
                         "Host writes unavailable; original operation remains saved"
                     );
+                    if op == Mutation::UploadImage || fields.get("attachments").is_some() {
+                        ensure!(
+                            flag(&hello["features"], "imageUpload"),
+                            "Host does not support image uploads. The staged images are preserved."
+                        );
+                    }
                     if retry.is_none() {
                         let capability = match op {
                             Mutation::LaunchProject | Mutation::ThreadAction => {
@@ -287,8 +294,17 @@ impl App {
                             );
                         }
                     }
+                    let mut request = fields.clone();
+                    if op == Mutation::UploadImage {
+                        if retry.is_some() {
+                            request["reconcile"] = json!(true);
+                        } else {
+                            let bytes = state.staged_bytes(&record)?;
+                            transfer_image(&connection, &id, &bytes)?;
+                        }
+                    }
                     attempted = true;
-                    match connection.request(op.name(), fields.clone(), Some(&id)) {
+                    match connection.request(op.name(), request, Some(&id)) {
                         Err(error) => {
                             if retry.is_none() && !error.uncertain {
                                 state.reject_pending(&env.environment_id, pending_lane, &id)?;
@@ -297,6 +313,10 @@ impl App {
                         }
                         Ok(value) => {
                             validate_ack(op, &record, &value)?;
+                            if op == Mutation::UploadImage {
+                                state.accept_upload(&record, &string(&value, "attachmentId"))?;
+                                return Ok(value);
+                            }
                             let thread = string(&fields, "threadId");
                             let message = if op == Mutation::Send || op.is_launch() {
                                 string(&fields, "message")
@@ -552,12 +572,41 @@ impl App {
     }
 }
 
+// One acknowledged frame in flight leaves the writer and the host Stop lane available.
+fn transfer_image(connection: &Connection, id: &str, bytes: &[u8]) -> Result<()> {
+    let mut offset = 0;
+    for chunk in bytes.chunks(48 * 1024) {
+        let result = connection.request(
+            "image-chunk",
+            json!({"uploadId":id, "offset":offset,
+            "sizeBytes":bytes.len(),"data":STANDARD.encode(chunk)}),
+            None,
+        )?;
+        offset += chunk.len();
+        ensure!(
+            result["offset"] == offset,
+            "Host returned an invalid image chunk offset"
+        );
+    }
+    Ok(())
+}
+
 pub(super) fn validate_ack(op: Mutation, fields: &Value, value: &Value) -> Result<()> {
     ensure!(
         value.is_object(),
         "Unrecognized acknowledgement; operation remains saved"
     );
-    if op.is_launch() {
+    if op == Mutation::UploadImage {
+        let id = string(value, "attachmentId");
+        ensure!(
+            !id.is_empty()
+                && id.len() <= 128
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')),
+            "Unrecognized upload acknowledgement; recover the original operation"
+        );
+    } else if op.is_launch() {
         let expected = if op == Mutation::LaunchProject {
             string(fields, "newThreadId")
         } else {

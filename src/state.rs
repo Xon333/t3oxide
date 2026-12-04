@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 mod identity;
+mod images;
+pub(crate) use images::DraftImage;
 mod lock;
 pub(crate) use identity::{ThreadIdentity, is_batch_digest};
 pub(crate) use lock::StateLease;
@@ -811,10 +813,13 @@ impl State {
                     "An older Stop remains saved for this conversation. Recover its exact identity first."
                 );
             }
+            if detach_draft || op == Mutation::UploadImage {
+                images::bind_images(value, &source_key, &record)?;
+            }
             if detach_draft {
                 let message = record["message"].as_str().context("send needs text")?;
                 ensure!(
-                    op == Mutation::Send && value["drafts"][&source_key] == message,
+                    op == Mutation::Send && value["drafts"][&source_key].as_str().unwrap_or("") == message,
                     "submitted draft changed; preserve it before sending"
                 );
                 remember_prompt(value, environment, thread, "attempt", message)?;
@@ -852,6 +857,7 @@ impl State {
             let (slot, current) = pending_slot(value, environment, lane, id)?;
             ensure!(current == record, "Saved action changed; reopen Recovery");
             let slot = slot.to_owned();
+            images::release_images(value, record);
             object_mut(value, lane.key())?.remove(&slot);
             Ok(())
         })
@@ -867,6 +873,7 @@ impl State {
         self.update(|value| {
             let (slot, old) = pending_slot(value, environment, lane, id)?;
             let (slot, old) = (slot.to_owned(), old.clone());
+            images::release_images(value, &old);
             update_batch_receipt(value, &old, "Remaining draft")?;
             object_mut(value, lane.key())?.remove(&slot);
             Ok(())
@@ -922,6 +929,7 @@ impl State {
             !matches!(draft, DraftAcknowledgement::Replace(text) if text.len() > MAX_DRAFT_BYTES),
             "draft exceeds 64 KiB"
         );
+        let mut retired_images = Vec::new();
         self.update(|value| {
             let (slot, old) = pending_slot(value, environment, lane, id)?;
             let slot = slot.to_owned();
@@ -936,6 +944,19 @@ impl State {
                 .context("unsupported saved operation")?;
             object_mut(value, lane.key())?.remove(&slot);
             if op == Mutation::Send {
+                if let Some(rows) = value["draftImages"]
+                    .get_mut(key(environment, thread))
+                    .and_then(Value::as_object_mut)
+                {
+                    rows.retain(|generation, row| {
+                        if row["sendOperation"] == id {
+                            retired_images.push(generation.clone());
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                }
                 if !message.is_empty() && old["message"] == message {
                     remember_prompt(value, environment, thread, "sent", message)?;
                 }
@@ -1019,7 +1040,12 @@ impl State {
                 }
             }
             Ok(())
-        })
+        })?;
+        for generation in retired_images {
+            // A committed native acknowledgement must survive a local unlink failure.
+            let _ = self.remove_sent_blob(&generation);
+        }
+        Ok(())
     }
 
     pub fn remember_prompt(
@@ -1187,6 +1213,7 @@ fn normalize(value: &mut Value) -> Result<()> {
         "unsupported saved state; drafts/actions preserved"
     );
     for name in [
+        "draftImages",
         "pendingStops",
         "modelOverrides",
         "modelPresets",
@@ -1235,6 +1262,7 @@ fn validate_record(environment: &str, record: &Value) -> Result<Mutation> {
 }
 
 fn validate(value: &Value) -> Result<()> {
+    images::validate_images(value)?;
     identity::validate_collections(value)?;
     let scratchpad = read_scratchpad(value)?;
     validate_scratchpad_text(&scratchpad.draft.text)?;

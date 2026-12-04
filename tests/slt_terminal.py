@@ -1024,6 +1024,135 @@ def external_editor_handoff(binary, directory):
     return ["external editor returns to the same draft and keeps a recovery file on failure"]
 
 
+def image_attachment_recovery(binary, directory):
+    from hashlib import sha256
+    from rust_terminal import native_calls
+
+    root = directory / "images"
+    pause = root / "hold-post"
+    paths = fixture(root, stream=False, expireFirstMint=True, dropUploadAck=True,
+                    dropSendAck=True, uploadPauseFile=str(pause))
+    key = draft_key("fixture-env", "thread-a")
+    source = root / "draft picture.gif"
+    # A one-pixel GIF with a comment extension larger than a companion frame.
+    pixel = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+    data = pixel[:-1] + b"\x21\xfe" + (b"\xff" + bytes(range(255))) * 1000 + b"\x00;"
+
+    source.write_bytes(data)
+    expected_digest = sha256(data).hexdigest()
+
+    def open_thread():
+        client = Terminal(binary, paths["config"], paths["state"], columns=110, rows=34)
+        client.wait("Ready for review")
+        return client
+
+    def attach(client, path):
+        click_composer(client)
+        client.send(b"\x07")
+        client.wait("Path on this client")
+        client.paste(str(path))
+        client.send(b"\x1d")
+
+    def upload(client):
+        client.command("upload-image")
+        client.wait("Choose a staged image")
+        client.send(ENTER)
+
+    def reconcile(client, label):
+        click(client, "Recovery", last=True)
+        click(client, label + " · Fixture host", last=True)
+        click(client, "Check or retry original action", last=True)
+
+    terminal = open_thread()
+    try:
+        terminal.paste("draft caption")
+        attach(terminal, source)
+        terminal.wait("does not advertise")
+        terminal.wait(source.name)
+        assert not native_calls(paths, "attachments.createUploadUrl")
+        saved = json.loads(paths["state"].read_text())
+        image, = saved["draftImages"][key].values()
+        assert image["digest"] == expected_digest and image["sourcePath"] == str(source)
+        assert saved["drafts"][key] == "draft caption"
+        assert terminal.close() == 0
+        source.unlink()
+        host_path = root / "host.json"
+        host = json.loads(host_path.read_text())
+        host["fixture"]["images"] = True
+        private_json(host_path, host)
+
+        terminal = open_thread()
+        terminal.wait("251 KiB · Staged")
+        upload(terminal)
+        terminal.wait("URL expired")
+        assert not json.loads(paths["state"].read_text())["pending"]
+        assert not json.loads(paths["native"].read_text()).get("uploads")
+        pause.touch()
+        upload(terminal)
+        wait_file(terminal, paths["native"], lambda v: v.get("imageMints") == 2)
+        terminal.send(b"\x13")
+        wait_file(terminal, paths["native"], lambda v: v["effects"] == 1)
+        stop, = native_payloads(paths)
+        assert stop["type"] == "run.interrupt"
+        assert not json.loads(paths["native"].read_text()).get("uploads")
+        pause.unlink()
+        terminal.wait("acknowledgement lost")
+        saved = json.loads(paths["state"].read_text())
+        assert saved_operation(saved)["op"] == "upload-image"
+        assert saved["drafts"][key] == "draft caption"
+        assert terminal.close() == 0
+
+        terminal = open_thread()
+        terminal.wait("Upload pending")
+        reconcile(terminal, "Upload image")
+        terminal.wait("Uploaded")
+        native = json.loads(paths["native"].read_text())
+        assert native["uploads"] == {"pending-2": {"method": "POST", "mime": "image/gif",
+                                                  "size": len(data), "digest": expected_digest}}
+        assert native_calls(paths, "assets.createUrl") == [{"resource": {"_tag": "attachment", "attachmentId": "pending-2"}}]
+        click_composer(terminal)
+        terminal.send(CTRL_ENTER)
+        wait_file(terminal, paths["native"], lambda v: v["dropped"])
+        terminal.wait("Fixture lost acknowledgement")
+        sent = native_payloads(paths)[-1]
+        assert sent["attachments"] == [{"type": "image", "id": "pending-2", "name": source.name,
+                                        "mimeType": "image/gif", "sizeBytes": len(data)}]
+        assert sent["text"] == "draft caption"
+        terminal.paste("next draft")
+        newer = root / "new image.gif"
+        newer.write_bytes(pixel)
+        attach(terminal, newer)
+        terminal.wait(newer.name)
+        saved = json.loads(paths["state"].read_text())
+        assert saved_operation(saved)["id"] == sent["commandId"]
+        assert terminal.close() == 0
+
+        terminal = open_thread()
+        terminal.wait(newer.name)
+        assert native_payloads(paths) == [stop, sent]
+        reconcile(terminal, "Send message")
+        saved = wait_file(terminal, paths["state"], lambda v: not v["pending"])
+        assert saved["drafts"][key] == "next draft"
+        remaining, = saved["draftImages"][key].values()
+        assert remaining["name"] == newer.name and remaining["generation"] != image["generation"]
+        assert native_payloads(paths)[-1] == sent
+        native = json.loads(paths["native"].read_text())
+        assert native["effects"] == native["imageMints"] == 2
+        requests = [json.loads(line) for line in paths["log"].read_text().splitlines()]
+        assert [r["path"] for r in requests if r.get("http") == "POST"
+                and r["path"].startswith("/api/attachments/upload/")] == ["/api/attachments/upload/pending-2"]
+        click(terminal, "Remove", last=True)
+        wait_file(terminal, paths["state"], lambda v: not v["draftImages"].get(key))
+        assert terminal.close() == 0
+    finally:
+        pause.unlink(missing_ok=True)
+        terminal.close()
+    return ["staged image chip survives restart and missing source; older host preserves draft",
+            "expired mint requires explicit upload; independent Stop completes during held POST",
+            "lost upload reply reconciles by exact native asset ID without reposting",
+            "lost send reply survives restart; exact reconciliation preserves the newer draft and chip"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -1034,6 +1163,7 @@ def main():
         checks.extend(answers(args.binary.resolve(), Path(directory)))
         checks.extend(question_card_and_modal(args.binary.resolve(), Path(directory)))
         checks.extend(composer_and_transcript_reflow(args.binary.resolve(), Path(directory)))
+        checks.extend(image_attachment_recovery(args.binary.resolve(), Path(directory)))
         checks.extend(ordered_sends(args.binary.resolve(), Path(directory)))
         checks.extend(commands_pointer_and_copy(args.binary.resolve(), Path(directory)))
         checks.extend(slash_identity_recovery(args.binary.resolve(), Path(directory)))

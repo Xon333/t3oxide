@@ -117,6 +117,14 @@ adapter's expected-revision preflight. The current native API does not provide
 atomic compare-and-swap for visibility changes: another native client can still
 race after that preflight. No stronger guarantee is claimed.
 
+## Composer images
+
+Each image has a private copy beside the client state file. Its record binds that copy to the exact environment, thread, draft generation, source path and SHA-256 digest. Upload uses acknowledged 48 KiB chunks. The host checks the size and digest before minting the native upload URL. Stop keeps its reserved lane during transfer.
+
+The host saves the mint intent in `operations-v1-images/`. It records the native attachment ID before posting the bytes, and saves the receipt before replying. The signed URL stays in memory. An expired ticket leaves the private copy available through **Upload staged image**. For a lost reply, use **Recovery** to check the original upload. Recovery reads its host receipt or asks T3 about its exact asset ID. If the mint has no recorded identity, review and clear that operation before starting another upload.
+
+Sending binds only the submitted images to the send operation. Acknowledgement retires those copies and preserves newer input. A rejected or explicitly cleared send exposes its images for **Restore image** or **Remove image**. If T3 has expired a previously uploaded asset, **Upload staged image** can upload the private copy again.
+
 ## Lost acknowledgements
 
 A connection can fail after T3 accepted an operation. The original remains

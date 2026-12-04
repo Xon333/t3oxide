@@ -660,6 +660,16 @@ impl App {
     }
 
     pub(super) fn populate_surface(&mut self, surface: &mut SurfaceState) {
+        surface.images = self
+            .draft_key()
+            .map(|source| {
+                self.state
+                    .images(&source)
+                    .into_iter()
+                    .map(|image| (image.generation.clone(), image.label()))
+                    .collect()
+            })
+            .unwrap_or_default();
         surface.files.set_scope(self.file_scope());
         if let Some((id, paths)) = self.file_result.take() {
             surface.files.receive(&id, paths);

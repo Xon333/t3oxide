@@ -350,6 +350,29 @@ export function view(snapshot, expected, includeCards = true) {
     limited: page.limited || snapshot.payloadBudgetExceeded === true || p.runtimeRequests.filter(r => r.status === 'pending').length > 8,
     sequence: snapshot.snapshotSequence, observedAt: new Date().toISOString() };
 }
+const IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
+export const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+export const validAttachmentId = id => typeof id === 'string' && /^[a-z0-9_-]{1,128}$/i.test(id);
+
+export function imageMetadata(image) {
+  requireThat(typeof image?.name === 'string' && image.name.length <= 255 && image.name.trim() === image.name &&
+    image.name.length > 0 && !/[\p{Cc}/]/u.test(image.name), 'Invalid image name.');
+  requireThat(IMAGE_MIMES.has(image.mimeType) && Number.isSafeInteger(image.sizeBytes) &&
+    image.sizeBytes > 0 && image.sizeBytes <= MAX_IMAGE_BYTES, 'Unsupported image type or size.');
+  return {type:'image', name:image.name, mimeType:image.mimeType, sizeBytes:image.sizeBytes};
+}
+
+function sendImages(input, d) {
+  if (input === undefined) return [];
+  requireThat(d.capabilities?.attachmentUploads === true, 'Image uploads are unavailable.', 'unsupported');
+  requireThat(Array.isArray(input) && input.length <= 100, 'Invalid image list.');
+  const images = input.map(image => {
+    requireThat(image?.type === 'image' && validAttachmentId(image.id), 'Invalid uploaded image identity.');
+    return {...imageMetadata(image), id:image.id};
+  });
+  requireThat(images.reduce((size,image) => size + image.sizeBytes, 0) <= 80 * 1024 * 1024, 'Image total exceeds 80 MiB.');
+  return images;
+}
 // Commands adapted from T3 packages/client-runtime/src/operations/commands.ts.
 // Never route user prompts through agent MCP or inject provider-native commands.
 export function command(op, a, p, d) {
@@ -357,11 +380,12 @@ export function command(op, a, p, d) {
   requireThat(p.thread.id === threadId, 'Thread mismatch.', 'identity_mismatch');
   requireThat(!p.thread.deletedAt && !p.thread.archivedAt, 'This thread is deleted or archived.', 'unavailable');
   if (op === 'send') {
-    const message = text(a.message); requireThat(message.trim().length > 0, 'Empty message.');
+    const message = text(a.message), attachments = sendImages(a.attachments, d);
+    requireThat(message.trim().length > 0 || attachments.length > 0, 'Empty message.');
     const mode = a.mode ?? 'auto'; requireThat(['auto', 'queue', 'steer'].includes(mode), 'Invalid delivery mode.');
     requireThat(d.capabilities?.serverResolvedCommandContext === true, 'Server-side delivery selection is unavailable; update the host adapter.', 'incompatible');
     return { type: 'message.dispatch', commandId: id, threadId, messageId: `${id}:message`,
-      createdBy: 'user', creationSource: 'web', text: message, attachments: [],
+      createdBy: 'user', creationSource: 'web', text: message, attachments,
       dispatchMode: { type: mode === 'queue' ? 'queue_after_active' : 'start_immediately' },
       ...(mode === 'queue' ? {} : { deliveryIntent: mode }) };
   }

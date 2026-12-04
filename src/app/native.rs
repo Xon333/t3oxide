@@ -615,6 +615,7 @@ impl App {
                 self.refresh(false, true)?;
             }
             InputTarget::LoadedSearch => self.loaded_search(&text)?,
+            InputTarget::ImagePath(source) => self.attach_image(&source, &text)?,
             InputTarget::LaunchTitle | InputTarget::LaunchMessage => self.launch_menu()?,
             InputTarget::Question => self.question_next()?,
             InputTarget::Command => self.command(&text)?,
