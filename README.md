@@ -4,6 +4,8 @@ A native Rust terminal workspace for T3 Code and Rex.
 
 [Install](NATIVE.md) · [Live demos](https://otishz.com/t3oxide/) · [Shortcuts](docs/shortcuts.md) · [Architecture](docs/architecture.md) · [Recovery](docs/state-recovery.md)
 
+![t3oxide Dashboard in Rex showing hubs, active agents, requests, and upcoming runs](docs/screenshots/rex-native/launcher.png)
+
 ![t3oxide in Rex with a wide thread and 32-column context rail](docs/screenshots/rex-native/rex-window.png)
 
 ## Highlights
