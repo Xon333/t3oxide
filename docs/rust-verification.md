@@ -17,6 +17,22 @@ dashboard editor keep the body clear.
 The close-button regression reproduced the shard on the click frame before the
 fix. The click frame and the settled dashboard both stayed clear after the fix.
 
+# D2a · Local macOS clipboard images
+
+The checks ran on Apple M1 Pro (arm64). The AppKit tests used unique named pasteboards. They covered empty and mixed text/image boards, native PNG, TIFF conversion at the 10 MiB input limit, and PNG and TIFF inputs one byte over the limit. They also verified that a replacement bitmap stays out of staging when its change count differs from the paste event.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 262 Rust tests and rustdoc passed. The two AppKit tests ran separately. |
+| `scripts/check.sh` | Syntax checks, 299 Node tests and five Python tests passed. |
+| `cargo test --locked --lib macos_named_pasteboard -- --ignored` | Both tests passed on the M1 Pro pasteboard service. |
+| `scripts/build-rust.sh` | Built the release binary. |
+| `tests/slt_terminal.py --binary dist/t3oxide` | All 36 checks passed, including the SSH fallback and four image recovery cases. |
+
+A Rust fixture held the Rex eligibility check open and verified that Send stayed blocked. With local access, Send also waited for staging to clear. With remote access, the fallback restored Send without saving the draft.
+
+An extra PTY check supplied a simulated Rex server on a local socket. The remote display got the Attach image notice, and the draft stayed intact. The PTY checks used synthetic input. A physical Cmd+V through the installed Rex display was outside these checks.
+
 # Phase 3 · Slice 3 · File-backed composer images
 
 The Round 1 checks ran on OMV (Linux x86_64) through `t3-check` with `NO_COLOR` unset. Both PTY suites used the release binary, the real companion and disposable native HTTP/RPC fixtures.

@@ -27,6 +27,8 @@
 | Scroll the focused transcript | Up, Down, Page Up or Page Down |
 | Insert a newline | Enter |
 | Send | Ctrl+Enter, Ctrl+] or Ctrl+\ |
+| Attach an image file | Ctrl+G or **Attach image** |
+| Paste a local macOS bitmap | Cmd+V when the terminal forwards an empty paste, or Ctrl+Alt+V |
 | Request Stop and hold the queue | Ctrl+S |
 | Settle or restore | Ctrl+T |
 | Copy the whole draft | Ctrl+Alt+C outside pickers |

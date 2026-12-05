@@ -1,6 +1,7 @@
 //! One event-driven client workspace. Background reads never acquire mutation
 //! authority; every write is journaled before it reaches the adapter.
 mod actions;
+mod clipboard;
 mod dashboard;
 mod files;
 mod leaf;
@@ -14,6 +15,8 @@ mod slt;
 mod thread_link;
 mod transcript;
 mod workspace;
+
+pub(crate) use clipboard::pasteboard_change_count;
 
 use crate::{
     cli::Args,
@@ -116,10 +119,21 @@ impl Pool {
     }
 }
 
+pub(super) enum ImageStaging {
+    Ready(String),
+    Notice(&'static str),
+}
+
 pub(super) enum Background {
+    ClipboardAccess {
+        generation: u64,
+        draft_version: u64,
+        change_count: Option<isize>,
+        local: bool,
+    },
     StagedImage {
         source: ThreadIdentity,
-        result: Result<String, String>,
+        result: Result<ImageStaging, String>,
     },
     Files {
         id: String,
@@ -425,6 +439,7 @@ pub struct App {
     pub(super) save_at: Option<Instant>,
     pub(super) form_save_at: Option<Instant>,
     pub(super) draft_error: String,
+    pending_clipboard_paste: Option<ThreadIdentity>,
     staging_image: Option<ThreadIdentity>,
     pub(super) draft_lease: Option<Arc<StateLease>>,
     scratchpad: crate::scratchpad::Session,
@@ -529,6 +544,7 @@ impl App {
             save_at: None,
             form_save_at: None,
             draft_error: String::new(),
+            pending_clipboard_paste: None,
             staging_image: None,
             draft_lease: None,
             rex_pool: Pool::new(1, 4),
@@ -1649,15 +1665,37 @@ impl App {
                     }
                 }
             }
+            Background::ClipboardAccess {
+                generation,
+                draft_version,
+                change_count,
+                local,
+            } => self.finish_clipboard_access(
+                generation,
+                draft_version,
+                change_count,
+                local,
+                clipboard::read,
+            )?,
             Background::StagedImage { source, result } => {
                 self.staging_image = None;
                 match result {
-                    Ok(generation) if self.draft_key().as_ref() == Some(&source) => {
+                    Ok(ImageStaging::Ready(generation))
+                        if self.draft_key().as_ref() == Some(&source) =>
+                    {
                         if let Err(error) = self.image_action("upload-image", &generation) {
                             self.notice = format!("Image staged · {error}");
                         }
                     }
-                    Ok(_) => self.notice = "Image staged in its original conversation".into(),
+                    Ok(ImageStaging::Ready(_)) => {
+                        self.notice = "Image staged in its original conversation".into();
+                    }
+                    Ok(ImageStaging::Notice(notice))
+                        if self.draft_key().as_ref() == Some(&source) =>
+                    {
+                        self.notice = notice.into();
+                    }
+                    Ok(ImageStaging::Notice(_)) => {}
                     Err(error) => self.error(error),
                 }
             }

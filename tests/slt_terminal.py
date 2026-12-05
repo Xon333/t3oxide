@@ -1024,6 +1024,33 @@ def external_editor_handoff(binary, directory):
     return ["external editor returns to the same draft and keeps a recovery file on failure"]
 
 
+def remote_clipboard_image_paste(binary, directory):
+    paths = fixture(directory / "remote-clipboard", stream=False)
+    terminal = Terminal(binary, paths["config"], paths["state"],
+                        environment={"SSH_TTY": "/dev/test-pty"})
+    try:
+        terminal.wait("Ready for review")
+        click_composer(terminal)
+        draft = "Keep /paste-image as text · 日本語"
+        terminal.paste(draft)
+        assert "Remote clipboard paste" not in terminal.text
+        terminal.paste("")
+        terminal.wait("Remote clipboard paste unavailable. Use Attach image (Ctrl+G).")
+        terminal.send(b"\x07")
+        terminal.wait("Path on this client")
+        terminal.send(ESC)
+        click_composer(terminal)
+        terminal.send(b"\x1b[118;7u")
+        terminal.wait("Remote clipboard paste unavailable. Use Attach image (Ctrl+G).")
+        assert terminal.close() == 0
+        saved = json.loads(paths["state"].read_text())
+        assert saved["drafts"][draft_key("fixture-env", "thread-a")] == draft
+        assert not saved.get("draftImages") and not saved.get("pending")
+    finally:
+        terminal.close()
+    return ["SSH clipboard image paste points to Attach image and preserves bracketed text"]
+
+
 def image_attachment_recovery(binary, directory):
     from hashlib import sha256
     from rust_terminal import native_calls
@@ -1168,6 +1195,7 @@ def main():
         checks.extend(answers(args.binary.resolve(), Path(directory)))
         checks.extend(question_card_and_modal(args.binary.resolve(), Path(directory)))
         checks.extend(composer_and_transcript_reflow(args.binary.resolve(), Path(directory)))
+        checks.extend(remote_clipboard_image_paste(args.binary.resolve(), Path(directory)))
         checks.extend(image_attachment_recovery(args.binary.resolve(), Path(directory)))
         checks.extend(ordered_sends(args.binary.resolve(), Path(directory)))
         checks.extend(commands_pointer_and_copy(args.binary.resolve(), Path(directory)))

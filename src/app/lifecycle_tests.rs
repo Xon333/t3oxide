@@ -11,6 +11,119 @@ struct Fixture {
     native_states: Vec<PathBuf>,
 }
 
+#[test]
+fn remote_rex_display_notice_precedes_image_staging_and_draft_save() {
+    let mut fixture = Fixture::new(0);
+    fixture.open(0);
+    let app = &mut fixture.app;
+    let source = app.draft_key().unwrap();
+    app.staging_image = Some(source.clone());
+    app.replace_text("x".repeat(MAX_DRAFT_BYTES + 1));
+    let access = |app: &mut App, local| {
+        app.check_clipboard_access(Some(12), move || local).unwrap();
+        let event = app.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(event, Background::ClipboardAccess { .. }));
+        app.handle(event)
+    };
+    access(app, false).unwrap();
+    assert_eq!(app.notice, clipboard::REMOTE_NOTICE);
+    assert_eq!(app.staging_image.as_ref(), Some(&source));
+    assert!(app.save_at.is_some(), "clipboard request flushed the draft");
+    let error = access(app, true).unwrap_err();
+    assert!(
+        error.to_string().contains("Wait for the image"),
+        "{error:#}"
+    );
+
+    app.staging_image = None;
+    access(app, false).unwrap();
+    assert_eq!(app.notice, clipboard::REMOTE_NOTICE);
+    assert!(app.save_at.is_some(), "clipboard request flushed the draft");
+    let error = access(app, true).unwrap_err();
+    assert!(
+        error.to_string().contains("Draft could not be saved"),
+        "{error:#}"
+    );
+    assert!(app.state.images(&source).is_empty());
+}
+
+#[test]
+fn send_waits_for_clipboard_access_and_local_staging() {
+    for local in [true, false] {
+        let mut fixture = Fixture::new(0);
+        fixture.open(0);
+        let app = &mut fixture.app;
+        app.replace_text("caption".into());
+
+        let (check_started, checking) = bounded(1);
+        let (resolve_access, access_result) = bounded(1);
+        app.check_clipboard_access(Some(12), move || {
+            check_started.send(()).unwrap();
+            access_result.recv().unwrap_or(false)
+        })
+        .unwrap();
+        checking.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(
+            app.command("literal-send").unwrap_err().to_string(),
+            "Waiting for pasted image..."
+        );
+        assert!(app.state.pending_records().is_empty());
+        assert!(app.save_at.is_some(), "Rex check flushed the draft");
+
+        resolve_access.send(local).unwrap();
+        let event = app.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        if local {
+            let Background::ClipboardAccess {
+                generation,
+                draft_version,
+                change_count,
+                local,
+            } = event
+            else {
+                panic!("expected clipboard eligibility result");
+            };
+            let (finish_staging, staging_result) = bounded(1);
+            app.finish_clipboard_access(
+                generation,
+                draft_version,
+                change_count,
+                local,
+                move |count| {
+                    assert_eq!(count, 12);
+                    staging_result.recv()?;
+                    Ok(None)
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                app.command("literal-send").unwrap_err().to_string(),
+                "Wait for image staging before sending"
+            );
+            assert!(app.state.pending_records().is_empty());
+            finish_staging.send(()).unwrap();
+            let event = app.rx.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert!(matches!(
+                event,
+                Background::StagedImage { result: Ok(_), .. }
+            ));
+            app.handle(event).unwrap();
+        } else {
+            app.handle(event).unwrap();
+            assert_eq!(app.notice, clipboard::REMOTE_NOTICE);
+            assert!(app.save_at.is_some(), "remote fallback flushed the draft");
+        }
+
+        app.command("literal-send").unwrap();
+        let event = fixture.next_mutation();
+        assert!(matches!(
+            &event,
+            Background::Mutation { op: Mutation::Send, fields, result: Ok(_), .. }
+                if fields["message"] == "caption"
+        ));
+        fixture.app.handle(event).unwrap();
+    }
+}
+
 impl Fixture {
     fn load_pages(&mut self) {
         self.app.refresh(false, false).unwrap();

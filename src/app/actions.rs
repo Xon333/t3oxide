@@ -443,6 +443,7 @@ impl App {
                     self.attach_image(&source, args)?;
                 }
             }
+            "paste-image" => self.paste_image(clipboard::pasteboard_change_count())?,
             "upload-image" | "remove-image" | "restore-image" => self.image_action(name, args)?,
             "send" | "literal-send" => self.send_draft()?,
             "stop" => {
@@ -668,23 +669,102 @@ impl App {
             &self.image_source()? == source,
             "Image destination changed; reopen Attach image"
         );
+        let path = std::path::PathBuf::from(path);
+        self.stage_image(source.clone(), move |state, source, version| {
+            let image = state.stage_image(source, version, &path)?;
+            Ok(ImageStaging::Ready(image.generation))
+        })
+    }
+
+    pub(super) fn paste_image(&mut self, change_count: Option<isize>) -> Result<()> {
+        if let Some(notice) = clipboard::Access::current().notice() {
+            self.notice = notice.into();
+            return Ok(());
+        }
+        self.check_clipboard_access(change_count, || {
+            #[cfg(target_os = "macos")]
+            return rex::clipboard_is_local().unwrap_or(false);
+            #[cfg(not(target_os = "macos"))]
+            return false;
+        })
+    }
+
+    pub(super) fn check_clipboard_access(
+        &mut self,
+        change_count: Option<isize>,
+        check: impl FnOnce() -> bool + Send + 'static,
+    ) -> Result<()> {
+        ensure!(
+            self.pending_clipboard_paste.is_none(),
+            "Waiting for pasted image..."
+        );
+        let source = self.draft_key().context("Open a conversation first")?;
+        let generation = self.generation;
+        let draft_version = self.draft_version;
+        let tx = self.tx.clone();
+        self.rex_pool.submit(move || {
+            let local = check();
+            let _ = tx.send(Background::ClipboardAccess {
+                generation,
+                draft_version,
+                change_count,
+                local,
+            });
+        })?;
+        self.pending_clipboard_paste = Some(source);
+        Ok(())
+    }
+
+    pub(super) fn finish_clipboard_access(
+        &mut self,
+        generation: u64,
+        draft_version: u64,
+        change_count: Option<isize>,
+        local: bool,
+        read: impl FnOnce(isize) -> Result<Option<Vec<u8>>> + Send + 'static,
+    ) -> Result<()> {
+        if self.pending_clipboard_paste.take().is_none() {
+            return Ok(());
+        }
+        if !local {
+            self.notice = clipboard::REMOTE_NOTICE.into();
+            return Ok(());
+        }
+        ensure!(
+            self.generation == generation && self.draft_version == draft_version,
+            "Draft changed. Paste the image again."
+        );
+        let change_count = change_count.context("Could not verify the clipboard. Paste again.")?;
+        let source = self.image_source()?;
+        self.stage_image(source, move |state, source, version| {
+            Ok(
+                match clipboard::stage(state, source, version, || read(change_count))? {
+                    Some(image) => ImageStaging::Ready(image.generation),
+                    None => ImageStaging::Notice(
+                        "Copy a bitmap without text, or use Attach image (Ctrl+G).",
+                    ),
+                },
+            )
+        })
+    }
+
+    fn stage_image(
+        &mut self,
+        source: ThreadIdentity,
+        stage: impl FnOnce(&State, &ThreadIdentity, u64) -> Result<ImageStaging> + Send + 'static,
+    ) -> Result<()> {
         ensure!(
             self.staging_image.is_none(),
-            "Wait for the selected file to finish staging"
+            "Wait for the image to finish staging"
         );
         self.flush_draft()?;
         let lease = self.draft_lease.clone().context("Open a writable draft")?;
-        let source = source.clone();
-        let path = std::path::PathBuf::from(path);
         let state = self.state.clone();
         let tx = self.tx.clone();
         let version = self.draft_version;
         self.staging_image = Some(source.clone());
         thread::spawn(move || {
-            let result = state
-                .stage_image(&source, version, &path)
-                .map(|image| image.generation)
-                .map_err(|error| format!("{error:#}"));
+            let result = stage(&state, &source, version).map_err(|error| format!("{error:#}"));
             drop(lease);
             let _ = tx.send(Background::StagedImage { source, result });
         });
@@ -760,11 +840,15 @@ impl App {
         let thread = a.thread.clone();
         let env = &self.environments[profile];
         let source = ThreadIdentity::new(&env.environment_id, &thread);
-        let mut fields = json!({"threadId":thread,"message":text,"mode":self.delivery});
+        ensure!(
+            self.pending_clipboard_paste.as_ref() != Some(&source),
+            "Waiting for pasted image..."
+        );
         ensure!(
             self.staging_image.as_ref() != Some(&source),
             "Wait for image staging before sending"
         );
+        let mut fields = json!({"threadId":thread,"message":text,"mode":self.delivery});
         let images = self.state.images(&source);
         ensure!(
             (!text.trim().is_empty() || !images.is_empty()) && text.len() <= MAX_DRAFT_BYTES,

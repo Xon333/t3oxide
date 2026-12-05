@@ -58,6 +58,7 @@ pub enum Action {
     OpenSource(Source),
     OpenLink(String),
     Command(String),
+    PasteImage(Option<isize>),
     ReviewRequest(String),
     Answer(AttentionItem),
     InspectQuestion(AttentionItem),
@@ -704,7 +705,16 @@ fn draw_composer(
     let typed_slash = ctx
         .key_presses_when(focused)
         .any(|(_, key)| key.code == KeyCode::Char('/') && key.modifiers == KeyModifiers::NONE);
-    let pasted = ctx.paste().is_some();
+    let paste = ctx.paste();
+    let pasted = paste.is_some();
+    if focused
+        && paste == Some("")
+        && !ctx
+            .events()
+            .any(|event| matches!(event, slt::Event::Paste(text) if !text.is_empty()))
+    {
+        actions.push(Action::PasteImage(crate::app::pasteboard_change_count()));
+    }
     let editing = ctx.key_presses_when(focused).any(|(_, k)| {
         matches!(
             k.code,
@@ -725,7 +735,7 @@ fn draw_composer(
     if accepted {
         *text = state.composer.value();
     }
-    composer_keys(ctx, focused, state, actions);
+    composer_keys(ctx, focused, state, actions, pasted);
     let theme = *ctx.theme();
     let width = pane_width(ctx.width(), state);
     let edge = if focused { theme.primary } else { theme.border };
@@ -1007,6 +1017,7 @@ fn composer_keys(
     focused: bool,
     state: &mut SurfaceState,
     actions: &mut Vec<Action>,
+    pasted: bool,
 ) {
     let value = state.composer.value();
     if !value.is_empty() && !value.starts_with('/') {
@@ -1033,6 +1044,13 @@ fn composer_keys(
     for (index, key) in ctx.key_presses_when(focused) {
         if key.code == KeyCode::Char('g') && key.modifiers == KeyModifiers::CONTROL {
             actions.push(Action::Command("attach-image".into()));
+            consumed.push(index);
+        } else if key.code == KeyCode::Char('v')
+            && key.modifiers == KeyModifiers(KeyModifiers::CONTROL.0 | KeyModifiers::ALT.0)
+        {
+            if !pasted {
+                actions.push(Action::PasteImage(crate::app::pasteboard_change_count()));
+            }
             consumed.push(index);
         } else if send_key(&key.code, key.modifiers)
             && !(key.code == KeyCode::Enter && !completion.is_empty())
@@ -1274,6 +1292,53 @@ pub(crate) mod tests {
                 "missing {expected:?}:\n{}",
                 self.text()
             );
+        }
+    }
+
+    #[test]
+    fn composer_only_requests_a_bitmap_for_empty_paste_or_explicit_shortcut() {
+        let shortcut = KeyModifiers(KeyModifiers::CONTROL.0 | KeyModifiers::ALT.0);
+        for (events, draft, requests_image) in [
+            (slt::EventBuilder::new().paste(""), "", true),
+            (
+                slt::EventBuilder::new().key_with(KeyCode::Char('v'), shortcut),
+                "",
+                true,
+            ),
+            (slt::EventBuilder::new().paste(" "), " ", false),
+            (
+                slt::EventBuilder::new().paste("").paste("/paste-image"),
+                "/paste-image",
+                false,
+            ),
+            (
+                slt::EventBuilder::new()
+                    .key_with(KeyCode::Char('v'), shortcut)
+                    .paste("日本語"),
+                "日本語",
+                false,
+            ),
+        ] {
+            let mut backend = slt::TestBackend::new(86, 31);
+            let mut state = SurfaceState::new();
+            state.active_key = "env/thread".into();
+            let view = ui::View::default();
+            let mut editor = String::new();
+            let mut modal = String::new();
+            for _ in 0..4 {
+                backend.render(|ctx| {
+                    draw(ctx, &view, &mut editor, &mut modal, None, &mut state);
+                });
+            }
+            backend.run_with_events(events.build(), |ctx| {
+                let actions = draw(ctx, &view, &mut editor, &mut modal, None, &mut state);
+                let image_requests = actions
+                    .iter()
+                    .filter(|action| matches!(action, Action::PasteImage(_)))
+                    .count();
+                assert_eq!(image_requests, usize::from(requests_image), "{draft:?}");
+            });
+            assert_eq!(editor, draft);
         }
     }
 

@@ -316,14 +316,44 @@ impl State {
             "Unsupported image filename"
         );
         let bytes = image_bytes(path)?;
-        let mime_type = mime(&bytes)?;
-        validate_structure(&bytes, mime_type)?;
+        let original = (name, std::path::absolute(path)?);
+        self.stage_image_bytes(source, draft_generation, Some(original), &bytes)
+    }
+
+    pub(crate) fn stage_clipboard_image(
+        &self,
+        source: &ThreadIdentity,
+        draft_generation: u64,
+        bytes: &[u8],
+    ) -> Result<DraftImage> {
+        self.stage_image_bytes(source, draft_generation, None, bytes)
+    }
+
+    fn stage_image_bytes(
+        &self,
+        source: &ThreadIdentity,
+        draft_generation: u64,
+        original: Option<(&str, PathBuf)>,
+        bytes: &[u8],
+    ) -> Result<DraftImage> {
+        ensure!(bytes.len() <= MAX_IMAGE, "Image exceeds 10 MiB");
+        let mime_type = mime(bytes)?;
+        validate_structure(bytes, mime_type)?;
+        let generation = new_id();
+        let blob = self.image_path(&generation)?;
+        let (name, source_path) = match original {
+            Some((name, path)) => (name.to_owned(), path),
+            None => (
+                format!("clipboard.{}", mime_type.trim_start_matches("image/")),
+                std::path::absolute(&blob)?,
+            ),
+        };
         let image = DraftImage {
-            generation: new_id(),
+            generation,
             draft_generation,
-            source_path: std::path::absolute(path)?,
-            digest: format!("{:x}", Sha256::digest(&bytes)),
-            name: name.into(),
+            source_path,
+            digest: format!("{:x}", Sha256::digest(bytes)),
+            name,
             mime_type: mime_type.into(),
             size_bytes: bytes.len(),
             upload_operation: None,
@@ -331,10 +361,9 @@ impl State {
             send_operation: None,
             needs_restore: false,
         };
-        let blob = self.image_path(&image.generation)?;
         let directory = blob.parent().context("Missing private image directory")?;
         let mut temporary = tempfile::NamedTempFile::new_in(directory)?;
-        temporary.write_all(&bytes)?;
+        temporary.write_all(bytes)?;
         temporary.as_file().sync_all()?;
         let source_key = source.key();
         let mut published_blob = false;

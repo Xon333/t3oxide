@@ -239,7 +239,7 @@
     {
       "name": "base64",
       "version": "0.22.1",
-      "direct": false,
+      "direct": true,
       "license": "MIT OR Apache-2.0",
       "source": "https://crates.io/api/v1/crates/base64/0.22.1/download",
       "checksum": "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6",
@@ -2421,6 +2421,74 @@
       ]
     },
     {
+      "name": "objc2",
+      "version": "0.6.5",
+      "direct": true,
+      "license": "MIT",
+      "source": "https://crates.io/api/v1/crates/objc2/0.6.5/download",
+      "checksum": "08849bbd4767dfae9457696856ae1c84fe4e0281bbe4a7abff2d0e06fb7981f8",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "d7d2fa23ceaa5e6096c923b081040e5d81b3b9df",
+      "licenseFiles": [
+        {
+          "path": "upstream license",
+          "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+          "source": "https://github.com/madsmtm/objc2/blob/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/LICENSE.md"
+        }
+      ]
+    },
+    {
+      "name": "objc2-app-kit",
+      "version": "0.3.2",
+      "direct": true,
+      "license": "Zlib OR Apache-2.0 OR MIT",
+      "source": "https://crates.io/api/v1/crates/objc2-app-kit/0.3.2/download",
+      "checksum": "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "licenseFiles": [
+        {
+          "path": "upstream license",
+          "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+          "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+        }
+      ]
+    },
+    {
+      "name": "objc2-encode",
+      "version": "4.1.0",
+      "direct": false,
+      "license": "MIT",
+      "source": "https://crates.io/api/v1/crates/objc2-encode/4.1.0/download",
+      "checksum": "ef25abbcd74fb2609453eb695bd2f860d389e457f67dc17cafc8b8cbc89d0c33",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "8d214f5477365ffcbcbb7de058c86ed9a518efb7",
+      "licenseFiles": [
+        {
+          "path": "upstream license",
+          "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+          "source": "https://github.com/madsmtm/objc2/blob/8d214f5477365ffcbcbb7de058c86ed9a518efb7/LICENSE.md"
+        }
+      ]
+    },
+    {
+      "name": "objc2-foundation",
+      "version": "0.3.2",
+      "direct": false,
+      "license": "MIT",
+      "source": "https://crates.io/api/v1/crates/objc2-foundation/0.3.2/download",
+      "checksum": "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272",
+      "repository": "https://github.com/madsmtm/objc2",
+      "commit": "7b1abfd750a2cacaea71d6a56ecfb83cb7de560b",
+      "licenseFiles": [
+        {
+          "path": "upstream license",
+          "sha256": "7f976f7e9cb2d87df7230606feb932c3f21ac0e664045a775b600046ff850c54",
+          "source": "https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md"
+        }
+      ]
+    },
+    {
       "name": "object",
       "version": "0.39.1",
       "direct": false,
@@ -3829,11 +3897,11 @@
         "src/runtime/kernel.rs": "9e53df759e12b56b45d923098042a0a854c0147c45c902330c9b49834188e6b3",
         "src/runtime/frame_state.rs": "442d5cdd058f852cc4783fa4509b17c1e53dc1c13dac29ad3c78714c3c98c0d1",
         "src/context/helpers.rs": "3417bd0045d6d0339303624649f353fc9661f60d4730f5a90bef870c106a91f2",
-        "src/widgets/text_input.rs": "47242b3902354747d2d96940a23af8e050e879d73f743d39c3f7481858635a1b",
+        "src/widgets/text_input.rs": "9ca796008364c5e2e52b1d9caf5fe0659f3aa4a9e70eaa3c57b2e667cb50ee2f",
         "src/context/widgets/text_input/textarea.rs": "743bf99cb7ad134f9e114e1cec112e0e03a468df45e5b574bf69f6859a8e8441",
-        "src/context/core.rs": "bc864c62ef7d279cebad6eec89bedcfedf068daf06e2d59b5658c70e2e4a8d43",
-        "src/context/runtime.rs": "8067b347ab59cc0b12b998e7bdc3e80c1245490fc37ddb19b113fb35608deee1",
-        "src/context/widgets/display/text.rs": "a94dfa627c04414273496d30155e5a3c9d62512d8bf3e9ec545cdb31f2bc7d7e",
+        "src/context/core.rs": "568a7de26c78b43f164c04b6bd21ed324cafc804440dc09e2f7c94a10e47dfd6",
+        "src/context/runtime.rs": "a0b2afc34f03b59258d1a8a40b30d818d2b2b12a8e3c5ebd213e3be665fe3f6f",
+        "src/context/widgets/display/text.rs": "2a23b325bb6e191d2217f3901d20386de0562c5e7536829ad54fd870c1aa0a3a",
         "src/context.rs": "b9b289e158cccb1e202004f239536f99fb0c3fcca1b82d89c52ccffce49b6b7d",
         "src/context/terminal_meta.rs": "eea8baa1729a45d98a3273b00ee1f7a0f5f0f6fef8672cb88140ad5c2c443a4e",
         "src/lib.rs": "47230623c8bdddc98be9b271fde9eeba86519d7898dd8287314ff077c6bb289b",
