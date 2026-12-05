@@ -139,6 +139,7 @@ pub(crate) fn draw_mini(ctx: &mut Context, surface: &mut Surface, width: u32) ->
 
 /// Render the full editor and local notes in a float or expanded dashboard.
 pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<Intent> {
+    let was_expanded = surface.expanded;
     let mut intents = Vec::new();
     let height = ctx.height();
     let width = ctx.width();
@@ -171,13 +172,13 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
     };
     const TITLE: &str = "Scratchpad";
     const HELP: &str = "? Help";
-    let close = if surface.expanded {
+    let close = if was_expanded {
         "Esc Dashboard"
     } else {
         "Esc close"
     };
     let close_width = |label: &str| {
-        if surface.expanded {
+        if was_expanded {
             surface_button_width(label)
         } else {
             label.width()
@@ -195,7 +196,7 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
         ctx.container().w(inner_width).gap(1).row(|ctx| {
             ctx.text(TITLE).bold().fg(theme.primary).truncate().grow(1);
             if let Some(close) = close {
-                if surface.expanded {
+                if was_expanded {
                     if button(ctx, close) {
                         surface.expanded = false;
                         ctx.request_frame();
@@ -268,7 +269,7 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
                 });
         } else if surface.backlog {
             draw_backlog(ctx, surface, inner_width, remaining);
-        } else if !surface.expanded
+        } else if !was_expanded
             && surface.editor.lines == [""]
             && inner_width >= 36
             && remaining > BACKDROP.len() as u32
@@ -625,6 +626,42 @@ mod tests {
         surface.backlog = false;
         surface.expanded = true;
         assert_active(&mut surface, "Esc Dashboard");
+    }
+
+    #[test]
+    fn closing_expanded_scratchpad_keeps_the_shard_hidden() {
+        let mut backend = TestBackend::new(40, 12);
+        let mut state = crate::slt_ui::SurfaceState::new();
+        state.scratchpad.expanded = true;
+        let view = crate::ui::View {
+            lane: "Browse".into(),
+            ..Default::default()
+        };
+        let mut composer = String::new();
+        let mut modal_editor = String::new();
+        let mut draw = |ctx: &mut Context| {
+            crate::slt_ui::draw(
+                ctx,
+                &view,
+                &mut composer,
+                &mut modal_editor,
+                None,
+                &mut state,
+            );
+        };
+
+        backend.render(&mut draw);
+        let (x, y) = backend
+            .find_text("Esc Dashboard")
+            .expect("visible dashboard button");
+        backend.run_with_events(EventBuilder::new().click(x, y).build(), &mut draw);
+        backend.assert_contains("Esc Dashboard");
+        backend.assert_not_contains(BACKDROP[2].trim_start());
+
+        backend.render(&mut draw);
+        backend.assert_contains("Launcher");
+        backend.assert_not_contains("Esc Dashboard");
+        backend.assert_not_contains(BACKDROP[2].trim_start());
     }
 
     #[test]

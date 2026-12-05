@@ -5,7 +5,7 @@ and synthetic profiles with temporary state.
 
 | Check | Result |
 | --- | --- |
-| `scripts/check-rust.sh` | Formatting, strict Clippy, 258 Rust tests and rustdoc passed. |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 259 Rust tests and rustdoc passed. |
 | `scripts/check.sh` | Syntax checks, 299 Node tests and five Python tests passed. |
 | Dedicated Scratchpad PTY resize | One shard appeared at 40 columns, hid at 39 and returned at 40. Run stayed visible. |
 | SLT PTY suite | All 35 checks passed. |
@@ -14,6 +14,8 @@ and synthetic profiles with temporary state.
 Render tests covered the Rex Native palette roles and a light palette. They
 also checked that drafts, staged notes, the backlog and the standalone
 dashboard editor keep the body clear.
+The close-button regression reproduced the shard on the click frame before the
+fix. The click frame and the settled dashboard both stayed clear after the fix.
 
 # Phase 3 · Slice 3 · File-backed composer images
 
