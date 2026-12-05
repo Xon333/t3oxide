@@ -19,17 +19,17 @@ fix. The click frame and the settled dashboard both stayed clear after the fix.
 
 # D2a · Local macOS clipboard images
 
-The checks ran on Apple M1 Pro (arm64). The pasteboard test used a unique AppKit pasteboard. It covered an empty board, native PNG, TIFF converted to PNG, text offered with an image, and one byte over the 10 MiB limit. It staged both accepted images through the file-backed image path. The general clipboard was untouched.
+The checks ran on Apple M1 Pro (arm64). The AppKit tests used unique named pasteboards. They covered empty and mixed text/image boards, native PNG, TIFF conversion at the 10 MiB input limit, and PNG and TIFF inputs one byte over the limit. They also verified that a replacement bitmap stays out of staging when its change count differs from the paste event.
 
 | Check | Result |
 | --- | --- |
-| `scripts/check-rust.sh` | Formatting, strict Clippy, 259 Rust tests and rustdoc passed. |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 261 Rust tests and rustdoc passed. The two AppKit tests ran separately. |
 | `scripts/check.sh` | Syntax checks, 299 Node tests and five Python tests passed. |
-| `cargo test --locked --lib macos_named_pasteboard_qualification -- --ignored` | Passed on the M1 Pro pasteboard service. |
+| `cargo test --locked --lib macos_named_pasteboard -- --ignored` | Both tests passed on the M1 Pro pasteboard service. |
 | `scripts/build-rust.sh` | Built the release binary. |
 | `tests/slt_terminal.py --binary dist/t3oxide` | All 36 checks passed, including the SSH fallback and four image recovery cases. |
 
-The PTY uses synthetic inputs. The named pasteboard test covers AppKit and image staging. A physical Cmd+V through the installed Rex display was outside those checks.
+An extra PTY check supplied a simulated Rex server on a local socket. The remote display got the Attach image notice, and the draft stayed intact. The PTY checks used synthetic input. A physical Cmd+V through the installed Rex display was outside these checks.
 
 # Phase 3 · Slice 3 · File-backed composer images
 

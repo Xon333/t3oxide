@@ -443,7 +443,7 @@ impl App {
                     self.attach_image(&source, args)?;
                 }
             }
-            "paste-image" => self.paste_image()?,
+            "paste-image" => self.paste_image(clipboard::pasteboard_change_count())?,
             "upload-image" | "remove-image" | "restore-image" => self.image_action(name, args)?,
             "send" | "literal-send" => self.send_draft()?,
             "stop" => {
@@ -676,19 +676,48 @@ impl App {
         })
     }
 
-    fn paste_image(&mut self) -> Result<()> {
+    pub(super) fn paste_image(&mut self, change_count: Option<isize>) -> Result<()> {
         if let Some(notice) = clipboard::Access::current().notice() {
             self.notice = notice.into();
             return Ok(());
         }
-        let source = self.image_source()?;
-        self.stage_image(source, |state, source, version| {
+        let generation = self.generation;
+        let draft_version = self.draft_version;
+        let tx = self.tx.clone();
+        self.rex_pool.submit(move || {
             #[cfg(target_os = "macos")]
-            if !rex::clipboard_is_local().unwrap_or(false) {
-                return Ok(ImageStaging::Notice(clipboard::REMOTE_NOTICE));
-            }
+            let local = rex::clipboard_is_local().unwrap_or(false);
+            #[cfg(not(target_os = "macos"))]
+            let local = false;
+            let _ = tx.send(Background::ClipboardAccess {
+                generation,
+                draft_version,
+                change_count,
+                local,
+            });
+        })
+    }
+
+    pub(super) fn finish_clipboard_access(
+        &mut self,
+        generation: u64,
+        draft_version: u64,
+        change_count: Option<isize>,
+        local: bool,
+    ) -> Result<()> {
+        if !local {
+            self.notice = clipboard::REMOTE_NOTICE.into();
+            return Ok(());
+        }
+        ensure!(
+            self.generation == generation && self.draft_version == draft_version,
+            "Draft changed. Paste the image again."
+        );
+        let change_count = change_count.context("Could not verify the clipboard. Paste again.")?;
+        let source = self.image_source()?;
+        self.stage_image(source, move |state, source, version| {
             Ok(
-                match clipboard::stage(state, source, version, clipboard::read)? {
+                match clipboard::stage(state, source, version, || clipboard::read(change_count))? {
                     Some(image) => ImageStaging::Ready(image.generation),
                     None => ImageStaging::Notice(
                         "Copy a bitmap without text, or use Attach image (Ctrl+G).",

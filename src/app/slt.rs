@@ -1275,6 +1275,7 @@ impl App {
                 }
             }
             Action::Command(command) => self.surface_command(&command, surface)?,
+            Action::PasteImage(change_count) => self.paste_image(change_count)?,
             Action::ReviewRequest(id) => {
                 let active = self.active.as_ref().context("Conversation closed")?;
                 ensure!(

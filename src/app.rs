@@ -16,6 +16,8 @@ mod thread_link;
 mod transcript;
 mod workspace;
 
+pub(crate) use clipboard::pasteboard_change_count;
+
 use crate::{
     cli::Args,
     config::Environment,
@@ -123,6 +125,12 @@ pub(super) enum ImageStaging {
 }
 
 pub(super) enum Background {
+    ClipboardAccess {
+        generation: u64,
+        draft_version: u64,
+        change_count: Option<isize>,
+        local: bool,
+    },
     StagedImage {
         source: ThreadIdentity,
         result: Result<ImageStaging, String>,
@@ -1655,6 +1663,12 @@ impl App {
                     }
                 }
             }
+            Background::ClipboardAccess {
+                generation,
+                draft_version,
+                change_count,
+                local,
+            } => self.finish_clipboard_access(generation, draft_version, change_count, local)?,
             Background::StagedImage { source, result } => {
                 self.staging_image = None;
                 match result {

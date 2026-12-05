@@ -12,7 +12,7 @@ function tiffAsPng(data) {
     const height = info.objectForKey('PixelHeight').doubleValue;
     // Bound the decode as well as the encoded bytes.
     if (!(width > 0 && height > 0 && width * height <= 16 * 1024 * 1024)) {
-        throw new Error('Clipboard TIFF dimensions exceed the conversion limit');
+        throw new Error('Clipboard TIFF dimensions exceed the conversion limit. Use Attach image (Ctrl+G).');
     }
     const image = $.CGImageSourceCreateImageAtIndex(source, 0, null);
     if (!image) throw new Error('Invalid clipboard TIFF');
@@ -25,9 +25,15 @@ function tiffAsPng(data) {
 
 function run(argv) {
     const limit = Number(argv[0]);
-    const board = argv[1] ? $.NSPasteboard.pasteboardWithName(argv[1]) : $.NSPasteboard.generalPasteboard;
-    const change = board.changeCount;
+    const change = argv[1];
+    const board = argv[2] ? $.NSPasteboard.pasteboardWithName(argv[2]) : $.NSPasteboard.generalPasteboard;
+    function verifyChangeCount() {
+        if (String(board.changeCount) !== change) throw new Error('Clipboard changed. Paste the image again.');
+    }
+
+    verifyChangeCount();
     const types = ObjC.deepUnwrap(board.types) || [];
+    verifyChangeCount();
     if (types.some(type =>
         $.UTTypeConformsTo($(type), $('public.text')) ||
         $.UTTypeConformsTo($(type), $('public.url')) ||
@@ -38,11 +44,13 @@ function run(argv) {
         'public.webp', 'public.tiff'].find(type => types.includes(type));
     if (!type) return;
     let data = board.dataForType(type);
-    if (data.isNil() || data.length === 0 || board.changeCount !== change) return;
+    verifyChangeCount();
+    if (data.isNil() || Number(data.length) === 0) return;
+    if (data.length > limit) throw new Error('Clipboard image exceeds 10 MiB. Use Attach image (Ctrl+G).');
     if (type === 'public.tiff') {
-        if (data.length > 64 * 1024 * 1024) throw new Error('Clipboard TIFF exceeds the conversion limit');
         data = tiffAsPng(data);
+        if (data.length > limit) throw new Error('Converted PNG exceeds 10 MiB. Use Attach image (Ctrl+G).');
     }
-    if (data.length > limit) throw new Error('Image exceeds 10 MiB');
-    if (board.changeCount === change) $.NSFileHandle.fileHandleWithStandardOutput.writeData(data);
+    verifyChangeCount();
+    $.NSFileHandle.fileHandleWithStandardOutput.writeData(data);
 }

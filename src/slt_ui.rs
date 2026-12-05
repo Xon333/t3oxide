@@ -58,6 +58,7 @@ pub enum Action {
     OpenSource(Source),
     OpenLink(String),
     Command(String),
+    PasteImage(Option<isize>),
     ReviewRequest(String),
     Answer(AttentionItem),
     InspectQuestion(AttentionItem),
@@ -712,7 +713,7 @@ fn draw_composer(
             .events()
             .any(|event| matches!(event, slt::Event::Paste(text) if !text.is_empty()))
     {
-        actions.push(Action::Command("paste-image".into()));
+        actions.push(Action::PasteImage(crate::app::pasteboard_change_count()));
     }
     let editing = ctx.key_presses_when(focused).any(|(_, k)| {
         matches!(
@@ -1048,7 +1049,7 @@ fn composer_keys(
             && key.modifiers == KeyModifiers(KeyModifiers::CONTROL.0 | KeyModifiers::ALT.0)
         {
             if !pasted {
-                actions.push(Action::Command("paste-image".into()));
+                actions.push(Action::PasteImage(crate::app::pasteboard_change_count()));
             }
             consumed.push(index);
         } else if send_key(&key.code, key.modifiers)
@@ -1333,9 +1334,7 @@ pub(crate) mod tests {
                 let actions = draw(ctx, &view, &mut editor, &mut modal, None, &mut state);
                 let image_requests = actions
                     .iter()
-                    .filter(
-                        |action| matches!(action, Action::Command(name) if name == "paste-image"),
-                    )
+                    .filter(|action| matches!(action, Action::PasteImage(_)))
                     .count();
                 assert_eq!(image_requests, usize::from(requests_image), "{draft:?}");
             });
