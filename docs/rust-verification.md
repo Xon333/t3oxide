@@ -1,3 +1,22 @@
+# Scratchpad ASCII backdrop
+
+The checks ran on M1 Pro (arm64). The terminal checks used a debug binary
+and synthetic profiles with temporary state.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 259 Rust tests and rustdoc passed. |
+| `scripts/check.sh` | Syntax checks, 299 Node tests and five Python tests passed. |
+| Dedicated Scratchpad PTY resize | One shard appeared at 40 columns, hid at 39 and returned at 40. Run stayed visible. |
+| SLT PTY suite | All 35 checks passed. |
+| Slice 2 PTY suite | All checks passed, including Scratchpad capture, search, thread links and boards. |
+
+Render tests covered the Rex Native palette roles and a light palette. They
+also checked that drafts, staged notes, the backlog and the standalone
+dashboard editor keep the body clear.
+The close-button regression reproduced the shard on the click frame before the
+fix. The click frame and the settled dashboard both stayed clear after the fix.
+
 # Phase 3 · Slice 3 · File-backed composer images
 
 The Round 1 checks ran on OMV (Linux x86_64) through `t3-check` with `NO_COLOR` unset. Both PTY suites used the release binary, the real companion and disposable native HTTP/RPC fixtures.
