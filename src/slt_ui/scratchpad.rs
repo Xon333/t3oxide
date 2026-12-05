@@ -4,7 +4,7 @@ use crate::scratchpad::{EntryKind, Intent, Pointer, Session, parse};
 use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES, State};
 use crate::theme::{surface_button, surface_button_width};
 use anyhow::Result;
-use slt::{Border, Context, KeyCode, KeyModifiers, ScrollState, Style, TextareaState};
+use slt::{Align, Border, Context, KeyCode, KeyModifiers, ScrollState, Style, TextareaState};
 use std::time::Duration;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
@@ -12,6 +12,7 @@ use unicode_width::UnicodeWidthStr;
 pub(crate) const MINI_HEIGHT: u32 = 2;
 const RUN: &str = "^⏎ Run";
 const HINT: &str = "/backlog · /board · /pr · /find · /open";
+const BACKDROP: [&str; 3] = [r"   /\", r" _/ /\", r" \_/_/"];
 
 #[derive(Debug)]
 struct Staged {
@@ -267,6 +268,21 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
                 });
         } else if surface.backlog {
             draw_backlog(ctx, surface, inner_width, remaining);
+        } else if !surface.expanded
+            && surface.editor.lines == [""]
+            && inner_width >= 36
+            && remaining > BACKDROP.len() as u32
+        {
+            // Use only idle body rows, with a blank row below the status.
+            ctx.container().w(inner_width).pt(1).pr(2).col(|ctx| {
+                for line in BACKDROP {
+                    ctx.text(line)
+                        .w(inner_width - 2)
+                        .align(Align::End)
+                        .dim()
+                        .fg(theme.border);
+                }
+            });
         }
     });
     intents
@@ -542,6 +558,73 @@ mod tests {
                 assert_eq!(draw_dedicated(ctx, &mut surface), vec![Intent::Help]);
             });
         }
+    }
+
+    #[test]
+    fn idle_scratchpad_draws_one_shard_in_the_theme_border_color() {
+        let native = crate::theme::Selection::default().colors;
+        let light = slt::Theme::builder_from(native)
+            .border(slt::Color::Rgb(208, 208, 208))
+            .surface(slt::Color::Rgb(247, 247, 247))
+            .build();
+        for theme in [native, light] {
+            let mut backend = TestBackend::new(40, 12);
+            let mut surface = Surface::default();
+            backend.render(|ctx| {
+                ctx.set_theme(theme);
+                assert!(draw_dedicated(ctx, &mut surface).is_empty());
+            });
+            let (_, run_y) = backend.find_text("Run").expect("visible Run button");
+            let (_, shard_y) = backend.find_text(BACKDROP[0]).expect("visible shard");
+            assert!(shard_y > run_y + 1, "shard clears the controls and status");
+            for (row, line) in BACKDROP.iter().enumerate() {
+                backend.assert_line_contains(shard_y + row as u32, line);
+                backend.assert_styled_contains(line.trim_start(), |style| {
+                    style.fg == Some(theme.border) && style.modifiers.contains(slt::Modifiers::DIM)
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn scratchpad_hides_the_shard_when_narrow_or_short() {
+        for (width, height) in [(39, 12), (40, 9)] {
+            let mut backend = TestBackend::new(width, height);
+            let mut surface = Surface::default();
+            backend.render(|ctx| {
+                draw_dedicated(ctx, &mut surface);
+            });
+            backend.assert_contains("Run");
+            backend.assert_not_contains(BACKDROP[2].trim_start());
+        }
+    }
+
+    #[test]
+    fn scratchpad_hides_the_shard_when_busy_or_expanded_from_the_dashboard() {
+        let mut backend = TestBackend::new(40, 12);
+        let mut surface = Surface::default();
+        let mut assert_active = |surface: &mut Surface, content| {
+            backend.render(|ctx| {
+                draw_dedicated(ctx, surface);
+            });
+            backend.assert_contains(content);
+            backend.assert_not_contains(BACKDROP[2].trim_start());
+        };
+        surface.session.edit("/find needle".into());
+        assert_active(&mut surface, "/find needle");
+        surface.session.edit(String::new());
+        assert!(activate(
+            &mut surface,
+            "note to keep".into(),
+            &mut Vec::new()
+        ));
+        assert_active(&mut surface, "note to keep");
+        surface.staged = None;
+        surface.backlog = true;
+        assert_active(&mut surface, "Backlog is empty");
+        surface.backlog = false;
+        surface.expanded = true;
+        assert_active(&mut surface, "Esc Dashboard");
     }
 
     #[test]
