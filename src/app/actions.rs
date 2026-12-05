@@ -443,6 +443,7 @@ impl App {
                     self.attach_image(&source, args)?;
                 }
             }
+            "paste-image" => self.paste_image()?,
             "upload-image" | "remove-image" | "restore-image" => self.image_action(name, args)?,
             "send" | "literal-send" => self.send_draft()?,
             "stop" => {
@@ -668,23 +669,52 @@ impl App {
             &self.image_source()? == source,
             "Image destination changed; reopen Attach image"
         );
+        let path = std::path::PathBuf::from(path);
+        self.stage_image(source.clone(), move |state, source, version| {
+            let image = state.stage_image(source, version, &path)?;
+            Ok(ImageStaging::Ready(image.generation))
+        })
+    }
+
+    fn paste_image(&mut self) -> Result<()> {
+        if let Some(notice) = clipboard::Access::current().notice() {
+            self.notice = notice.into();
+            return Ok(());
+        }
+        let source = self.image_source()?;
+        self.stage_image(source, |state, source, version| {
+            #[cfg(target_os = "macos")]
+            if !rex::clipboard_is_local().unwrap_or(false) {
+                return Ok(ImageStaging::Notice(clipboard::REMOTE_NOTICE));
+            }
+            Ok(
+                match clipboard::stage(state, source, version, clipboard::read)? {
+                    Some(image) => ImageStaging::Ready(image.generation),
+                    None => ImageStaging::Notice(
+                        "Copy a bitmap without text, or use Attach image (Ctrl+G).",
+                    ),
+                },
+            )
+        })
+    }
+
+    fn stage_image(
+        &mut self,
+        source: ThreadIdentity,
+        stage: impl FnOnce(&State, &ThreadIdentity, u64) -> Result<ImageStaging> + Send + 'static,
+    ) -> Result<()> {
         ensure!(
             self.staging_image.is_none(),
-            "Wait for the selected file to finish staging"
+            "Wait for the image to finish staging"
         );
         self.flush_draft()?;
         let lease = self.draft_lease.clone().context("Open a writable draft")?;
-        let source = source.clone();
-        let path = std::path::PathBuf::from(path);
         let state = self.state.clone();
         let tx = self.tx.clone();
         let version = self.draft_version;
         self.staging_image = Some(source.clone());
         thread::spawn(move || {
-            let result = state
-                .stage_image(&source, version, &path)
-                .map(|image| image.generation)
-                .map_err(|error| format!("{error:#}"));
+            let result = stage(&state, &source, version).map_err(|error| format!("{error:#}"));
             drop(lease);
             let _ = tx.send(Background::StagedImage { source, result });
         });

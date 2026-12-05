@@ -17,6 +17,20 @@ dashboard editor keep the body clear.
 The close-button regression reproduced the shard on the click frame before the
 fix. The click frame and the settled dashboard both stayed clear after the fix.
 
+# D2a · Local macOS clipboard images
+
+The checks ran on Apple M1 Pro (arm64). The pasteboard test used a unique AppKit pasteboard. It covered an empty board, native PNG, TIFF converted to PNG, text offered with an image, and one byte over the 10 MiB limit. It staged both accepted images through the file-backed image path. The general clipboard was untouched.
+
+| Check | Result |
+| --- | --- |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 259 Rust tests and rustdoc passed. |
+| `scripts/check.sh` | Syntax checks, 299 Node tests and five Python tests passed. |
+| `cargo test --locked --lib macos_named_pasteboard_qualification -- --ignored` | Passed on the M1 Pro pasteboard service. |
+| `scripts/build-rust.sh` | Built the release binary. |
+| `tests/slt_terminal.py --binary dist/t3oxide` | All 36 checks passed, including the SSH fallback and four image recovery cases. |
+
+The PTY uses synthetic inputs. The named pasteboard test covers AppKit and image staging. A physical Cmd+V through the installed Rex display was outside those checks.
+
 # Phase 3 · Slice 3 · File-backed composer images
 
 The Round 1 checks ran on OMV (Linux x86_64) through `t3-check` with `NO_COLOR` unset. Both PTY suites used the release binary, the real companion and disposable native HTTP/RPC fixtures.

@@ -922,6 +922,12 @@ pub const ACTIONS: &[Action] = &[
         key: "Ctrl+G",
     },
     Action {
+        name: "paste-image",
+        label: "Paste image",
+        description: "Stage a bitmap from the local macOS clipboard",
+        key: "Ctrl+Alt+V",
+    },
+    Action {
         name: "upload-image",
         label: "Upload staged image",
         description: "Start an upload for a staged image",

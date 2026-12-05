@@ -144,6 +144,40 @@ pub fn is_available() -> bool {
     current_rex_block().is_some()
 }
 
+/// Check whether the session's displays can use this Mac's pasteboard.
+#[cfg(target_os = "macos")]
+pub(crate) fn clipboard_is_local() -> Result<bool> {
+    if env::var_os("REX_BLOCK").is_none() {
+        return Ok(true);
+    }
+    let (rex, block) = Rex::current()?;
+    let position = rex.position(&block)?;
+    let clients = rex.call("client.list", json!({"kinds":["app"]}))?;
+    Ok(local_clipboard_displays(&clients, &position.session_id))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn local_clipboard_displays(clients: &Value, session: &str) -> bool {
+    let displays = array(clients, "clients").iter().filter(|client| {
+        let sessions = array(client, "session_ids");
+        // Displays with no explicit session list may use attach_all.
+        client["connection_state"] != "lost"
+            && (sessions.is_empty() || sessions.iter().any(|id| id == session))
+    });
+    let mut local = false;
+    for client in displays {
+        // Rex supplies the transport and principal from the actual connection.
+        if client["principal"]["kind"] != "peer"
+            || client["principal"]["transport"] != "unix"
+            || client["info"]["platform"] != "macos"
+        {
+            return false;
+        }
+        local = true;
+    }
+    local
+}
+
 /// Open a verified local source file on the client that owns this Rex block.
 pub(crate) fn open_local_file(path: &Path) -> Result<()> {
     let output = if is_available() {
@@ -864,6 +898,42 @@ pub(crate) fn program_status(metadata: &Value, requests: &[Value]) -> Option<slt
 mod tests {
     use super::*;
     use slt::{ProgramKind, ProgramState};
+
+    #[test]
+    fn clipboard_requires_local_macos_displays_for_the_session() {
+        let local = json!({
+            "info":{"platform":"macos"},
+            "principal":{"kind":"peer","transport":"unix"},
+            "connection_state":"connected"
+        });
+        let mut remote = json!({
+            "info":{"platform":"macos"},
+            "principal":{"kind":"tailscale","transport":"tcp"},
+            "connection_state":"connected"
+        });
+        assert!(!local_clipboard_displays(&json!({"clients":[]}), "one"));
+        assert!(local_clipboard_displays(&json!({"clients":[local]}), "one"));
+        assert!(!local_clipboard_displays(
+            &json!({"clients":[local, remote]}),
+            "one"
+        ));
+        remote["session_ids"] = json!(["one"]);
+        assert!(!local_clipboard_displays(
+            &json!({"clients":[local, remote]}),
+            "one"
+        ));
+        remote["session_ids"] = json!(["two"]);
+        assert!(local_clipboard_displays(
+            &json!({"clients":[local, remote]}),
+            "one"
+        ));
+        let mut unknown = local;
+        unknown["principal"]["transport"] = Value::Null;
+        assert!(!local_clipboard_displays(
+            &json!({"clients":[unknown]}),
+            "one"
+        ));
+    }
 
     #[test]
     fn status_uses_native_lifecycle_and_formal_offers() {

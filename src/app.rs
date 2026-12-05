@@ -1,6 +1,7 @@
 //! One event-driven client workspace. Background reads never acquire mutation
 //! authority; every write is journaled before it reaches the adapter.
 mod actions;
+mod clipboard;
 mod dashboard;
 mod files;
 mod leaf;
@@ -116,10 +117,15 @@ impl Pool {
     }
 }
 
+pub(super) enum ImageStaging {
+    Ready(String),
+    Notice(&'static str),
+}
+
 pub(super) enum Background {
     StagedImage {
         source: ThreadIdentity,
-        result: Result<String, String>,
+        result: Result<ImageStaging, String>,
     },
     Files {
         id: String,
@@ -1652,12 +1658,22 @@ impl App {
             Background::StagedImage { source, result } => {
                 self.staging_image = None;
                 match result {
-                    Ok(generation) if self.draft_key().as_ref() == Some(&source) => {
+                    Ok(ImageStaging::Ready(generation))
+                        if self.draft_key().as_ref() == Some(&source) =>
+                    {
                         if let Err(error) = self.image_action("upload-image", &generation) {
                             self.notice = format!("Image staged · {error}");
                         }
                     }
-                    Ok(_) => self.notice = "Image staged in its original conversation".into(),
+                    Ok(ImageStaging::Ready(_)) => {
+                        self.notice = "Image staged in its original conversation".into();
+                    }
+                    Ok(ImageStaging::Notice(notice))
+                        if self.draft_key().as_ref() == Some(&source) =>
+                    {
+                        self.notice = notice.into();
+                    }
+                    Ok(ImageStaging::Notice(_)) => {}
                     Err(error) => self.error(error),
                 }
             }

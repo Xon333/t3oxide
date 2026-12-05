@@ -108,6 +108,8 @@ pub(super) fn draw_help(ctx: &mut Context, help: &mut Help, composer: bool) {
                                 ("Ctrl+Enter / Ctrl+]", "Send"),
                                 ("Ctrl+A / Ctrl+C", "Select all / Copy"),
                                 ("Ctrl+Alt+C", "Copy whole draft"),
+                                ("Ctrl+G", "Attach image file"),
+                                ("Ctrl+Alt+V", "Paste image on local macOS"),
                             ] {
                                 shortcut(ctx, keys, action);
                             }

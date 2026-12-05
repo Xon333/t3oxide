@@ -47,6 +47,8 @@ cargo build --locked --release
 | `Ctrl+G` | Attach image (`PNG`, `JPEG`, `GIF`, `WebP`) |
 | `Ctrl+Enter` / `Ctrl+S` | Send draft / stop active run |
 
+On local macOS, use Cmd+V for an image if your terminal forwards an empty paste. If the terminal sends no event, press **Ctrl+Alt+V**, choose **Paste image** in Actions, or run `/paste-image` through **Enter command**. Text paste stays in the editor. In SSH and remote Rex sessions, use **Attach image** with a file on the machine running t3oxide.
+
 Full reference: [docs/shortcuts.md](docs/shortcuts.md)
 
 ## Development & checks

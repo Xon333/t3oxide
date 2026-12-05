@@ -19,6 +19,8 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 mod identity;
 mod images;
 pub(crate) use images::DraftImage;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use images::MAX_IMAGE;
 mod lock;
 pub(crate) use identity::{ThreadIdentity, is_batch_digest};
 pub(crate) use lock::StateLease;
