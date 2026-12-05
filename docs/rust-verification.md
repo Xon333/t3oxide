@@ -23,11 +23,13 @@ The checks ran on Apple M1 Pro (arm64). The AppKit tests used unique named paste
 
 | Check | Result |
 | --- | --- |
-| `scripts/check-rust.sh` | Formatting, strict Clippy, 261 Rust tests and rustdoc passed. The two AppKit tests ran separately. |
+| `scripts/check-rust.sh` | Formatting, strict Clippy, 262 Rust tests and rustdoc passed. The two AppKit tests ran separately. |
 | `scripts/check.sh` | Syntax checks, 299 Node tests and five Python tests passed. |
 | `cargo test --locked --lib macos_named_pasteboard -- --ignored` | Both tests passed on the M1 Pro pasteboard service. |
 | `scripts/build-rust.sh` | Built the release binary. |
 | `tests/slt_terminal.py --binary dist/t3oxide` | All 36 checks passed, including the SSH fallback and four image recovery cases. |
+
+A Rust fixture held the Rex eligibility check open and verified that Send stayed blocked. With local access, Send also waited for staging to clear. With remote access, the fallback restored Send without saving the draft.
 
 An extra PTY check supplied a simulated Rex server on a local socket. The remote display got the Attach image notice, and the draft stayed intact. The PTY checks used synthetic input. A physical Cmd+V through the installed Rex display was outside these checks.
 

@@ -439,6 +439,7 @@ pub struct App {
     pub(super) save_at: Option<Instant>,
     pub(super) form_save_at: Option<Instant>,
     pub(super) draft_error: String,
+    pending_clipboard_paste: Option<ThreadIdentity>,
     staging_image: Option<ThreadIdentity>,
     pub(super) draft_lease: Option<Arc<StateLease>>,
     scratchpad: crate::scratchpad::Session,
@@ -543,6 +544,7 @@ impl App {
             save_at: None,
             form_save_at: None,
             draft_error: String::new(),
+            pending_clipboard_paste: None,
             staging_image: None,
             draft_lease: None,
             rex_pool: Pool::new(1, 4),
@@ -1668,7 +1670,13 @@ impl App {
                 draft_version,
                 change_count,
                 local,
-            } => self.finish_clipboard_access(generation, draft_version, change_count, local)?,
+            } => self.finish_clipboard_access(
+                generation,
+                draft_version,
+                change_count,
+                local,
+                clipboard::read,
+            )?,
             Background::StagedImage { source, result } => {
                 self.staging_image = None;
                 match result {
