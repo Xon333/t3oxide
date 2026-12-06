@@ -41,7 +41,7 @@ validation and runtime contract fixtures.
 | `1eb1e10` | Preserved live diff offsets on command shortcuts and exact saved launch messages at the legacy line limit. |
 
 The first review candidate removed a net 2,947 app and adapter source lines.
-Its pinned release passed Rust and PTY checks on M1 Pro and OMV.
+Its release passed Rust and PTY checks on macOS and Linux.
 
 ## Issue #18 follow-ups
 
@@ -50,7 +50,7 @@ Its pinned release passed Rust and PTY checks on M1 Pro and OMV.
 | Durable keys | Store versioned environment and thread pairs. Keep ambiguous input in Recovery with its original key. [PR #19](https://github.com/Xon333/t3oxide/pull/19) |
 | Companion support | Require the live features verified on the oldest supported build. Preserve local recovery independently. [PR #20](https://github.com/Xon333/t3oxide/pull/20) · [Compatibility](../NATIVE.md#reuse-existing-environment-profiles) |
 | Layout | SLT adjusts panes to terminal size. Rex owns placement. The terminal suite checks that `/layout` is retired. [PR #19](https://github.com/Xon333/t3oxide/pull/19) |
-| Historical source | Keep retired Rust, Go and Swift code in Git history. Keep recovery fixtures and attribution in the current tree. [PR #19](https://github.com/Xon333/t3oxide/pull/19) · [PR #26](https://github.com/Xon333/t3oxide/pull/26) · [Legacy source](../NATIVE-GO.md) |
+| Historical source | Keep retired Rust, Go and Swift code in Git history. Keep recovery fixtures and attribution in the current tree. [PR #19](https://github.com/Xon333/t3oxide/pull/19) · [PR #26](https://github.com/Xon333/t3oxide/pull/26) |
 | Required checks | Select Linux Rust, macOS Rust and adapter checks from GitHub Actions. Activation is a repository settings change. [Ruleset](../.github/rulesets/default-branch.json) |
 
 ## Engineering properties

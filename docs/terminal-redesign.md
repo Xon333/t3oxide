@@ -1,6 +1,6 @@
 # Terminal redesign
 
-Decision recorded 2026-10-22 for the Go terminal UI. The redesign uses the released Charm libraries already pinned in [dependencies.json](dependencies.json) and `go.mod`. It changes presentation and interaction while preserving T3's conversation authority, exact request handling, drafts and operation recovery described in [go-terminal.md](go-terminal.md).
+Decision recorded 2026-10-22 for the Go terminal UI. The redesign uses the released Charm libraries pinned for the Go client. It changes presentation and interaction while preserving T3's conversation authority, exact request handling, drafts and operation recovery described in [state and recovery](state-recovery.md).
 
 ## Decisions
 
@@ -12,7 +12,7 @@ Decision recorded 2026-10-22 for the Go terminal UI. The redesign uses the relea
 
 ## Keyboard and workflow
 
-The 23 October [UX reuse pass](ux-reuse.md) supersedes the initial shortcuts. Use the current [controls](../NATIVE-GO.md#controls): F3 commands, F6 conversations, native focused-editor movement, F4 exact editing, F5 prompt recall, Ctrl+X recoverable clear and Ctrl+Q local exit. Request selection and Stop retain their authoritative T3 identities and independent lanes.
+The 23 October [UX reuse pass](ux-reuse.md) supersedes the initial shortcuts. The Go client used F3 commands, F6 conversations, native focused-editor movement, F4 exact editing, F5 prompt recall, Ctrl+X recoverable clear and Ctrl+Q local exit. See [shortcuts](shortcuts.md) for the current controls. Request selection and Stop retain their authoritative T3 identities and independent lanes.
 
 ## Released upstream reuse
 
@@ -39,4 +39,4 @@ Research checked GitHub API metadata and released source on 2026-10-22. Star cou
 
 ## Verification boundary
 
-Focused implementation checks and their limits are recorded in [verification.md](verification.md). Source checks establish the behavior of reused APIs; they do not substitute for installed-client visual acceptance. Native deployment evidence is recorded separately after adoption.
+See [Rust verification](rust-verification.md) for the current client's source, PTY and installed-host checks.

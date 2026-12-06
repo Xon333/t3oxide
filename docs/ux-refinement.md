@@ -1,6 +1,6 @@
 # Integrated refinement status — 0.8
 
-The 2026-10-29 implementation uses a unified flat recent list, stable project accents, compact activity/status, Info, native-default/project-only New and additive AgentBox. Earlier grouping and source-inheriting New proposals below are historical and superseded. Enter is composer newline, explicit Send is Ctrl+], and independent Ctrl+S Stop remains. The current authoritative guides are [Developer setup](../NATIVE-GO.md), [AgentBox](agentbox.md), [shortcuts](shortcuts.md), [native contracts](native-workflows.md), [recovery](state-recovery.md) and [verification](verification.md).
+The 2026-10-29 implementation uses a unified flat recent list, stable project accents, compact activity/status, Info, native-default/project-only New and additive AgentBox. Earlier grouping and source-inheriting New proposals below are historical and superseded. Enter is composer newline, explicit Send is Ctrl+], and independent Ctrl+S Stop remains. For the current Rust client, see [installation](../NATIVE.md), [shortcuts](shortcuts.md), [recovery](state-recovery.md) and [verification](rust-verification.md).
 
 ## Form and decision activation, 2026-10-29
 
@@ -14,7 +14,7 @@ The follow-up implements findings F01–F03 against supplied source head `6a7960
 
 Acceptance A05 also requires approval selection to stage before final Submit. A client prompt flag routes approvals through the existing structured form and returns the unchanged exact native decision. No transport, provider, default, scheduler or persisted-state contract is added. Plain text prompts gain clickable Submit/Cancel while retaining their established keyboard behavior.
 
-The focused `TestIntuitiveFlow…` regressions render the actual composed view before clicking and use the top-level input router. `TestIntuitiveMouseProgram…` runs decoded SGR clicks and ordered bracketed paste through the real Bubble Tea program and Node adapter, checking exact source/draft/payload and dispatch counts at 60×16, 80×24, 120×35 and 170×40 in both applicable modes. Existing discovery, native-default, delivery, Stop, recovery, palette, executable PTY and request-retirement tests remain the safety foundation. See [verification](verification.md) for actual final results and native/physical limits.
+The focused `TestIntuitiveFlow…` regressions render the actual composed view before clicking and use the top-level input router. `TestIntuitiveMouseProgram…` runs decoded SGR clicks and ordered bracketed paste through the real Bubble Tea program and Node adapter, checking exact source/draft/payload and dispatch counts at 60×16, 80×24, 120×35 and 170×40 in both applicable modes. Existing discovery, native-default, delivery, Stop, recovery, palette, executable PTY and request-retirement tests remain the safety foundation.
 
 The original accepted proposal is retained below for traceability; it is not evidence that an installed host supports new native capabilities.
 
@@ -71,7 +71,7 @@ The public heads of these three references were independently checked on 2026-10
 | Find opened from another pane loses keys | `workspace_review_test.go`: actual Commands selection, typing/paste, exclusive native editor, Escape restoration and exact draft/attachment/read anchor |
 | Very short context hides an inspectable item | `workspace_review_test.go`: 170×12 with one body row, Context-dialog fallback, no hidden key/mouse target and safe resize recovery |
 
-The existing integration suite continues to cover exact input, causal receipts, startup/browser attachment, source-bound launch/settings, request revisions, queued messages, independent Stop and journal recovery. [Verification](verification.md) records checks actually run and their limits. Fixture cell renders are not native GUI, physical-key or installed-instance acceptance.
+The existing integration suite continues to cover exact input, causal receipts, startup/browser attachment, source-bound launch/settings, request revisions, queued messages, independent Stop and journal recovery. Fixture cell renders are not native GUI, physical-key or installed-instance acceptance.
 
 ## Compatibility and delivery
 
