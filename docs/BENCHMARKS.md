@@ -31,3 +31,26 @@ Each run takes 10 paired startup samples and 30 updates. It reports the median
 and nearest-rank p95. The timings include the companion's frame batching and
 terminal emulation. Filesystem caches stay enabled. The workload uses no live
 T3 server, SSH route, provider or Rex session.
+
+## Measured baseline
+
+- Machine — Apple arm64, MacBookPro18,3, macOS 27.2.1.
+- Run — 2026-12-06 at 22:24 UTC on commit
+  `85d99a43900b4ea9fb8a6421289a4539164f550d`.
+- Command — `scripts/bench-baseline.sh` from a clean checkout.
+- Toolchain — Rust 1.99.1, Node 24.22.3, Python 3.13.18.
+
+| Metric | Samples | Median (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Cold first frame | 10 | 11.885 | 16.453 |
+| Cold connect | 10 | 94.005 | 98.101 |
+| Cold first populated frame | 10 | 120.843 | 126.422 |
+| Warm first frame | 10 | 11.840 | 12.217 |
+| Warm connect | 10 | 93.486 | 95.165 |
+| Warm first populated frame | 10 | 102.931 | 104.664 |
+| Native update to frame | 30 | 86.891 | 92.249 |
+
+| Payload | Bytes |
+| --- | ---: |
+| Stripped release binary | 8,880,272 |
+| Uncompressed adapter modules | 221,118 |

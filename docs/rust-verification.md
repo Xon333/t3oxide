@@ -20,6 +20,7 @@ cover.
 Run the end-to-end gate and benchmark on Linux or macOS with Rust, Node and
 `uv`. Both scripts build the locked release and use temporary fixture state.
 Pass `--binary dist/t3oxide` to reuse a release built from the same revision.
+T3 exposes both scripts as manual actions in [t3.json](../t3.json).
 
 [GitHub Actions](../.github/workflows/rust.yml) runs the Rust, release and SLT
 gates on Linux and macOS. Run [doctor and the installed-host checks](../NATIVE.md#updates-and-verification-on-your-hosts)
@@ -39,6 +40,8 @@ and synthetic input. [Contract fixtures](rust-contracts.md#verification-fixtures
   matched all 385 history rows in both modes.
 - The release passed 36 SLT PTY scenarios covering navigation, composer
   input, native requests, Stop and recovery (A1–A5, B1–B3, S1–S6).
+- The macOS arm64 release passed the loopback client and companion checks,
+  the 36 SLT PTY scenarios and the startup and update benchmark.
 - The history audit removed or consolidated seven Rust tests and added three.
   On Apple silicon, `cargo test --workspace --locked` went from 268 to 264
   registered tests. Median time across three warm runs went from 6.30 s to
