@@ -108,8 +108,12 @@ class Terminal:
         def terminal_session():
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+        child_environment = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
+        # Palette assertions depend on the fixture terminal, even in a NO_COLOR shell.
+        child_environment.pop("NO_COLOR", None)
+        child_environment.update(environment or {})
         self.process = subprocess.Popen(arguments, stdin=slave, stdout=slave, stderr=slave,
-                                        cwd=ROOT, env={**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor", **(environment or {})},
+                                        cwd=ROOT, env=child_environment,
                                         preexec_fn=terminal_session, close_fds=True)
         os.close(slave)
 
