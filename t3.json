@@ -14,6 +14,20 @@
       "icon": "test",
       "runOnWorktreeCreate": false,
       "runOnSettle": false
+    },
+    {
+      "name": "End-to-end verification",
+      "command": "if command -v t3-check >/dev/null 2>&1; then t3-check -- scripts/verify-e2e.sh; else scripts/verify-e2e.sh; fi",
+      "icon": "test",
+      "runOnWorktreeCreate": false,
+      "runOnSettle": false
+    },
+    {
+      "name": "Release benchmark",
+      "command": "if command -v t3-check >/dev/null 2>&1; then t3-check -- scripts/bench-baseline.sh; else scripts/bench-baseline.sh; fi",
+      "icon": "test",
+      "runOnWorktreeCreate": false,
+      "runOnSettle": false
     }
   ]
 }
