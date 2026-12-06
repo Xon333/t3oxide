@@ -32,25 +32,47 @@ and nearest-rank p95. The timings include the companion's frame batching and
 terminal emulation. Filesystem caches stay enabled. The workload uses no live
 T3 server, SSH route, provider or Rex session.
 
-## Measured baseline
+## macOS arm64 baseline
 
 - Machine — Apple arm64, MacBookPro18,3, macOS 27.2.1.
-- Run — 2026-12-06 at 22:24 UTC on commit
-  `85d99a43900b4ea9fb8a6421289a4539164f550d`.
+- Run — 2026-12-06 at 22:27 UTC on commit
+  `289c14d9c983b2e971f2777859a8661d392a6fbe`.
 - Command — `scripts/bench-baseline.sh` from a clean checkout.
 - Toolchain — Rust 1.99.1, Node 24.22.3, Python 3.13.18.
 
 | Metric | Samples | Median (ms) | p95 (ms) |
 | --- | ---: | ---: | ---: |
-| Cold first frame | 10 | 11.885 | 16.453 |
-| Cold connect | 10 | 94.005 | 98.101 |
-| Cold first populated frame | 10 | 120.843 | 126.422 |
-| Warm first frame | 10 | 11.840 | 12.217 |
-| Warm connect | 10 | 93.486 | 95.165 |
-| Warm first populated frame | 10 | 102.931 | 104.664 |
-| Native update to frame | 30 | 86.891 | 92.249 |
+| Cold first frame | 10 | 12.025 | 16.638 |
+| Cold connect | 10 | 93.343 | 93.937 |
+| Cold first populated frame | 10 | 120.555 | 133.597 |
+| Warm first frame | 10 | 11.579 | 11.881 |
+| Warm connect | 10 | 93.233 | 94.586 |
+| Warm first populated frame | 10 | 102.941 | 104.085 |
+| Native update to frame | 30 | 89.233 | 93.323 |
 
 | Payload | Bytes |
 | --- | ---: |
 | Stripped release binary | 8,880,272 |
 | Uncompressed adapter modules | 221,118 |
+
+## Linux x86_64 baseline
+
+- Machine — Intel Core i5-8265U, Debian 13, Linux 7.1.8.
+- Run — 2026-12-06 at 22:36 UTC on commit
+  `289c14d9c983b2e971f2777859a8661d392a6fbe`.
+- Command — `t3-check -- bash -ec 'scripts/bench-baseline.sh --binary "$TMPDIR/target/release/t3oxide"'`.
+  The run reused the locked release built for verification.
+- Toolchain — Rust 1.99.1, Node 24.22.3, Python 3.13.5.
+
+| Metric | Samples | Median (ms) | p95 (ms) |
+| --- | ---: | ---: | ---: |
+| Cold first frame | 10 | 24.811 | 33.668 |
+| Cold connect | 10 | 168.382 | 222.962 |
+| Cold first populated frame | 10 | 194.280 | 237.134 |
+| Warm first frame | 10 | 25.733 | 34.873 |
+| Warm connect | 10 | 168.430 | 245.184 |
+| Warm first populated frame | 10 | 181.863 | 256.274 |
+| Native update to frame | 30 | 84.114 | 87.449 |
+
+The stripped release binary measured 10,777,792 bytes. The uncompressed
+adapter modules measured 221,118 bytes.

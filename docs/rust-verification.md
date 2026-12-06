@@ -40,8 +40,15 @@ and synthetic input. [Contract fixtures](rust-contracts.md#verification-fixtures
   matched all 385 history rows in both modes.
 - The release passed 36 SLT PTY scenarios covering navigation, composer
   input, native requests, Stop and recovery (A1–A5, B1–B3, S1–S6).
-- The macOS arm64 release passed the loopback client and companion checks,
-  the 36 SLT PTY scenarios and the startup and update benchmark.
+- After rebasing onto the test audit, `NO_COLOR=1 scripts/verify-e2e.sh` passed
+  on macOS arm64. The run covered release startup, headless reads, identity
+  rejection, loopback recovery, and all 36 SLT PTY checks. Both check scripts
+  also passed.
+- Linux x86_64 passed the Rust and adapter checks under `t3-check`. Both Linux
+  and macOS arm64 passed loopback verification, all 36 SLT PTY scenarios, and
+  the release benchmark. See [the recorded measurements](BENCHMARKS.md).
+- After rebasing onto the negotiated zlib change, `scripts/verify-e2e.sh`
+  passed under `t3-check` on Linux x86_64, including all 36 SLT PTY checks.
 - The history audit removed or consolidated seven Rust tests and added three.
   On Apple silicon, `cargo test --workspace --locked` went from 268 to 264
   registered tests. Median time across three warm runs went from 6.30 s to
