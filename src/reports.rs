@@ -1012,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn an_explicit_thread_target_uses_the_targets_web_base() {
+    fn thread_link_previews_use_the_target_host_and_clicks_keep_native_identity() {
         let context = LinkContext {
             environment: Arc::from("source"),
             web_urls: Arc::new(HashMap::from([
@@ -1031,19 +1031,35 @@ mod tests {
         let mut backend = TestBackend::new(72, 10);
         let flow = inline::Flow::prepare(report, 72, &context);
         backend.render(|ctx| flow.draw(ctx));
-        for (label, target) in [
+        for (label, preview, activation) in [
             (
                 "Peer",
                 "https://peer.example.test/t3/peer/run%2Fwith%252Fliteral",
+                "t3-thread://v2/peer/run/with%2Fliteral",
             ),
-            ("Legacy", "https://source.example.test/source/run:3"),
-            ("Fallback", "t3-thread://v2/native/run:4"),
+            (
+                "Legacy",
+                "https://source.example.test/source/run:3",
+                "t3-thread://v2/source/run:3",
+            ),
+            (
+                "Fallback",
+                "t3-thread://v2/native/run:4",
+                "t3-thread://v2/native/run:4",
+            ),
         ] {
             let (x, y) = backend.find_text(label).unwrap();
             assert_eq!(
                 backend.buffer().get(x, y).hyperlink.as_deref(),
-                Some(target)
+                Some(preview)
             );
+            let mut activated = Vec::new();
+            backend.run_with_events(EventBuilder::new().click(x, y).build(), |ctx| {
+                ctx.capture_all_links();
+                flow.draw(ctx);
+                activated.extend(ctx.take_activated_links());
+            });
+            assert_eq!(activated, [activation]);
         }
     }
 

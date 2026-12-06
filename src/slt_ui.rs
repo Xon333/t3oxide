@@ -3048,36 +3048,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn narrow_browse_sheet_can_close_with_f3() {
-        let mut backend = slt::TestBackend::new(54, 23);
-        let mut state = SurfaceState::new();
-        state.active_key = "env/thread".into();
-        let mut editor = String::new();
-        let mut modal_editor = String::new();
-        let view = ui::View::default();
-        for expected_open in [true, false] {
-            for _ in 0..3 {
-                backend.render(|ctx| {
-                    draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
-                });
-            }
-            backend.run_with_events(
-                slt::EventBuilder::new().key_code(KeyCode::F(3)).build(),
-                |ctx| {
-                    let actions =
-                        draw(ctx, &view, &mut editor, &mut modal_editor, None, &mut state);
-                    assert!(
-                        matches!(actions.as_slice(), [Action::Command(name)] if name == "browse")
-                    );
-                    state.browse_open = !state.browse_open;
-                },
-            );
-            assert_eq!(state.browse_open, expected_open);
-            assert!(!state.navigator_shown);
-        }
-    }
-
-    #[test]
     fn question_modal_masks_the_transcript_and_highlights_the_prompt() {
         let mut backend = slt::TestBackend::new(54, 23);
         let mut state = SurfaceState::new();

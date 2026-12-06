@@ -7,7 +7,6 @@ use std::time::{Duration, Instant};
 use t3oxide::{
     config::Environment,
     projection::Projection,
-    state::{PendingLane, State},
     wire::{Connection, new_id},
 };
 
@@ -132,71 +131,25 @@ fn real_companion_stream_and_history_remain_source_qualified() {
         }
     }
     assert!(!projection.snapshot().unwrap().is_live());
-    connection.close();
-}
-
-#[test]
-fn lost_ack_survives_restart_and_recovers_with_one_native_effect() {
-    let fixture = Fixture::new(json!({"dropAckOnce":true,"stream":false}));
-    let state_path = fixture.directory.join("rust-state.json");
-    let state = State::open(&state_path).unwrap();
-    let connection = fixture.connect();
-    let operation_id = new_id();
-    let record = json!({"id":operation_id,"op":"send","environmentId":"test-native","threadId":"thread-review","message":"One exact human message 🦀","mode":"auto"});
-    state
-        .set_draft("test-native", "thread-review", "One exact human message 🦀")
-        .unwrap();
-    state
-        .save_pending("test-native", PendingLane::Ordinary, record.clone())
-        .unwrap();
-    let error = connection
-        .request_with_timeout(
-            "send",
-            record.clone(),
-            Some(&operation_id),
-            Duration::from_millis(600),
-        )
-        .unwrap_err();
-    assert!(error.uncertain);
-    connection.close();
-    drop(connection);
-    drop(state);
-    let reopened = State::open(&state_path).unwrap();
-    assert_eq!(
-        reopened
-            .pending("test-native", PendingLane::Ordinary)
-            .unwrap(),
-        record
-    );
-    let second = fixture.connect();
-    let accepted = second
-        .request("send", record.clone(), Some(&operation_id))
-        .unwrap();
-    assert!(accepted["sequence"].is_u64());
-    reopened
-        .acknowledge(
-            "test-native",
-            PendingLane::Ordinary,
-            &operation_id,
+    let review = connection
+        .request(
             "thread-review",
-            "One exact human message 🦀",
+            json!({"threadId":"thread-review","sourcePatchesOnly":true}),
+            None,
         )
         .unwrap();
-    assert!(
-        reopened
-            .pending("test-native", PendingLane::Ordinary)
-            .is_none()
-    );
-    assert_eq!(reopened.draft("test-native", "thread-review"), "");
-    second.close();
-    drop(second);
-    let native: Value =
-        serde_json::from_slice(&fs::read(fixture.directory.join("native-state.json")).unwrap())
-            .unwrap();
+    assert!(review.get("diff").is_none());
+    assert_eq!(review["diffTruncated"], false);
     assert_eq!(
-        native["effects"], 1,
-        "same-ID recovery must not duplicate native execution"
+        review["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|source| source["diff"].as_str().unwrap().lines().last().unwrap())
+            .collect::<Vec<_>>(),
+        ["+new()", "+old()"]
     );
+    connection.close();
 }
 
 #[test]

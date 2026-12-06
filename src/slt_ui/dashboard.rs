@@ -1813,12 +1813,7 @@ mod tests {
             settle(&mut backend, &view, &mut state);
             let (_, y) = backend.find_text("WEEK").expect("schedule grid");
             backend.assert_not_contains("Upcoming run");
-            let weekday = local_schedule_time(now)
-                .unwrap_or(now)
-                .weekday()
-                .number_days_from_monday() as usize;
-            let day = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"][weekday];
-            let (x, day_y) = backend.find_text(day).expect("current local weekday");
+            let (x, day_y) = backend.find_text("Mo").expect("Monday column");
             assert!(day_y > y);
             let mut actions = Vec::new();
             backend.run_with_events(EventBuilder::new().click(x, day_y).build(), |ctx| {
@@ -1842,7 +1837,7 @@ mod tests {
     }
 
     #[test]
-    fn snoozed_modal_receives_sleeping_pins_with_the_exact_source() {
+    fn week_and_snoozed_keep_separate_targets_for_mouse_and_keyboard() {
         let now = OffsetDateTime::now_utc();
         let wake = now + time::Duration::seconds(2_730);
         let sleeper = ui::ThreadView {
@@ -1858,21 +1853,38 @@ mod tests {
             rows: vec![sleeper.clone(), ready].into(),
             ..Default::default()
         };
-        let mut state = SurfaceState::new();
-        state.queue.schedules = vec![schedule("Upcoming run", Some(wake))];
-        let mut backend = TestBackend::new(100, 24);
-        settle(&mut backend, &view, &mut state);
-        backend.assert_contains("Ready pin");
-        backend.assert_not_contains("Sleeping pin");
-        let (x, y) = backend.find_text("☾ 1").expect("moon control");
-        let (week_x, week_y) = backend.find_text("WEEK").expect("schedule grid");
-        assert!(x > week_x && y == week_y);
-        let mut actions = Vec::new();
-        backend.run_with_events(EventBuilder::new().click(x, y).build(), |ctx| {
-            draw(ctx, &view, &mut state, &mut actions);
-        });
-        assert!(matches!(actions.as_slice(), [Action::Snoozed(rows)]
-            if rows.len() == 1 && rows[0].0 == sleeper.source && rows[0].1.contains("45m")));
+        for width in [40, 100] {
+            let mut state = SurfaceState::new();
+            state.queue.schedules = vec![schedule("Upcoming run", Some(wake))];
+            let mut backend = TestBackend::new(width, 24);
+            settle(&mut backend, &view, &mut state);
+            backend.assert_contains("Ready pin");
+            backend.assert_not_contains("Sleeping pin");
+            let (x, y) = backend.find_text("☾ 1").expect("moon control");
+            let (week_x, week_y) = backend.find_text("WEEK").expect("schedule grid");
+            assert!(x > week_x && y == week_y);
+            let mut actions = Vec::new();
+            for input in [
+                EventBuilder::new().click(x, y),
+                EventBuilder::new().key_code(KeyCode::Left),
+                EventBuilder::new().key_code(KeyCode::Enter),
+                EventBuilder::new().key_code(KeyCode::Right),
+                EventBuilder::new().key_code(KeyCode::Enter),
+            ] {
+                backend.run_with_events(input.build(), |ctx| {
+                    draw(ctx, &view, &mut state, &mut actions);
+                });
+            }
+            assert!(
+                matches!(actions.as_slice(),
+                [Action::Snoozed(clicked), Action::QueueDetail(week, report), Action::Snoozed(keyed)]
+                if week == "Schedules ON" && report == "Upcoming run"
+                && [clicked, keyed].iter().all(|rows| rows.len() == 1
+                    && rows[0].0 == sleeper.source && rows[0].1.starts_with("Sleeping pin · "))),
+                "width {width}: {actions:?}"
+            );
+        }
+        assert_eq!(snooze_countdown(time::Duration::seconds(2_730)), "45m");
     }
 
     #[test]

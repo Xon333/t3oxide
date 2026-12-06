@@ -653,15 +653,14 @@ pub(super) fn validate_ack(op: Mutation, fields: &Value, value: &Value) -> Resul
 mod tests {
     use super::*;
     #[test]
-    fn acknowledgements_cannot_retarget() {
-        assert!(
-            validate_ack(
-                Mutation::LaunchProject,
-                &json!({"newThreadId":"a"}),
-                &json!({"threadId":"b"})
-            )
-            .is_err()
-        );
+    fn acknowledgements_require_the_original_target_and_a_safe_sequence() {
+        for (mutation, fields) in [
+            (Mutation::Launch, json!({"id":"a"})),
+            (Mutation::LaunchProject, json!({"newThreadId":"a"})),
+        ] {
+            assert!(validate_ack(mutation, &fields, &json!({"threadId":"a"})).is_ok());
+            assert!(validate_ack(mutation, &fields, &json!({"threadId":"b"})).is_err());
+        }
         assert!(
             validate_ack(
                 Mutation::ThreadAction,
@@ -670,6 +669,10 @@ mod tests {
             )
             .is_err()
         );
-        assert!(validate_ack(Mutation::Send, &json!({}), &json!({"sequence":-1})).is_err());
+        for sequence in [json!(-1), json!(2.5), json!(9_007_199_254_740_992u64)] {
+            assert!(
+                validate_ack(Mutation::Send, &json!({}), &json!({"sequence":sequence})).is_err()
+            );
+        }
     }
 }

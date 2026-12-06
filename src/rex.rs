@@ -913,11 +913,24 @@ mod tests {
         });
         assert!(!local_clipboard_displays(&json!({"clients":[]}), "one"));
         assert!(local_clipboard_displays(&json!({"clients":[local]}), "one"));
-        assert!(!local_clipboard_displays(
+        remote["session_ids"] = json!(["one"]);
+        for clients in [json!([local, remote]), json!([remote, local])] {
+            assert!(!local_clipboard_displays(
+                &json!({"clients":clients}),
+                "one"
+            ));
+        }
+        remote["connection_state"] = json!("lost");
+        assert!(local_clipboard_displays(
             &json!({"clients":[local, remote]}),
             "one"
         ));
-        remote["session_ids"] = json!(["one"]);
+        assert!(!local_clipboard_displays(
+            &json!({"clients":[remote]}),
+            "one"
+        ));
+        remote["connection_state"] = json!("connected");
+        remote["session_ids"] = Value::Null;
         assert!(!local_clipboard_displays(
             &json!({"clients":[local, remote]}),
             "one"
