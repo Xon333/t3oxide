@@ -7,6 +7,9 @@ description = "A responsive terminal workspace for existing T3 Code environments
 repository = "https://github.com/Xon333/t3oxide"
 publish = false
 
+[features]
+bench-trace = []
+
 [dependencies]
 base64 = "0.22"
 anyhow = "1.0"

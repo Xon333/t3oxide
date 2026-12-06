@@ -8,10 +8,17 @@ if [[ ${1:-} == --benchmark ]]; then
   mode=benchmark
   shift
 fi
+features=()
+fixture=()
+if [[ $mode == benchmark && ${1:-} == --heavy ]]; then
+  features=(--features bench-trace)
+  fixture=(--heavy)
+  shift
+fi
 case "$#" in
   0)
     target=${CARGO_TARGET_DIR:-target}
-    cargo build --locked --release --target-dir "$target" --bin t3oxide
+    cargo build --locked --release --target-dir "$target" --bin t3oxide "${features[@]}"
     binary="$target/release/t3oxide"
     ;;
   2)
@@ -26,4 +33,4 @@ esac
 
 unset PYTHONOPTIMIZE
 exec uv run --no-project --python 3.13 --with-requirements tests/requirements-e2e.txt \
-  python -B tests/e2e.py "$mode" "$binary"
+  python -B tests/e2e.py "$mode" "$binary" "${fixture[@]}"

@@ -693,6 +693,11 @@ fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
 
 fn read_output(inner: &Inner, output: impl Read) {
     let mut reader = BufReader::with_capacity(32 * 1024, output);
+    #[cfg(feature = "bench-trace")]
+    let trace = crate::bench_trace::enabled();
+    #[cfg(feature = "bench-trace")]
+    let (mut received_bytes, mut transcript_bytes, mut saw_snapshot, mut saw_live) =
+        (0, 0, false, false);
     loop {
         let frame = match read_frame(&mut reader) {
             Ok(Some(frame)) => frame,
@@ -711,6 +716,8 @@ fn read_output(inner: &Inner, output: impl Read) {
         if frame.is_empty() {
             continue;
         }
+        #[cfg(feature = "bench-trace")]
+        let parse_start = trace.then(Instant::now);
         let value: Value = match serde_json::from_slice(&frame) {
             Ok(value) => value,
             Err(_) => {
@@ -725,6 +732,28 @@ fn read_output(inner: &Inner, output: impl Read) {
                 return;
             }
         };
+        #[cfg(feature = "bench-trace")]
+        if let Some(start) = parse_start.filter(|_| !saw_live) {
+            let parse_ns = start.elapsed().as_nanos();
+            received_bytes += frame.len() + 1;
+            let data = &value["data"];
+            let event = value["event"].as_str();
+            if matches!(event, Some("view" | "delta")) {
+                transcript_bytes += frame.len() + 1;
+                if event == Some("view") && !saw_snapshot {
+                    saw_snapshot = true;
+                    crate::bench_trace::record(
+                        format!("snapshot {} {parse_ns}\n", frame.len() + 1).as_bytes(),
+                    );
+                }
+                if data["live"] == true || data["metadata"]["live"] == true {
+                    saw_live = true;
+                    crate::bench_trace::record(
+                        format!("live {received_bytes} {transcript_bytes}\n").as_bytes(),
+                    );
+                }
+            }
+        }
         if !value.is_object()
             || value["v"] != 1
             || value["environmentId"].as_str() != Some(&inner.environment.environment_id)

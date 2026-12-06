@@ -17,6 +17,7 @@ import tempfile
 import time
 
 import loopback_fixture
+from heavy_thread import MARKER
 from rust_terminal import ROOT, Terminal, private_json
 
 
@@ -115,17 +116,25 @@ async def wait_screen(terminal, marker):
         loop.remove_reader(terminal.master)
 
 
-async def run_terminal(binary, config, fixture_state, item, broadcast, updates):
+async def run_terminal(binary, config, fixture_state, item, broadcast, updates, *, heavy=False):
     subscribed = asyncio.get_running_loop().create_future()
     fixture_state["subscription_ready"] = subscribed
-    terminal = Terminal(binary, config, config.parent / "rust-state.json", columns=100, rows=32)
+    trace = config.parent / "trace.txt"
+    trace.unlink(missing_ok=True)
+    terminal = Terminal(binary, config, config.parent / "rust-state.json", columns=100, rows=32,
+                        environment={"T3OXIDE_BENCH_TRACE": str(trace)} if heavy else None)
     try:
         frame = await wait_screen(terminal, "F1 Actions")
         # A PTY read can contain both the shell and the populated screen.
         populated = frame
-        if "Fixture response" not in terminal.text:
-            populated = await wait_screen(terminal, "Fixture response")
+        marker = MARKER if heavy else "Fixture response"
+        if marker not in terminal.text:
+            populated = await wait_screen(terminal, marker)
         connected = await asyncio.wait_for(subscribed, timeout=8)
+        if heavy:
+            async with asyncio.timeout(3):
+                while not trace.exists() or "live " not in trace.read_text():
+                    await asyncio.sleep(0.005)
         latencies = []
         for index in range(updates):
             marker = f"Fixture update {index + 1:02}"
@@ -136,11 +145,21 @@ async def run_terminal(binary, config, fixture_state, item, broadcast, updates):
     finally:
         exit_code = terminal.close()
     assert exit_code == 0, f"Client failed to exit cleanly\n{terminal.text}"
-    return {
+    timings = {
         "first_frame_ms": (frame - terminal.started) * 1000,
         "connect_ms": (connected - terminal.started) * 1000,
         "first_populated_frame_ms": (populated - terminal.started) * 1000,
-    }, latencies
+    }
+    if heavy:
+        records = {name: list(map(int, values))
+                   for name, *values in map(str.split, trace.read_text().splitlines())}
+        snapshot_bytes, parse_ns = records["snapshot"]
+        wire_bytes, transcript_bytes = records["live"]
+        draw_ns, = records["draw"]
+        timings.update(snapshot_bytes=snapshot_bytes, open_wire_bytes=wire_bytes,
+                       open_transcript_bytes=transcript_bytes, initial_parse_ms=parse_ns / 1e6,
+                       initial_draw_ms=draw_ns / 1e6, parse_plus_draw_ms=(parse_ns + draw_ns) / 1e6)
+    return timings, latencies
 
 
 def summarize(samples):
@@ -173,23 +192,30 @@ def benchmark_metadata(binary):
     }
 
 
-async def benchmark(binary, host, fixture_state, item, broadcast):
+async def benchmark(binary, host, fixture_state, item, broadcast, *, heavy=False):
     samples = {"cold": [], "warm": []}
     for pair in range(STARTUP_PAIRS):
         config = client_profile(host, host.parent / f"pair-{pair}")
-        cold, _ = await run_terminal(binary, config, fixture_state, item, broadcast, 0)
+        cold, _ = await run_terminal(binary, config, fixture_state, item, broadcast, 0, heavy=heavy)
         assert (config.parent / "rust-state.json").is_file(), "Cold launch left no state for the warm launch"
         warm, updates = await run_terminal(
             binary, config, fixture_state, item, broadcast,
-            UPDATE_COUNT if pair == STARTUP_PAIRS - 1 else 0,
+            UPDATE_COUNT if pair == STARTUP_PAIRS - 1 else 0, heavy=heavy,
         )
         samples["cold"].append(cold)
         samples["warm"].append(warm)
-    return {
-        **{phase: {metric: summarize([run[metric] for run in runs]) for metric in runs[0]}
+    result = {
+        **{phase: {metric: summarize([run[metric] for run in runs]) if metric.endswith("_ms")
+                   else sorted(set(run[metric] for run in runs)) for metric in runs[0]}
            for phase, runs in samples.items()},
         "native_update_to_frame": summarize(updates),
     }
+    if heavy:
+        thread = fixture_state["heavy_thread"]
+        result.update(fixture_items=len(thread.rows), fixture_turn_rows_bytes=thread.full_bytes,
+                      native_window_items=fixture_state["native_window_items"],
+                      native_snapshot_bytes=sorted(set(fixture_state["bounded_sizes"])))
+    return result
 
 
 def isolated_environment(home):
@@ -211,6 +237,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["verify", "benchmark"])
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--heavy", action="store_true")
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
     metadata = benchmark_metadata(binary) if args.mode == "benchmark" else {}
@@ -218,9 +245,9 @@ def main():
     async def exercise(host, state, projection, broadcast):
         version, _ = await client_command(binary, "--version")
         assert version.startswith("t3oxide ") and "Rust / SLT" in version, version
-        item = projection["visibleTurnItems"][0]["item"]
+        item = projection["visibleTurnItems"][-1 if args.heavy else 0]["item"]
         if args.mode == "benchmark":
-            result = await benchmark(binary, host, state, item, broadcast)
+            result = await benchmark(binary, host, state, item, broadcast, heavy=args.heavy)
             return {**metadata, "version": version.strip(), **result}
         await verify_cli(binary, host)
         config = client_profile(host, host.parent / "pty")
@@ -229,7 +256,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="t3oxide-e2e-") as directory:
         isolated_environment(Path(directory))
-        result = asyncio.run(loopback_fixture.run_fixture(exercise))
+        result = asyncio.run(loopback_fixture.run_fixture(exercise, heavy=args.heavy))
         if args.mode == "benchmark":
             print(json.dumps(result, indent=2))
         else:

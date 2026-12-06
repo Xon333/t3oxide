@@ -112,9 +112,13 @@ impl App {
             let mut schedule_scope = None;
             let mut next_github_refresh = Instant::now();
             let mut next_dashboard_refresh = Instant::now() + dashboard_interval;
+            #[cfg(feature = "bench-trace")]
+            let mut first_draw = crate::bench_trace::enabled();
             let session = runtime.block_on(async {
                 let run =
                     ::slt::run_async_with(config, move |ui, events: &mut Vec<Background>| {
+                        #[cfg(feature = "bench-trace")]
+                        let draw_start = first_draw.then(Instant::now);
                         let app = controller.app();
                         schedules_changed |= events
                             .iter()
@@ -266,6 +270,13 @@ impl App {
                             &mut surface,
                         );
                         app.observe_slt_layout(&surface);
+                        #[cfg(feature = "bench-trace")]
+                        if let Some(start) = draw_start.filter(|_| !view.messages.is_empty()) {
+                            first_draw = false;
+                            crate::bench_trace::record(
+                                format!("draw {}\n", start.elapsed().as_nanos()).as_bytes(),
+                            );
+                        }
                         if !actions.is_empty() {
                             // Controller actions change the next frame's widgets,
                             // focus or editor even when no worker/input wakes us.

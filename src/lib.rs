@@ -1,5 +1,7 @@
 pub mod app;
 pub mod attention;
+#[cfg(feature = "bench-trace")]
+mod bench_trace;
 pub mod cli;
 pub mod config;
 pub mod domain;

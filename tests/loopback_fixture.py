@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 import time
 from aiohttp import web, WSMsgType
+from heavy_thread import HeavyThread, encode
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = 'fixture-token-not-a-credential'
@@ -20,7 +21,7 @@ def row(name, text):
                      'text': text, 'messageId': 'msg-' + name, 'streaming': False}}
 
 
-async def run_fixture(exercise=None):
+async def run_fixture(exercise=None, *, heavy=False):
     state = {'sequence': 10, 'effects': 0, 'held': False, 'receipts': {}, 'sockets': {}, 'acks': 0, 'commands': {}, 'dispatches': 0}
     question = {'id': 'approval', 'threadId': 'thread-a', 'type': 'approval_request',
                 'requestId': 'request-a', 'requestKind': 'command', 'prompt': 'Approve fixture?',
@@ -30,6 +31,9 @@ async def run_fixture(exercise=None):
                             'runtimeMode': 'approval-required', 'interactionMode': 'default', 'worktreePath': None},
                   'runs': [{'id': 'run-a', 'status': 'running'}], 'visibleTurnItems': [row('first', 'Fixture response')],
                   'turnItems': [question], 'runtimeRequests': [{'id': 'request-a', 'status': 'pending', 'responseCapability': {'type': 'live', 'providerSessionId': 'p'}}]}
+    thread = HeavyThread(projection, question) if heavy else None
+    if thread:
+        state['heavy_thread'] = thread
     stamp = '2026-11-30T00:00:00.000Z'
     root = dict(projection['thread'], status='running', latestRunId='run-a', activeRunId='run-a',
                 lineage={'rootThreadId': 'thread-a', 'parentThreadId': None, 'relationshipToParent': None})
@@ -43,6 +47,10 @@ async def run_fixture(exercise=None):
     old = dict(root, id='old-pin', title='Older settled pin', status='completed', activeRunId=None,
                lineage={'rootThreadId': 'old-pin', 'parentThreadId': None, 'relationshipToParent': None},
                tags=['t3oxide:navigation-pin'], settledOverride='settled', updatedAt=stamp)
+    if thread:
+        root.update(latestUserMessageAt='2026-11-30T00:06:18.000Z',
+                    latestHumanMessageAt='2026-11-30T00:06:18.000Z',
+                    latestActivityAt='2026-11-30T00:06:24.000Z')
     projects = [{'id': 'project-a', 'title': 'Fixture project', 'workspaceRoot': '/fixture/project'}]
     descriptor = {'environmentId': 'env-a', 'orchestrationProtocolVersion': 2, 'serverVersion': '0.0.0-fixture',
                   'capabilities': {'serverResolvedCommandContext': True, 'shellThreadFamilies': True,
@@ -174,9 +182,23 @@ async def run_fixture(exercise=None):
                 threads.append(old)
             return web.json_response({'threads': threads, 'projects': projects, 'snapshotSequence': state['sequence']})
         if request.path.endswith('/bounded'):
+            if thread:
+                assert request.path == '/api/orchestration/threads/thread-a/bounded'
+                assert dict(request.query) == {
+                    'compactTurnItems': '1', 'dedupeBodies': '1', 'compactIds': '1'}
+                snapshot = thread.snapshot(state['sequence'])
+                body = encode(snapshot)
+                state.setdefault('bounded_sizes', []).append(len(body))
+                state['native_window_items'] = len(snapshot['projection']['visibleTurnItems'])
+                return web.Response(body=body, content_type='application/json')
             return web.json_response({'snapshotSequence': state['sequence'], 'projection': copy.deepcopy(projection),
                                       'historyCursor': 'opaque-fixture', 'hasMoreHistory': True})
         if request.path.endswith('/history'):
+            if thread:
+                cursor = request.query['cursor']
+                state.setdefault('history_reads', []).append(cursor)
+                return web.Response(body=encode(thread.history(cursor, state['sequence'], request.query.get('view'))),
+                                    content_type='application/json')
             assert request.query.get('cursor') == 'opaque-fixture'
             return web.json_response({'items': [row('old', 'Older page')], 'nextCursor': None, 'hasMoreHistory': False})
         raise web.HTTPNotFound()
