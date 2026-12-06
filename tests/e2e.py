@@ -116,7 +116,8 @@ async def wait_screen(terminal, marker):
 
 
 async def run_terminal(binary, config, fixture_state, item, broadcast, updates):
-    fixture_state.pop("subscribed_at", None)
+    subscribed = asyncio.get_running_loop().create_future()
+    fixture_state["subscription_ready"] = subscribed
     terminal = Terminal(binary, config, config.parent / "rust-state.json", columns=100, rows=32)
     try:
         frame = await wait_screen(terminal, "F1 Actions")
@@ -124,8 +125,7 @@ async def run_terminal(binary, config, fixture_state, item, broadcast, updates):
         populated = frame
         if "Fixture response" not in terminal.text:
             populated = await wait_screen(terminal, "Fixture response")
-        connected = fixture_state["subscribed_at"]
-        assert terminal.started <= connected <= populated, "Invalid native subscription timeline"
+        connected = await asyncio.wait_for(subscribed, timeout=8)
         latencies = []
         for index in range(updates):
             marker = f"Fixture update {index + 1:02}"

@@ -86,8 +86,11 @@ async def run_fixture(exercise=None):
                         assert payload['acceptBoundedSnapshot'] is True
                         assert payload['requestCompletionMarker'] is True
                         state['sockets'][socket] = rid
-                        state['subscribed_at'] = time.monotonic()
+                        subscribed_at = time.monotonic()
                         await socket.send_json([{'_tag': 'Chunk', 'requestId': rid, 'values': [{'kind': 'synchronized'}]}])
+                        ready = state.get('subscription_ready')
+                        if ready is not None and not ready.done():
+                            ready.set_result(subscribed_at)
                         continue
                     if tag == 'orchestration.getThreadFamily':
                         thread_id = payload['threadId']
@@ -375,7 +378,7 @@ async def run_fixture(exercise=None):
             assert state['acks'] > 0
             assert not state.get('protocol_errors'), state['protocol_errors']
             assert TOKEN.encode() not in b''.join(captured)
-            print('Loopback fixture passed: real HTTP/WS/stdio plus SIGKILL before dispatch, before upstream ACK, after upstream ACK, and after durable ACK for Stop/approval/question; exact fresh-helper retries, conflict rejection, no new-run/request effect, no token output.')
+            print('Loopback fixture passed: real HTTP/WS/stdio plus SIGKILL before dispatch, before upstream ACK, after upstream ACK, and after durable ACK for Stop/approval/question; exact fresh-helper retries, conflict rejection, no new-run/request effect, no token output.', flush=True)
         finally:
             if process is not None and process.returncode is None:
                 process.kill()
