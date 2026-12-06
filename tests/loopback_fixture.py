@@ -1,8 +1,5 @@
 #!/usr/bin/env python3
-"""Optional development fixture using aiohttp. No real T3 server or agent is touched.
-Exercises actual Node HTTP/WebSocket and stdio, not a provider or native UI.
-The cloud pass has aiohttp available; native installers need not run this again.
-"""
+"""Loopback T3 protocol fixture for the real adapter and release client."""
 import asyncio
 import copy
 import hashlib
@@ -10,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import time
 from aiohttp import web, WSMsgType
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +20,7 @@ def row(name, text):
                      'text': text, 'messageId': 'msg-' + name, 'streaming': False}}
 
 
-async def main():
+async def run_fixture(exercise=None):
     state = {'sequence': 10, 'effects': 0, 'held': False, 'receipts': {}, 'sockets': {}, 'acks': 0, 'commands': {}, 'dispatches': 0}
     question = {'id': 'approval', 'threadId': 'thread-a', 'type': 'approval_request',
                 'requestId': 'request-a', 'requestKind': 'command', 'prompt': 'Approve fixture?',
@@ -76,7 +74,8 @@ async def main():
                         state['acks'] += 1
                         continue
                     if data['_tag'] == 'Interrupt':
-                        state['sockets'][socket] = None
+                        if state['sockets'][socket] == data['requestId']:
+                            state['sockets'][socket] = None
                         continue
                     if data['_tag'] == 'Ping':
                         await socket.send_json({'_tag': 'Pong'})
@@ -87,6 +86,7 @@ async def main():
                         assert payload['acceptBoundedSnapshot'] is True
                         assert payload['requestCompletionMarker'] is True
                         state['sockets'][socket] = rid
+                        state['subscribed_at'] = time.monotonic()
                         await socket.send_json([{'_tag': 'Chunk', 'requestId': rid, 'values': [{'kind': 'synchronized'}]}])
                         continue
                     if tag == 'orchestration.getThreadFamily':
@@ -106,7 +106,18 @@ async def main():
                         await socket.send_json({'_tag': 'Exit', 'requestId': rid,
                                                 'exit': {'_tag': 'Success', 'value': result}})
                         continue
-                    assert tag == 'orchestration.dispatchCommand'
+                    if tag == 'server.getConfig':
+                        assert payload == {}
+                        result = {'providers': [{'instanceId': 'fixture-provider', 'status': 'ready',
+                                                'models': [{'slug': 'fixture-model'}]}]}
+                        await socket.send_json({'_tag': 'Exit', 'requestId': rid,
+                                                'exit': {'_tag': 'Success', 'value': result}})
+                        continue
+                    if tag == 'scheduledTasks.subscribe':
+                        assert payload == {}
+                        await socket.send_json({'_tag': 'Chunk', 'requestId': rid, 'values': [{'tasks': []}]})
+                        continue
+                    assert tag == 'orchestration.dispatchCommand', tag
                     cid = payload['commandId']
                     state['dispatches'] += 1
                     if cid in state['commands']:
@@ -138,6 +149,9 @@ async def main():
                     if state.get('drop_ack_for') == cid:
                         continue
                     await socket.send_json({'_tag': 'Exit', 'requestId': rid, 'exit': {'_tag': 'Success', 'value': state['receipts'][cid]}})
+            except AssertionError as error:
+                state.setdefault('protocol_errors', []).append(str(error))
+                raise
             finally:
                 state['sockets'].pop(socket, None)
             return socket
@@ -236,6 +250,10 @@ async def main():
             assert (await request('hello'))['environmentId'] == 'env-a'
 
         try:
+            if exercise is not None:
+                result = await exercise(config, state, projection, broadcast)
+                assert not state.get('protocol_errors'), state['protocol_errors']
+                return result
             await start()
             browse = await request('list', browsePriority=True, lifecycle='all', includeChildren=True,
                                    includeThreadId='idle-pin')
@@ -355,6 +373,7 @@ async def main():
                     assert state['effects'] == effects_before + 1
                     await close()
             assert state['acks'] > 0
+            assert not state.get('protocol_errors'), state['protocol_errors']
             assert TOKEN.encode() not in b''.join(captured)
             print('Loopback fixture passed: real HTTP/WS/stdio plus SIGKILL before dispatch, before upstream ACK, after upstream ACK, and after durable ACK for Stop/approval/question; exact fresh-helper retries, conflict rejection, no new-run/request effect, no token output.')
         finally:
@@ -365,4 +384,4 @@ async def main():
 
 
 if __name__ == '__main__':
-    asyncio.run(main())
+    asyncio.run(run_fixture())
