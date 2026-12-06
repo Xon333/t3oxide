@@ -20,6 +20,7 @@ cover.
 Run the end-to-end gate and benchmark on Linux or macOS with Rust, Node and
 `uv`. Both scripts build the locked release and use temporary fixture state.
 Pass `--binary dist/t3oxide` to reuse a release built from the same revision.
+T3 exposes both scripts as manual actions in [t3.json](../t3.json).
 
 [GitHub Actions](../.github/workflows/rust.yml) runs the Rust, release and SLT
 gates on Linux and macOS. Run [doctor and the installed-host checks](../NATIVE.md#updates-and-verification-on-your-hosts)
@@ -29,6 +30,8 @@ and synthetic input. [Contract fixtures](rust-contracts.md#verification-fixtures
 
 ## Verification log
 
+- The macOS arm64 release passed the loopback client and companion checks,
+  the 36 SLT PTY scenarios and the startup and update benchmark.
 - The public Markdown check verified 82 relative destinations across 28
   tracked Markdown files. `AGENTS.md` used 1,215 of its 1,536 bytes. The
   adapter check passed 299 Node tests and five Python tests.
