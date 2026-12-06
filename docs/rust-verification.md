@@ -23,6 +23,16 @@ and synthetic input. [Contract fixtures](rust-contracts.md#verification-fixtures
 
 ## Verification log
 
+- Negotiated zlib passed workspace formatting, strict Clippy and locked tests
+  on macOS arm64. The Rust suite passed 264 tests with two AppKit tests ignored.
+  The adapter passed 300 Node tests and five Python tests.
+- Three release runs with the heavy fixture from `a58d945` measured 47,438
+  → 7,444 bytes for the first snapshot and 58,640 → 11,338 bytes through live
+  sync. Counts include NDJSON newlines on the companion-to-client pipe.
+  Plain and compressed runs rendered both pending offers. The loopback check
+  matched all 385 history rows in both modes.
+- The release passed 36 SLT PTY scenarios covering navigation, composer
+  input, native requests, Stop and recovery (A1–A5, B1–B3, S1–S6).
 - The history audit removed or consolidated seven Rust tests and added three.
   On Apple silicon, `cargo test --workspace --locked` went from 268 to 264
   registered tests. Median time across three warm runs went from 6.30 s to

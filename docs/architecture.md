@@ -92,6 +92,12 @@ The Rust process either starts the configured Node executable directly or invoke
 
 A connection owns only its adapter child and pipes. The adapter rejects requests until it returns a successful `hello` reply. The client checks protocol versions, environment identity, and required companion features before using the connection. NDJSON lines, input payloads, queued events and pending requests are bounded. Nonblocking pipe writes have a deadline, so an unresponsive helper cannot block the UI indefinitely. Reading never races a partially consumed line against a timer. Final acknowledgements are drained even if the helper exits immediately afterward.
 
+The adapter advertises `viewDeflate` during the companion v1 handshake. A
+client can opt in on `watch`. The adapter then uses a zlib envelope for view
+and delta events of at least 2 KiB when the envelope saves bytes. Other frames
+use plain NDJSON. The client checks both packet identities, caps decoded
+frames at 384 KiB, and charges decoded bytes to the event queue.
+
 Transport failures distinguish known rejection from uncertain acceptance. Reconnect establishes a new projection base. It does not replay writes. Read cancellation carries the original request identity and does not apply to mutations.
 
 The retained companion handles native descriptor/authentication, WebSocket tickets, Effect RPC acknowledgements, compact snapshot restoration, request revisions, project defaults and recovery from matching host journal receipts. T3 does not require Node as its client language. This boundary is retained because replacing the verified native codec, journals and remote installation contract would add another integration migration without improving UI ownership or eliminating a T3 responsibility. There is no new background host service.

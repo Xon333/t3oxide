@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { homedir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { realpathSync } from 'node:fs';
+import { deflateSync } from 'node:zlib';
 import { Fault, LIMIT, identifier, requireThat } from './core.mjs';
 import { T3, readConfig } from './t3.mjs';
 
@@ -10,6 +11,7 @@ import { T3, readConfig } from './t3.mjs';
 // their input order; in particular no mutation can overtake another mutation.
 const MAX_REGULAR = 8, MAX_STOP = 2, MAX_OUTPUT = 12;
 const MAX_OUTPUT_BYTES = 4 * LIMIT.frame;
+const MIN_DEFLATE_BYTES = 2048;
 const READS = new Set(['list','scheduled-tasks','models','projects','launch-defaults','native-defaults','thread-preview','thread-review','activity','review-item','inspect-item','search-files','watch','history']);
 const NAVIGATION = new Set(['watch', 'history']);
 
@@ -27,7 +29,7 @@ export async function run(argv = process.argv.slice(2), {
   const config = await readConfig(configPath);
   let blocked = false, queued = [], queuedBytes = 0, ended = false;
   const reads = new Map();
-  let helloComplete = false;
+  let helloComplete = false, viewDeflate = false;
   let backend, buffer = Buffer.alloc(0), navigation = 0;
   const lanes = { regular: { tail: Promise.resolve(), pending: 0, limit: MAX_REGULAR },
     stop: { tail: Promise.resolve(), pending: 0, limit: MAX_STOP } };
@@ -60,9 +62,17 @@ export async function run(argv = process.argv.slice(2), {
   function terminate() { close(); input.destroy(); output.destroy(); }
   function write(packet) {
     if (ended) return;
-    const encoded = JSON.stringify({v:1,environmentId:config.environmentId,...packet})+'\n';
-    const bytes = Buffer.byteLength(encoded);
+    const header = {v:1,environmentId:config.environmentId};
+    let encoded = JSON.stringify({...header,...packet})+'\n';
+    let bytes = Buffer.byteLength(encoded);
     requireThat(bytes <= LIMIT.frame, 'Companion output exceeded its byte limit.', 'too_large');
+    if (viewDeflate && bytes >= MIN_DEFLATE_BYTES && ['view','delta'].includes(packet.event)) {
+      // The decoded packet is the same v1 event and fits the ordinary frame budget.
+      const deflated = deflateSync(encoded).toString('base64');
+      const envelope = JSON.stringify({...header,viewDeflate:{bytes,body:deflated}})+'\n';
+      const wireBytes = Buffer.byteLength(envelope);
+      if (wireBytes < bytes) { encoded = envelope; bytes = wireBytes; }
+    }
     if (blocked) {
       requireThat(queued.length < MAX_OUTPUT && queuedBytes + bytes <= MAX_OUTPUT_BYTES,
         'Companion reader is stalled; reconnect for a fresh snapshot.', 'backpressure');
@@ -107,7 +117,7 @@ export async function run(argv = process.argv.slice(2), {
       switch (a.op) {
         case 'hello':
           result = await backend.probe();
-          result = {...result, features:{...result?.features,readCancellation:true}};
+          result = {...result, features:{...result?.features,readCancellation:true,viewDeflate:true}};
           break;
         case 'list': result = await backend.list(a.query ?? '', a); break;
         case 'scheduled-tasks': result = await backend.scheduledTasks(); break;
@@ -121,7 +131,10 @@ export async function run(argv = process.argv.slice(2), {
         case 'activity': result = await backend.activity(a.threadId, a.cursor); break;
         case 'review-item': result = await backend.reviewItem(a); break;
         case 'inspect-item': result = await backend.inspectActivity(a); break;
-        case 'watch': result = await backend.watch(a.threadId, a.transcriptCards === true); break;
+        case 'watch':
+          viewDeflate ||= a.acceptViewDeflate === true;
+          result = await backend.watch(a.threadId, a.transcriptCards === true);
+          break;
         case 'history': result = await backend.history(a.cursor); break;
         case 'image-chunk': result = backend.imageChunk(a); break;
         case 'upload-image': result = await backend.uploadImage(a); break;
