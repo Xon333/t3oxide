@@ -13,7 +13,7 @@ struct Fixture {
 
 #[test]
 fn remote_rex_display_notice_precedes_image_staging_and_draft_save() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open(0);
     let app = &mut fixture.app;
     let source = app.draft_key().unwrap();
@@ -50,7 +50,7 @@ fn remote_rex_display_notice_precedes_image_staging_and_draft_save() {
 #[test]
 fn send_waits_for_clipboard_access_and_local_staging() {
     for local in [true, false] {
-        let mut fixture = Fixture::new(0);
+        let mut fixture = Fixture::new();
         fixture.open(0);
         let app = &mut fixture.app;
         app.replace_text("caption".into());
@@ -140,7 +140,7 @@ impl Fixture {
             self.app.handle(event).unwrap();
         }
     }
-    fn new(ack_delay: u64) -> Self {
+    fn new() -> Self {
         let directory = tempfile::TempDir::new().unwrap();
         let node = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
             .map(|path| path.join("node"))
@@ -163,7 +163,7 @@ impl Fixture {
                 json!({
                     "baseUrl": "http://127.0.0.1:1", "environmentId": environment_id,
                     "tokenFile": token, "allowWrites": true,
-                    "fixture": {"stream": false, "stateFile": native, "ackDelayMs": ack_delay}
+                    "fixture": {"stream": false, "stateFile": native}
                 })
                 .to_string(),
             )
@@ -197,6 +197,16 @@ impl Fixture {
 
     fn open(&mut self, profile: usize) {
         self.open_thread(profile, "thread-a");
+    }
+
+    fn hold_acknowledgement(&self, profile: usize) -> PathBuf {
+        let config_path = &self.app.environments[profile].host_config;
+        let pause = Path::new(config_path).with_extension("hold-ack");
+        fs::write(&pause, "").unwrap();
+        let mut config: Value = serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
+        config["fixture"]["ackPauseFile"] = json!(pause);
+        fs::write(config_path, config.to_string()).unwrap();
+        pause
     }
 
     fn draw_slt(&mut self, ctx: &mut ::slt::Context, surface: &mut crate::slt_ui::SurfaceState) {
@@ -249,26 +259,11 @@ impl Fixture {
             self.app.handle(event).unwrap();
         }
     }
-
-    fn wait_native_effect(&self, profile: usize) {
-        let deadline = Instant::now() + Duration::from_secs(3);
-        loop {
-            if fs::read(&self.native_states[profile])
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-                .is_some_and(|value| value["effects"].as_u64().unwrap_or(0) > 0)
-            {
-                return;
-            }
-            assert!(Instant::now() < deadline, "native effect did not arrive");
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
 }
 
 #[test]
 fn native_search_keeps_matching_children_visible_alongside_their_parent() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.app.hosts[0].page.threads = vec![
         domain::Thread::parse(0, json!({"id":"parent", "title":"Acceptance only", "projectId":"project-a", "status":"completed"})).unwrap(),
         domain::Thread::parse(0, json!({"id":"child", "title":"Matching source", "projectId":"project-a", "status":"completed", "lineage":{"parentThreadId":"parent","relationshipToParent":"subagent"}})).unwrap(),
@@ -308,7 +303,7 @@ impl Drop for Fixture {
 
 #[test]
 fn settle_aliases_dispatch_exact_native_revision_and_refresh_visibility() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.app.scope = Some(0);
     fixture.open_thread(0, "thread-review");
     fixture.app.replace_text("Retain this unsent draft".into());
@@ -391,7 +386,7 @@ fn settle_aliases_dispatch_exact_native_revision_and_refresh_visibility() {
 
 #[test]
 fn dashboard_lists_top_level_work_and_only_current_user_questions() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.app.lane = "Browse".into();
     let question = json!({
         "pendingRequestId":"q", "pendingRequestType":"user_input", "pendingRequestCount":1
@@ -445,7 +440,7 @@ fn dashboard_lists_top_level_work_and_only_current_user_questions() {
 
 #[test]
 fn unread_and_completed_use_durable_source_generations_and_independent_running_state() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.app.lane = "Open".into();
     let rows = [
         ("fresh", "completed", false, false, false),
@@ -568,7 +563,7 @@ fn unread_and_completed_use_durable_source_generations_and_independent_running_s
 
 #[test]
 fn explicit_verified_open_records_only_its_source_read_and_never_settles() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     fixture.app.open(0, "thread-review".into()).unwrap();
     assert!(
@@ -626,7 +621,7 @@ fn explicit_verified_open_records_only_its_source_read_and_never_settles() {
 #[test]
 fn settle_action_targets_highlighted_source_without_detaching_the_draft() {
     let mut surface = crate::slt_ui::SurfaceState::new();
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     fixture.open(0);
     fixture
@@ -705,7 +700,7 @@ fn settle_action_targets_highlighted_source_without_detaching_the_draft() {
 
 #[test]
 fn uncertain_settlement_retains_original_id_and_reconciles_only_explicitly() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     let config_path = &fixture.app.environments[0].host_config;
     let mut config: Value = serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
     config["fixture"]["dropAckOnce"] = json!(true);
@@ -769,7 +764,8 @@ fn uncertain_settlement_retains_original_id_and_reconciles_only_explicitly() {
 
 #[test]
 fn acknowledged_send_preserves_newer_identical_human_draft() {
-    let mut fixture = Fixture::new(600);
+    let mut fixture = Fixture::new();
+    let pause = fixture.hold_acknowledgement(0);
     fixture.open(0);
     fixture
         .app
@@ -786,7 +782,18 @@ fn acknowledged_send_preserves_newer_identical_human_draft() {
         original["message"],
         "Exact human text\n日本語 · no orchestration suffix"
     );
-    fixture.wait_native_effect(0);
+    fixture.app.replace_text(String::new());
+    fixture
+        .app
+        .replace_text("Exact human text\n日本語 · no orchestration suffix".into());
+    fixture.app.flush_draft().unwrap();
+    assert!(fixture.app.draft_version > submitted);
+    fs::remove_file(pause).unwrap();
+    let acknowledgement = fixture.next_mutation();
+    assert!(matches!(
+        &acknowledgement,
+        Background::Mutation { result: Ok(_), .. }
+    ));
     let native: Value =
         serde_json::from_slice(&fs::read(&fixture.native_states[0]).unwrap()).unwrap();
     assert!(
@@ -795,15 +802,7 @@ fn acknowledged_send_preserves_newer_identical_human_draft() {
             .any(|item| { item["type"] == "user_message" && item["text"] == original["message"] }),
         "native dispatch must preserve the human message exactly"
     );
-    fixture.app.replace_text(String::new());
-    fixture
-        .app
-        .replace_text("Exact human text\n日本語 · no orchestration suffix".into());
-    fixture.app.flush_draft().unwrap();
-    assert!(fixture.app.draft_version > submitted);
-    let event = fixture.next_mutation();
-    assert!(matches!(&event, Background::Mutation { result: Ok(_), .. }));
-    fixture.app.handle(event).unwrap();
+    fixture.app.handle(acknowledgement).unwrap();
     assert_eq!(
         fixture.app.text(),
         "Exact human text\n日本語 · no orchestration suffix"
@@ -831,7 +830,7 @@ fn acknowledged_send_preserves_newer_identical_human_draft() {
 
 #[test]
 fn late_ack_event_after_host_switch_cannot_clear_same_thread_id_elsewhere() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open(0);
     fixture.app.replace_text("original source".into());
     fixture.app.command("send").unwrap();
@@ -855,7 +854,7 @@ fn late_ack_event_after_host_switch_cannot_clear_same_thread_id_elsewhere() {
 
 #[test]
 fn delayed_autosave_cannot_resurrect_acknowledged_text() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open(0);
     fixture.app.replace_text("retire once".into());
     fixture.app.flush_draft().unwrap();
@@ -899,7 +898,8 @@ fn delayed_autosave_cannot_resurrect_acknowledged_text() {
 
 #[test]
 fn leaf_append_supersedes_queued_autosave_and_pending_send_ack() {
-    let mut fixture = Fixture::new(700);
+    let mut fixture = Fixture::new();
+    let pause = fixture.hold_acknowledgement(0);
     fixture.open(0);
     fixture.app.replace_text("Submitted draft".into());
     fixture.app.command("send").unwrap();
@@ -957,6 +957,7 @@ fn leaf_append_supersedes_queued_autosave_and_pending_send_ack() {
         "append already committed the draft"
     );
 
+    fs::remove_file(pause).unwrap();
     let ack = fixture.next_mutation();
     assert!(matches!(&ack, Background::Mutation { result: Ok(_), .. }));
     fixture.app.handle(ack).unwrap();
@@ -972,7 +973,7 @@ fn leaf_append_supersedes_queued_autosave_and_pending_send_ack() {
 
 #[test]
 fn stale_host_results_never_replace_a_newer_scope() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.app.hosts[0].generation = 2;
     fixture.app.hosts[0].page = ThreadPage::parse(
         0,
@@ -1010,7 +1011,7 @@ fn two_hanging_hosts_do_not_delay_a_healthy_third_metadata_source() {
             }
         }
     }
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     let adapter = fixture.directory.path().join("hang.mjs");
     fs::write(&adapter, "import {writeFileSync} from 'node:fs'; writeFileSync(process.argv.at(-1)+'.pid',String(process.pid),{mode:0o600}); setInterval(()=>{},1000);\n").unwrap();
     let mut sources = Vec::new();
@@ -1084,7 +1085,7 @@ fn synthetic_attachment(app: &mut App) {
 #[test]
 fn changed_or_cancelled_request_preserves_fresh_unsaved_answer_on_its_original_source() {
     for cancelled in [false, true] {
-        let mut fixture = Fixture::new(0);
+        let mut fixture = Fixture::new();
         let log = fixture.directory.path().join("native-requests.jsonl");
         let config_path = fixture.directory.path().join("host-0/host.json");
         let mut config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
@@ -1213,7 +1214,7 @@ fn changed_or_cancelled_request_preserves_fresh_unsaved_answer_on_its_original_s
 
 #[test]
 fn lifecycle_refresh_is_source_specific_and_ignores_text_chunks_and_search_pages() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     synthetic_attachment(&mut fixture.app);
     let mut value = live_snapshot(2);
     value["items"][0]["text"] = json!("A streaming text update");
@@ -1256,7 +1257,7 @@ fn lifecycle_refresh_is_source_specific_and_ignores_text_chunks_and_search_pages
 
 #[test]
 fn obsolete_navigation_ack_cannot_unlock_the_current_live_transition() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     synthetic_attachment(&mut fixture.app);
     fixture.app.follow = true;
     let active = fixture.app.active.as_mut().unwrap();
@@ -1310,7 +1311,7 @@ fn obsolete_navigation_ack_cannot_unlock_the_current_live_transition() {
 
 #[test]
 fn historical_snapshot_waits_for_its_navigation_acknowledgement() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     synthetic_attachment(&mut fixture.app);
     fixture.app.active.as_mut().unwrap().navigation = Some(Navigation {
         token: 5,
@@ -1340,7 +1341,7 @@ fn historical_snapshot_waits_for_its_navigation_acknowledgement() {
 
 #[test]
 fn source_inventory_keeps_empty_projects_and_rejects_malformed_replacement_atomically() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     fixture.app.search_projects();
     assert!(
@@ -1376,7 +1377,7 @@ fn source_inventory_keeps_empty_projects_and_rejects_malformed_replacement_atomi
 
 #[test]
 fn active_question_keeps_snapshot_project_after_search_removes_its_row() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     fixture.open_thread(0, "thread-question");
     for host in &mut fixture.app.hosts {
@@ -1405,7 +1406,7 @@ fn active_question_keeps_snapshot_project_after_search_removes_its_row() {
 
 #[test]
 fn metadata_running_page_does_not_clear_observed_unopened_completion() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     let first = "a".repeat(64);
     let next = "b".repeat(64);
     for (generation, status, expected_unread) in [
@@ -1438,7 +1439,7 @@ fn metadata_running_page_does_not_clear_observed_unopened_completion() {
 
 #[test]
 fn returning_slt_focus_to_prompt_settles_displayed_source_without_editing() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     fixture.open_thread(0, "thread-review");
     fixture.drain_pages();
@@ -1505,52 +1506,50 @@ fn returning_slt_focus_to_prompt_settles_displayed_source_without_editing() {
 
 #[test]
 fn loaded_navigation_and_restore_read_active_slt_layout() {
-    for find in [false, true] {
-        let mut fixture = Fixture::new(0);
-        fixture.load_pages();
-        fixture.open_thread(0, "thread-review");
-        let mut snapshot = fixture
-            .app
-            .active
-            .as_ref()
-            .unwrap()
-            .projection
-            .snapshot()
-            .unwrap()
-            .as_wire_value();
-        snapshot["revision"] = json!(snapshot["revision"].as_u64().unwrap() + 100);
-        snapshot["items"][1]["text"] = json!(
-            (0..60)
-                .map(|index| format!("Long source paragraph {index}.\n\n"))
-                .collect::<String>()
-        );
-        fixture
-            .app
-            .active
-            .as_mut()
-            .unwrap()
-            .projection
-            .apply_snapshot(snapshot.clone(), "thread-review")
-            .unwrap();
-        let mut backend = ::slt::TestBackend::new(110, 38).with_run_config(
-            ::slt::RunConfig::default()
-                .activation_boundaries(true)
-                .idle_redraw(false),
-        );
-        let mut surface = crate::slt_ui::SurfaceState::new();
+    let mut fixture = Fixture::new();
+    fixture.load_pages();
+    fixture.open_thread(0, "thread-review");
+    let mut snapshot = fixture
+        .app
+        .active
+        .as_ref()
+        .unwrap()
+        .projection
+        .snapshot()
+        .unwrap()
+        .as_wire_value();
+    snapshot["revision"] = json!(snapshot["revision"].as_u64().unwrap() + 100);
+    snapshot["items"][1]["text"] = json!(
+        (0..60)
+            .map(|index| format!("Long source paragraph {index}.\n\n"))
+            .collect::<String>()
+    );
+    fixture
+        .app
+        .active
+        .as_mut()
+        .unwrap()
+        .projection
+        .apply_snapshot(snapshot.clone(), "thread-review")
+        .unwrap();
+    let mut backend = ::slt::TestBackend::new(110, 38).with_run_config(
+        ::slt::RunConfig::default()
+            .activation_boundaries(true)
+            .idle_redraw(false),
+    );
+    let mut surface = crate::slt_ui::SurfaceState::new();
+    let identity = json!(["profile-0", "native-0", "thread-review"]).to_string();
+    let jump: &[&str] = &["loaded-jump 1"];
+    let find: &[&str] = &["find Inspect Finished refactor", "find-next"];
+    for commands in [jump, find] {
+        fixture.app.follow = true;
         for _ in 0..4 {
             backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
         }
         assert!(fixture.app.follow);
         assert!(fixture.app.transcript_scroll > 0);
-        if find {
-            fixture
-                .app
-                .command("find Inspect Finished refactor")
-                .unwrap();
-            fixture.app.command("find-next").unwrap();
-        } else {
-            fixture.app.command("loaded-jump 1").unwrap();
+        for command in commands {
+            fixture.app.command(command).unwrap();
         }
         for _ in 0..4 {
             backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
@@ -1567,7 +1566,6 @@ fn loaded_navigation_and_restore_read_active_slt_layout() {
             "accepted jump preserves navigation intent"
         );
         backend.assert_contains("Inspect Finished refactor.");
-        let identity = json!(["profile-0", "native-0", "thread-review"]).to_string();
         let saved = fixture.app.state.snapshot()["rustReadingPositions"][&identity].clone();
         assert_eq!(
             saved["follow"], false,
@@ -1579,102 +1577,103 @@ fn loaded_navigation_and_restore_read_active_slt_layout() {
                 .as_str()
                 .is_some_and(|digest| digest.len() == 64)
         );
-        fixture.open_thread(0, "thread-fork");
-        let returned = &fixture.app.return_positions["0\0thread-review"];
-        assert_eq!((returned.0, returned.1), (0, false));
-        for _ in 0..3 {
-            backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
-        }
-        fixture.open_thread(0, "thread-review");
-        fixture
-            .app
-            .active
-            .as_mut()
-            .unwrap()
-            .projection
-            .apply_snapshot(snapshot, "thread-review")
-            .unwrap();
-        for _ in 0..4 {
-            backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
-        }
-        backend.assert_contains("Inspect Finished refactor.");
-        assert_eq!(fixture.app.transcript_scroll, 0);
-        assert!(!fixture.app.follow);
-        assert_eq!(
-            fixture.app.state.snapshot()["rustReadingPositions"][&identity],
-            saved
-        );
-        fixture.app.command("loaded-jump 1").unwrap();
-        backend.run_with_events(::slt::EventBuilder::new().resize(86, 31).build(), |ctx| {
-            fixture.draw_slt(ctx, &mut surface);
-        });
-        assert!(
-            fixture.app.workspace.pending_jump.is_some(),
-            "resize waits for valid geometry"
-        );
-        for _ in 0..3 {
-            backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
-        }
-        assert!(fixture.app.workspace.pending_jump.is_none());
-        assert!(!fixture.app.follow);
-        backend.assert_contains("Inspect Finished refactor.");
-        let position = fixture.app.state.snapshot()["rustReadingPositions"][&identity].clone();
-        for _ in 0..3 {
-            backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
-        }
-        assert_eq!(
-            fixture.app.state.snapshot()["rustReadingPositions"][&identity],
-            position,
-            "idle frames do not change the anchor"
-        );
-        fixture.app.follow = true;
-        for _ in 0..3 {
-            backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
-        }
-        let old_bottom = fixture.app.transcript_scroll;
-        let mut growth = fixture
-            .app
-            .active
-            .as_ref()
-            .unwrap()
-            .projection
-            .snapshot()
-            .unwrap()
-            .as_wire_value();
-        growth["revision"] = json!(growth["revision"].as_u64().unwrap() + 1);
-        let text = format!(
-            "{}{}",
-            growth["items"][1]["text"].as_str().unwrap(),
-            "New streamed paragraph.\n\n".repeat(10)
-        );
-        growth["items"][1]["text"] = json!(text);
-        fixture
-            .app
-            .active
-            .as_mut()
-            .unwrap()
-            .projection
-            .apply_snapshot(growth, "thread-review")
-            .unwrap();
-        for _ in 0..4 {
-            backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
-        }
-        assert!(fixture.app.follow);
-        assert!(
-            fixture.app.transcript_scroll > old_bottom,
-            "following tail tracks new content"
-        );
-        let (x, y) = backend.find_text("New streamed paragraph.").unwrap();
-        backend.run_with_events(::slt::EventBuilder::new().scroll_up(x, y).build(), |ctx| {
-            fixture.draw_slt(ctx, &mut surface);
-        });
-        assert!(!fixture.app.follow, "manual scrolling leaves the tail");
     }
+    let saved = fixture.app.state.snapshot()["rustReadingPositions"][&identity].clone();
+    fixture.open_thread(0, "thread-fork");
+    let returned = &fixture.app.return_positions["0\0thread-review"];
+    assert_eq!((returned.0, returned.1), (0, false));
+    for _ in 0..3 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    fixture.open_thread(0, "thread-review");
+    fixture
+        .app
+        .active
+        .as_mut()
+        .unwrap()
+        .projection
+        .apply_snapshot(snapshot, "thread-review")
+        .unwrap();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    backend.assert_contains("Inspect Finished refactor.");
+    assert_eq!(fixture.app.transcript_scroll, 0);
+    assert!(!fixture.app.follow);
+    assert_eq!(
+        fixture.app.state.snapshot()["rustReadingPositions"][&identity],
+        saved
+    );
+    fixture.app.command("loaded-jump 1").unwrap();
+    backend.run_with_events(::slt::EventBuilder::new().resize(86, 31).build(), |ctx| {
+        fixture.draw_slt(ctx, &mut surface);
+    });
+    assert!(
+        fixture.app.workspace.pending_jump.is_some(),
+        "resize waits for valid geometry"
+    );
+    for _ in 0..3 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    assert!(fixture.app.workspace.pending_jump.is_none());
+    assert!(!fixture.app.follow);
+    backend.assert_contains("Inspect Finished refactor.");
+    let position = fixture.app.state.snapshot()["rustReadingPositions"][&identity].clone();
+    for _ in 0..3 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    assert_eq!(
+        fixture.app.state.snapshot()["rustReadingPositions"][&identity],
+        position,
+        "idle frames do not change the anchor"
+    );
+    fixture.app.follow = true;
+    for _ in 0..3 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    let old_bottom = fixture.app.transcript_scroll;
+    let mut growth = fixture
+        .app
+        .active
+        .as_ref()
+        .unwrap()
+        .projection
+        .snapshot()
+        .unwrap()
+        .as_wire_value();
+    growth["revision"] = json!(growth["revision"].as_u64().unwrap() + 1);
+    let text = format!(
+        "{}{}",
+        growth["items"][1]["text"].as_str().unwrap(),
+        "New streamed paragraph.\n\n".repeat(10)
+    );
+    growth["items"][1]["text"] = json!(text);
+    fixture
+        .app
+        .active
+        .as_mut()
+        .unwrap()
+        .projection
+        .apply_snapshot(growth, "thread-review")
+        .unwrap();
+    for _ in 0..4 {
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    }
+    assert!(fixture.app.follow);
+    assert!(
+        fixture.app.transcript_scroll > old_bottom,
+        "following tail tracks new content"
+    );
+    let (x, y) = backend.find_text("New streamed paragraph.").unwrap();
+    backend.run_with_events(::slt::EventBuilder::new().scroll_up(x, y).build(), |ctx| {
+        fixture.draw_slt(ctx, &mut surface);
+    });
+    assert!(!fixture.app.follow, "manual scrolling leaves the tail");
 }
 
 #[test]
 fn linked_pin_shelves_use_live_parents_outside_the_peer_page() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     for (profile, env) in fixture.app.environments.iter().enumerate() {
         let mut config: Value =
             serde_json::from_slice(&fs::read(&env.host_config).unwrap()).unwrap();
@@ -1758,7 +1757,7 @@ fn linked_pin_shelves_use_live_parents_outside_the_peer_page() {
 
 #[test]
 fn navigation_pin_replaces_older_paged_source_without_resetting_search_scope_or_draft() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     // This checks a source outside the unranked page. Browse promotes its native pin.
     fixture.app.lane = "Open".into();
     let config_path = &fixture.app.environments[0].host_config;
@@ -1931,7 +1930,7 @@ fn navigation_pin_replaces_older_paged_source_without_resetting_search_scope_or_
 
 #[test]
 fn stale_action_metadata_preserves_ack_and_disables_only_its_exact_source() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     fixture.open_thread(0, "thread-review");
     let before = fixture.app.active_summary().unwrap().raw.clone();
@@ -1983,7 +1982,7 @@ fn stale_action_metadata_preserves_ack_and_disables_only_its_exact_source() {
 
 #[test]
 fn duplicate_paged_summary_replaces_complete_marker_metadata_without_updated_at_change() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     fixture.open_thread(0, "thread-review");
     let mut fresh = fixture.app.active_summary().unwrap().raw.clone();
@@ -2017,7 +2016,7 @@ fn duplicate_paged_summary_replaces_complete_marker_metadata_without_updated_at_
 
 #[test]
 fn external_marker_stream_change_refreshes_original_search_without_changing_scope() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     synthetic_attachment(&mut fixture.app);
     fixture.app.server_search = true;
     fixture.app.scope = Some(1);
@@ -2043,7 +2042,7 @@ fn external_marker_stream_change_refreshes_original_search_without_changing_scop
 
 #[test]
 fn shared_browse_rows_wake_snoozed_pins_and_questions_without_input() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.app.scope = Some(0);
     fixture.app.lane = "Browse".into();
     let now = time::OffsetDateTime::now_utc();
@@ -2086,7 +2085,7 @@ fn shared_browse_rows_wake_snoozed_pins_and_questions_without_input() {
 
 #[test]
 fn leaving_pins_during_loading_queues_the_ordinary_page() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     fixture.app.scope = Some(0);
     fixture.app.set_lane("Pins".into()).unwrap();
@@ -2107,7 +2106,7 @@ fn leaving_pins_during_loading_queues_the_ordinary_page() {
 
 #[test]
 fn marker_invalidation_uses_the_latest_search_request_and_never_merges_other_queries() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     synthetic_attachment(&mut fixture.app);
     fixture.app.server_search = true;
     fixture.app.scope = Some(0);
@@ -2181,7 +2180,7 @@ fn marker_invalidation_uses_the_latest_search_request_and_never_merges_other_que
 
 #[test]
 fn restore_shortcut_uses_retained_settled_summary_after_unpin_removes_the_row() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     fixture.open_thread(0, "thread-review");
     let active = fixture.app.active.as_mut().unwrap();
@@ -2218,7 +2217,7 @@ fn restore_shortcut_uses_retained_settled_summary_after_unpin_removes_the_row() 
 #[test]
 fn terminal_default_ignores_retained_context_and_preserves_uncertain_identity() {
     for retained in [false, true] {
-        let mut fixture = Fixture::new(0);
+        let mut fixture = Fixture::new();
         let path = fixture.app.state.path().with_extension("json.context");
         if retained {
             fs::create_dir(&path).unwrap();
@@ -2310,7 +2309,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
         }
     }
 
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     let config_path = &fixture.app.environments[0].host_config;
     let mut config: Value = serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
     config["fixture"]["persistInitialState"] = json!(true);
@@ -2534,7 +2533,7 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
 
 #[test]
 fn focused_transcript_keys_and_wheel_preserve_editor_and_modal_ownership() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open_thread(0, "thread-review");
     let mut snapshot = fixture
         .app
@@ -2677,7 +2676,7 @@ fn focused_transcript_keys_and_wheel_preserve_editor_and_modal_ownership() {
 
 #[test]
 fn live_switcher_keeps_cancelled_draft_and_opens_equal_id_on_exact_environment() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     fixture.open(0);
     fixture
@@ -2733,7 +2732,7 @@ fn live_switcher_keeps_cancelled_draft_and_opens_equal_id_on_exact_environment()
 
 #[test]
 fn browse_projection_reuses_rows_between_frames_and_qualifies_read_sources() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     for profile in 0..2 {
         let thread = Thread::parse(
             profile,
@@ -2770,7 +2769,7 @@ fn browse_projection_reuses_rows_between_frames_and_qualifies_read_sources() {
 
 #[test]
 fn combined_model_picker_holds_changes_until_apply() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open(0);
     fixture.app.command("model next").unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2812,7 +2811,7 @@ fn combined_model_picker_holds_changes_until_apply() {
 
 #[test]
 fn direct_effort_preserves_next_model_and_rejects_equal_id_retargeting() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open(0);
     fixture.app.command("effort next").unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2889,7 +2888,7 @@ fn direct_effort_preserves_next_model_and_rejects_equal_id_retargeting() {
 
 #[test]
 fn changed_dialog_wording_and_question_revision_rebind_activation_geometry() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.app.menu(
         "First question",
         "Short text",
@@ -2918,7 +2917,7 @@ fn changed_dialog_wording_and_question_revision_rebind_activation_geometry() {
 
 #[test]
 fn edited_zero_result_palette_accepts_only_the_new_model_match() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open(0);
     fixture.app.replace_text("Unsent original draft".into());
     fixture.app.palette();
@@ -2970,7 +2969,7 @@ fn edited_zero_result_palette_accepts_only_the_new_model_match() {
 
 #[test]
 fn stop_dispatches_to_the_reviewed_run_when_an_unrelated_form_cannot_save() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open(0);
     fixture.app.text_dialog(
         "Retained launch",
@@ -3006,7 +3005,7 @@ fn stop_dispatches_to_the_reviewed_run_when_an_unrelated_form_cannot_save() {
 
 #[test]
 fn superseded_preferences_remain_recoverable() {
-    let fixture = Fixture::new(0);
+    let fixture = Fixture::new();
     fixture
         .app
         .state
@@ -3039,7 +3038,7 @@ fn superseded_preferences_remain_recoverable() {
 
 #[test]
 fn stale_approval_click_cannot_activate_the_same_label_for_a_replaced_request() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     let mut backend = crate::slt_ui::tests::ResizableBackend::new(86, 31);
     let mut surface = crate::slt_ui::SurfaceState::new();
     let approval = |id, revision| {
@@ -3068,7 +3067,7 @@ fn stale_approval_click_cannot_activate_the_same_label_for_a_replaced_request() 
 
 #[test]
 fn native_diff_reading_position_round_trips_only_for_matching_source_hashes() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open(0);
     let mut backend = crate::slt_ui::tests::ResizableBackend::new(86, 18);
     let mut surface = crate::slt_ui::SurfaceState::new();
@@ -3143,7 +3142,7 @@ fn command_shortcuts_checkpoint_the_live_native_diff_position() {
         (KeyCode::F(1), KeyModifiers::NONE),
         (KeyCode::Char('f'), KeyModifiers::CONTROL),
     ] {
-        let mut fixture = Fixture::new(0);
+        let mut fixture = Fixture::new();
         fixture.open(0);
         fixture.app.read_review(json!({
             "threadId": "thread-a",
@@ -3186,7 +3185,7 @@ fn command_shortcuts_checkpoint_the_live_native_diff_position() {
 fn refresh_keeps_native_diff_open_when_its_position_cannot_be_saved() {
     use ::slt::{EventBuilder, KeyCode, KeyModifiers};
 
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open(0);
     fixture.drain_pages();
     fixture
@@ -3240,7 +3239,7 @@ fn refresh_keeps_native_diff_open_when_its_position_cannot_be_saved() {
 
 #[test]
 fn escape_closes_an_unchanged_legacy_launch_message_at_the_old_line_limit() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     let project = json!({"id":"project-a"});
     let key = fixture.app.launch_form_key(0, &project);
     let message = "line\n".repeat(MAX_EDITOR_LINES);
@@ -3298,7 +3297,7 @@ fn escape_closes_an_unchanged_legacy_launch_message_at_the_old_line_limit() {
 
 #[test]
 fn thread_links_use_exact_native_environment_and_thread_ids() {
-    let fixture = Fixture::new(0);
+    let fixture = Fixture::new();
     let envs = &fixture.app.environments;
     let current = ui::Source {
         environment: envs[0].environment_id.clone(),
@@ -3327,10 +3326,55 @@ fn thread_links_use_exact_native_environment_and_thread_ids() {
 }
 
 #[test]
-fn f3_projects_hide_nested_and_inactive_threads_and_keep_the_exact_selection() {
-    use ::slt::{EventBuilder, KeyCode, TestBackend};
+fn activity_reads_discard_older_sources_and_keep_the_exact_inspection_item() {
+    let mut fixture = Fixture::new();
+    fixture.open(0);
+    let original_generation = fixture.app.generation;
+    fixture.open(1); // The other environment has the same conversation and item IDs.
+    let generation = fixture.app.generation;
+    fixture.app.cancel_modal_read();
+    let superseded = fixture.app.serial;
+    fixture.app.cancel_modal_read();
+    let serial = fixture.app.serial;
+    let activity = |generation, serial, title| Background::Read {
+        generation,
+        serial,
+        kind: ReadKind::Activity,
+        result: Ok(json!({
+            "threadId":"thread-a",
+            "activity":{"items":[{
+                "sourceThreadId":"child", "runId":"resume", "itemId":"command",
+                "status":"completed", "title":title, "updatedAt":"2026-01-01T00:00:00Z"
+            }]}
+        })),
+    };
+    fixture
+        .app
+        .handle(activity(original_generation, serial, "Old environment"))
+        .unwrap();
+    fixture
+        .app
+        .handle(activity(generation, superseded, "Superseded read"))
+        .unwrap();
+    assert!(fixture.app.dialog.is_none());
 
-    let mut fixture = Fixture::new(0);
+    fixture
+        .app
+        .handle(activity(generation, serial, "Current read"))
+        .unwrap();
+    let choices = &fixture.app.dialog.as_ref().unwrap().choices;
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].label, "Current read");
+    assert!(matches!(&choices[0].intent, Intent::Inspect(item)
+        if item["sourceThreadId"] == "child" && item["runId"] == "resume"
+        && item["itemId"] == "command" && item["updatedAt"] == "2026-01-01T00:00:00Z"));
+}
+
+#[test]
+fn f3_projects_hide_nested_and_inactive_threads_and_keep_the_exact_selection() {
+    use ::slt::{EventBuilder, KeyCode, KeyModifiers, TestBackend};
+
+    let mut fixture = Fixture::new();
     fixture.open(0);
     fixture.app.hosts[0].page.threads = [
         json!({"id":"thread-review", "title":"Local review"}),
@@ -3419,6 +3463,14 @@ fn f3_projects_hide_nested_and_inactive_threads_and_keep_the_exact_selection() {
     }
     assert!(surface.navigator_shown);
     backend.assert_contains("PROJECTS (2)");
+    let selected = fixture.app.selected;
+    backend.run_with_events(EventBuilder::new().key('s').paste("Shard").build(), |ctx| {
+        fixture.draw_slt(ctx, &mut surface);
+    });
+    assert_eq!(fixture.app.selected, selected);
+    assert!(fixture.app.filter.is_empty());
+    assert!(fixture.app.text().is_empty());
+    assert!(fixture.app.dialog.is_none());
     backend.run_with_events(
         EventBuilder::new().key_code(KeyCode::Enter).build(),
         |ctx| {
@@ -3426,6 +3478,19 @@ fn f3_projects_hide_nested_and_inactive_threads_and_keep_the_exact_selection() {
         },
     );
     backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    for (key, visible) in [
+        (KeyCode::Down, true),
+        (KeyCode::Enter, false),
+        (KeyCode::Enter, true),
+    ] {
+        backend.run_with_events(EventBuilder::new().key_code(key).build(), |ctx| {
+            fixture.draw_slt(ctx, &mut surface);
+        });
+        backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+        assert_eq!(backend.find_text("Local review").is_some(), visible);
+        assert_eq!(fixture.app.active.as_ref().unwrap().profile, 0);
+        assert!(fixture.app.dialog.is_none());
+    }
 
     for (title, marker) in [
         ("Old run", " "),
@@ -3441,6 +3506,31 @@ fn f3_projects_hide_nested_and_inactive_threads_and_keep_the_exact_selection() {
     backend.assert_contains("Remote review");
     backend.assert_contains("Shard design");
     assert!(backend.find_text("Hidden").is_none());
+
+    backend.run_with_events(
+        EventBuilder::new()
+            .key_with(KeyCode::Char('f'), KeyModifiers::CONTROL)
+            .build(),
+        |ctx| fixture.draw_slt(ctx, &mut surface),
+    );
+    let switch = fixture.app.dialog.as_ref().unwrap();
+    assert_eq!(switch.title, "Switch");
+    assert!(
+        switch
+            .choices
+            .iter()
+            .any(|choice| choice.label == "Search T3…")
+    );
+    backend.render(|ctx| fixture.draw_slt(ctx, &mut surface));
+    backend.run_with_events(EventBuilder::new().key_code(KeyCode::Esc).build(), |ctx| {
+        fixture.draw_slt(ctx, &mut surface);
+    });
+    for _ in 0..2 {
+        backend.render(|ctx| {
+            fixture.draw_slt(ctx, &mut surface);
+            ctx.focus_by_name("navigator");
+        });
+    }
 
     backend.run_with_events(EventBuilder::new().key_code(KeyCode::End).build(), |ctx| {
         fixture.draw_slt(ctx, &mut surface);
@@ -3487,7 +3577,7 @@ fn f3_projects_hide_nested_and_inactive_threads_and_keep_the_exact_selection() {
 
 #[test]
 fn navigator_action_keeps_its_painted_source_after_rows_reorder() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.load_pages();
     let source = fixture
         .app
@@ -3532,7 +3622,7 @@ fn navigator_action_keeps_its_painted_source_after_rows_reorder() {
 
 #[test]
 fn live_offer_outside_the_transcript_page_opens_the_exact_review() {
-    let mut fixture = Fixture::new(0);
+    let mut fixture = Fixture::new();
     fixture.open_thread(0, "thread-question");
     let mut surface = crate::slt_ui::SurfaceState::new();
     fixture.app.populate_surface(&mut surface);

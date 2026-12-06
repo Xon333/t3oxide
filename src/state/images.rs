@@ -728,6 +728,43 @@ mod tests {
     }
 
     #[test]
+    fn staged_image_survives_source_removal_and_detects_same_size_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let state_path = directory.path().join("state");
+        let state = State::open(&state_path).unwrap();
+        let original = directory.path().join("photo.gif");
+        fs::write(&original, GIF).unwrap();
+        let source = ThreadIdentity::new("one", "same-thread");
+        let other = ThreadIdentity::new("two", "same-thread");
+        let image = state.stage_image(&source, 7, &original).unwrap();
+        fs::remove_file(original).unwrap();
+        drop(state);
+
+        let state = State::open(&state_path).unwrap();
+        assert!(state.images(&other).is_empty());
+        assert!(state.remove_image(&other, &image.generation).is_err());
+        let [staged]: [DraftImage; 1] = state.images(&source).try_into().expect("one staged image");
+        assert_eq!(staged.draft_generation, 7);
+        let record = staged.fields(&source.thread);
+        assert_eq!(state.staged_bytes(&record).unwrap(), GIF);
+
+        let mut changed = GIF.to_vec();
+        changed[13] ^= 1; // Change a palette byte. The format and size stay valid.
+        validate_structure(&changed, "image/gif").unwrap();
+        let blob = state.image_path(&image.generation).unwrap();
+        fs::write(&blob, changed).unwrap();
+        assert!(
+            state
+                .staged_bytes(&record)
+                .unwrap_err()
+                .to_string()
+                .contains("Staged image changed")
+        );
+        assert!(blob.exists());
+        assert_eq!(state.images(&source)[0].generation, image.generation);
+    }
+
+    #[test]
     fn rejected_image_only_send_needs_review_before_joining_next_draft() {
         let directory = tempfile::tempdir().unwrap();
         let state = State::open(&directory.path().join("state")).unwrap();

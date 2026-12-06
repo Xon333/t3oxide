@@ -1459,17 +1459,33 @@ mod tests {
     }
 
     #[test]
-    fn answers_respect_native_options_and_required_flags() {
-        let q = json!({"id":"q","header":"Choice","options":[{"label":"A"},{"label":"B"}],"required":true});
-        assert!(validate_answer(&q, None).is_err());
-        assert!(validate_answer(&q, Some(&json!("A"))).is_ok());
-        assert!(validate_answer(&q, Some(&json!("C"))).is_err());
-    }
-    #[test]
-    fn multi_answers_cannot_duplicate() {
-        let q = json!({"id":"q","multiSelect":true,"options":[{"label":"A"}]});
-        assert!(validate_answer(&q, Some(&json!(["A", "A"]))).is_err());
-        assert!(validate_answer(&q, Some(&json!(["A"]))).is_ok());
+    fn native_answers_match_the_offered_values_and_control_shape() {
+        for required in [true, false] {
+            for multiple in [true, false] {
+                let question = json!({
+                    "id":"q", "required":required, "multiSelect":multiple,
+                    "options":[{"label":"Stable","value":"stable"},{"label":"Next"}]
+                });
+                let accepts = |answer: Value| validate_answer(&question, Some(&answer)).is_ok();
+                assert_eq!(validate_answer(&question, None).is_ok(), !required);
+                assert_eq!(accepts(json!([])), multiple && !required);
+                assert_eq!(accepts(json!(["stable", "Next"])), multiple);
+                assert_eq!(accepts(json!("stable")), !multiple);
+                for invalid in [
+                    json!("Stable"),
+                    json!(["Stable"]),
+                    json!(["stable", "stable"]),
+                    json!(["stable", null]),
+                    json!(" "),
+                    json!(true),
+                ] {
+                    assert!(
+                        !accepts(invalid.clone()),
+                        "accepted {invalid} for {question}"
+                    );
+                }
+            }
+        }
     }
     #[test]
     fn catalog_never_switches_accounts() {

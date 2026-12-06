@@ -8,11 +8,13 @@ python tests/slt_terminal.py --binary target/debug/t3oxide.
 import argparse
 import base64
 import json
+import os
 import re
 import shlex
 from pathlib import Path
 import tempfile
 import time
+from unittest.mock import patch
 
 from rust_terminal import DOWN, ENTER, ESC, Terminal, fixture, native_payloads, private_json, wait_file
 
@@ -139,6 +141,13 @@ def commands_pointer_and_copy(binary, directory):
         terminal.send(F3)
         terminal.wait("F3 Threads")
         assert "PROJECTS" not in terminal.text
+        terminal.resize(54, 23)
+        terminal.send(F3)
+        terminal.wait("PROJECTS")
+        terminal.send(F3)
+        terminal.wait("Ready for review")
+        assert "PROJECTS" not in terminal.text
+        terminal.resize(86, 31)
         for label, color in [("F1 Actions", "brightcyan"), ("fixture-model", "brightmagenta"),
                              ("medium", "brightblue"), ("Delivery · Auto", "brightblue"),
                              ("Stop", "brightred")]:
@@ -595,6 +604,10 @@ def question_card_and_modal(binary, directory):
                         columns=90, rows=34, theme="rex-native")
     try:
         terminal.wait("What should happen next?")
+        draft = "Unsent conversation draft"
+        terminal.paste(draft)
+        source = draft_key("fixture-env", "thread-question")
+        wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(source) == draft)
         header = next(line for line in terminal.lines if "Request · Question" in line)
         assert header.count("Review") == 1 and "▸" not in header and "Details" not in header
         assert "Review this request in T3." not in terminal.text
@@ -620,6 +633,7 @@ def question_card_and_modal(binary, directory):
         terminal.wait("Question 10 / 10")
         terminal.paste("Value 29")
         terminal.wait("30.  Value 29")
+        assert json.loads(paths["state"].read_text())["drafts"][source] == draft
         click(terminal, "30.  Value 29")
         terminal.wait("Review answers")
         assert not native_payloads(paths)
@@ -632,7 +646,7 @@ def question_card_and_modal(binary, directory):
     finally:
         terminal.close()
 
-    return ["the live question card opens one opaque review form with native wording and deduplicated numbered options"]
+    return ["the live question card opens one opaque review form and routes answer input away from the conversation draft"]
 
 
 def concurrent_writable_processes(binary, directory):
@@ -769,8 +783,9 @@ def browse_and_themes(binary, directory):
         "projects": {"fixture": {"id": "project-a", "environment": "fixture"}},
     })
     environment = {"T3OXIDE_HUB_ROUTING": str(routing)}
-    terminal = Terminal(binary, config, state, thread=None, columns=60, rows=32,
-                        view="browse", environment=environment)
+    with patch.dict(os.environ, {"NO_COLOR": "1"}):
+        terminal = Terminal(binary, config, state, thread=None, columns=60, rows=32,
+                            view="browse", environment=environment)
     try:
         terminal.wait("NEEDS YOU (2)")
         assert "PINNED HUBS" in terminal.lines[2], terminal.text
@@ -843,9 +858,11 @@ def browse_and_themes(binary, directory):
         terminal.close()
 
     routing.unlink()
-    for theme, background in [(None, "102030"), ("terminal", "default")]:
+    for theme, overrides, background in [
+            (None, {}, "102030"), ("terminal", {}, "default"),
+            (None, {"NO_COLOR": "1"}, "default")]:
         reopened = Terminal(binary, config, state, thread=None, columns=60, rows=18,
-                            view="browse", theme=theme)
+                            view="browse", theme=theme, environment=overrides)
         try:
             reopened.wait("Ordinary pin 1")
             assert "PINNED" in reopened.lines[2], reopened.text

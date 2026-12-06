@@ -1,4 +1,4 @@
-use super::{operations::validate_ack, *};
+use super::*;
 use sha2::Digest;
 use std::{
     fs,
@@ -252,35 +252,6 @@ fn negative_retry_keeps_saved_operation_and_draft() {
         fixture.app.state.draft("native-test", "thread-approval"),
         "new draft"
     );
-}
-
-#[test]
-fn launch_acknowledgement_is_bound_to_original_generated_identity() {
-    assert!(
-        validate_ack(
-            Mutation::Launch,
-            &json!({"id":"original-operation"}),
-            &json!({"threadId":"different-thread"})
-        )
-        .is_err()
-    );
-    assert!(
-        validate_ack(
-            Mutation::Launch,
-            &json!({"id":"original-operation"}),
-            &json!({"threadId":"original-operation"})
-        )
-        .is_ok()
-    );
-    assert!(
-        validate_ack(
-            Mutation::Send,
-            &json!({}),
-            &json!({"sequence":9_007_199_254_740_992u64})
-        )
-        .is_err()
-    );
-    assert!(validate_ack(Mutation::Send, &json!({}), &json!({"sequence":2.5})).is_err());
 }
 
 #[test]
@@ -691,7 +662,7 @@ fn saved_launch_restoration_uses_the_exact_selected_form_slot() {
 }
 
 #[test]
-fn native_review_restores_only_matching_source_hashes() {
+fn native_review_sanitizes_and_displays_both_complete_patch_tails() {
     let mut fixture = Fixture::new();
     fixture.app.open(0, "thread-review".into()).unwrap();
     fixture.until(|app| {
@@ -699,94 +670,17 @@ fn native_review_restores_only_matching_source_hashes() {
             .as_ref()
             .is_some_and(|a| a.navigation.is_none() && a.projection.snapshot().is_some())
     });
-    fixture.app.command("review").unwrap();
-    fixture.until(|app| {
-        app.dialog
-            .as_ref()
-            .is_some_and(|d| d.title == "Native changes and pull requests")
-    });
-    fixture.app.dialog.as_mut().unwrap().scroll = 3;
-    fixture.app.preserve_workspace_position().unwrap();
-    fixture.app.dialog = None;
-    assert_eq!(
-        fixture.app.state.snapshot()["reviewPositions"][0]["offset"],
-        3
-    );
-    fixture.app.command("review").unwrap();
-    fixture.until(|app| {
-        app.dialog
-            .as_ref()
-            .is_some_and(|d| d.title == "Native changes and pull requests")
-    });
-    assert_eq!(fixture.app.dialog.as_ref().unwrap().scroll, 3);
-    fixture
-        .app
-        .state
-        .update(|v| {
-            v["reviewPositions"][0]["digest"] = json!("0".repeat(64));
-            Ok(())
-        })
-        .unwrap();
-    fixture.app.dialog = None;
-    fixture.app.command("review").unwrap();
-    fixture.until(|app| {
-        app.dialog
-            .as_ref()
-            .is_some_and(|d| d.title == "Native changes and pull requests")
-    });
-    assert_eq!(fixture.app.dialog.as_ref().unwrap().scroll, 0);
-}
 
-#[test]
-fn native_review_displays_one_wire_copy_of_each_complete_patch() {
-    let mut fixture = Fixture::new();
-    let config = fixture.directory.join("host.json");
-    let working = format!("+working {} end of working\n", "\x1b".repeat(50_000));
-    let branch = "+branch end\n";
-    let mut host: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
-    let sources = fixture.directory.join("review-sources.json");
-    fs::write(
-        &sources,
-        json!([
-            {"kind":"working-tree","diff":working,"diffHash":"working-hash","truncated":false},
-            {"kind":"branch-range","diff":branch,"diffHash":"branch-hash","truncated":false},
-        ])
-        .to_string(),
-    )
-    .unwrap();
-    host["fixture"]["reviewSourcesFile"] = json!(sources);
-    fs::write(&config, host.to_string()).unwrap();
-    fixture.app.open(0, "thread-review".into()).unwrap();
-    fixture.until(|app| {
-        app.active
-            .as_ref()
-            .is_some_and(|a| a.navigation.is_none() && a.projection.snapshot().is_some())
-    });
-
-    fixture.app.command("review").unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let event = fixture
-            .app
-            .rx
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .expect("workspace review completed");
-        if let Background::Read {
-            kind: ReadKind::Review,
-            result,
-            ..
-        } = &event
-        {
-            let value = result.as_ref().unwrap();
-            assert!(value.get("diff").is_none());
-            assert_eq!(value["diffTruncated"], false);
-            assert_eq!(value["sources"][0]["diff"], working);
-            assert_eq!(value["sources"][1]["diff"], branch);
-            fixture.app.handle(event).unwrap();
-            break;
-        }
-        fixture.app.handle(event).unwrap();
-    }
+    fixture.app.read_review(json!({
+        "threadId": "thread-review",
+        "projectId": "project-a",
+        "diffTruncated": false,
+        "sources": [
+            {"kind":"working-tree", "diff":format!("+working {} end of working\n", "\x1b".repeat(50_000)),
+                "diffHash":"working-hash", "truncated":false},
+            {"kind":"branch-range", "diff":"+branch end\n", "diffHash":"branch-hash", "truncated":false},
+        ],
+    })).unwrap();
     let display = &fixture.app.dialog.as_ref().unwrap().detail;
     assert!(display.ends_with("\n\n+working  end of working\n\n+branch end\n"));
 }

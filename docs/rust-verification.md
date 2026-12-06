@@ -23,6 +23,16 @@ and synthetic input. [Contract fixtures](rust-contracts.md#verification-fixtures
 
 ## Verification log
 
+- The history audit removed or consolidated seven Rust tests and added three.
+  On Apple silicon, `cargo test --workspace --locked` went from 268 to 264
+  registered tests. Median time across three warm runs went from 6.30 s to
+  5.66 s. Both ignored AppKit tests passed when run separately.
+- The audit exercised sidebar grouping and exact pin sources (A1–A3, S1–S3),
+  native question and composer input (A4–A5, B1–B3, S4–S6), Activity and thread
+  links, image recovery, and WEEK and Snoozed navigation. The release passed
+  36 SLT PTY checks and the Slice 2 PTY suite with `NO_COLOR=1` in the parent
+  environment. Formatting, strict Clippy, rustdoc, 299 Node tests and five
+  Python tests also passed.
 - The public Markdown check verified 82 relative destinations across 28
   tracked Markdown files. `AGENTS.md` used 1,215 of its 1,536 bytes. The
   adapter check passed 299 Node tests and five Python tests.

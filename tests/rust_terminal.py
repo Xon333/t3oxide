@@ -109,7 +109,9 @@ class Terminal:
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         self.process = subprocess.Popen(arguments, stdin=slave, stdout=slave, stderr=slave,
-                                        cwd=ROOT, env={**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor", **(environment or {})},
+                                        cwd=ROOT, env={**os.environ, "TERM": "xterm-256color",
+                                                       "COLORTERM": "truecolor", "NO_COLOR": "",
+                                                       **(environment or {})},
                                         preexec_fn=terminal_session, close_fds=True)
         os.close(slave)
 
