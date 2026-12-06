@@ -2,7 +2,9 @@
 use crate::config::{Environment, valid_id};
 use crate::operation::Mutation;
 use anyhow::{Context, Result};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use crossbeam_channel::{Receiver, Sender, bounded};
+use flate2::{Decompress, FlushDecompress, Status};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, VecDeque};
@@ -109,7 +111,7 @@ struct Queues {
 }
 enum ConnectionState {
     Handshaking,
-    Verified { writable: bool },
+    Verified { writable: bool, view_deflate: bool },
     Closed(Fault),
 }
 impl ConnectionState {
@@ -122,7 +124,7 @@ impl ConnectionState {
             ));
         }
         if (mutation.is_some() || op == "image-chunk")
-            && !matches!(self, Self::Verified { writable: true })
+            && !matches!(self, Self::Verified { writable: true, .. })
         {
             return Err(Fault::new(
                 "read_only",
@@ -133,9 +135,14 @@ impl ConnectionState {
         Ok(())
     }
 
-    fn verify(&mut self, writable: bool) {
+    fn verify(&mut self, writable: bool, view_deflate: bool) {
         match self {
-            Self::Handshaking | Self::Verified { .. } => *self = Self::Verified { writable },
+            Self::Handshaking | Self::Verified { .. } => {
+                *self = Self::Verified {
+                    writable,
+                    view_deflate,
+                };
+            }
             Self::Closed(_) => {}
         }
     }
@@ -374,10 +381,18 @@ impl Connection {
                 false,
             ));
         }
-        self.inner
-            .lock_transport()
-            .state
-            .check_access(op, mutation)?;
+        let accept_view_deflate = {
+            let transport = self.inner.lock_transport();
+            transport.state.check_access(op, mutation)?;
+            op == "watch"
+                && matches!(
+                    transport.state,
+                    ConnectionState::Verified {
+                        view_deflate: true,
+                        ..
+                    }
+                )
+        };
         if mutation.is_some() && id.is_none() {
             return Err(Fault::new(
                 "invalid_request",
@@ -399,6 +414,9 @@ impl Connection {
         object.insert("v".into(), json!(1));
         object.insert("id".into(), json!(id));
         object.insert("op".into(), json!(op));
+        if accept_view_deflate {
+            object.insert("acceptViewDeflate".into(), json!(true));
+        }
         object.insert(
             "environmentId".into(),
             json!(self.inner.environment.environment_id),
@@ -512,10 +530,10 @@ impl Connection {
                 finish(&self.inner, fault.clone());
                 return Err(fault);
             }
-            self.inner
-                .lock_transport()
-                .state
-                .verify(hello["writesEnabled"] == true);
+            self.inner.lock_transport().state.verify(
+                hello["writesEnabled"] == true,
+                hello["features"]["viewDeflate"] == true,
+            );
             return Ok(hello);
         }
         result
@@ -691,6 +709,61 @@ fn read_frame(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     }
 }
 
+fn parse_output_frame(
+    frame: &[u8],
+    environment_id: &str,
+    accepts_deflate: impl FnOnce() -> bool,
+) -> Result<(Value, usize), Fault> {
+    let parse = |bytes: &[u8]| -> Result<Value, Fault> {
+        let value: Value = serde_json::from_slice(bytes).map_err(|_| {
+            Fault::new(
+                "incompatible",
+                "adapter frame is not valid UTF-8 JSON",
+                true,
+            )
+        })?;
+        if !value.is_object() || value["v"] != 1 || value["environmentId"] != environment_id {
+            return Err(Fault::new(
+                "identity_mismatch",
+                "adapter protocol or environment identity does not match",
+                true,
+            ));
+        }
+        Ok(value)
+    };
+    let outer = parse(frame)?;
+    let Some(envelope) = outer.get("viewDeflate") else {
+        return Ok((outer, frame.len()));
+    };
+    let invalid = || Fault::new("incompatible", "invalid compressed adapter view", true);
+    if !accepts_deflate() || outer.get("id").is_some() || outer.get("event").is_some() {
+        return Err(invalid());
+    }
+    let size = envelope["bytes"]
+        .as_u64()
+        .filter(|&bytes| bytes > 0 && bytes <= MAX_FRAME_BYTES as u64)
+        .ok_or_else(invalid)? as usize;
+    let body = envelope["body"].as_str().ok_or_else(invalid)?;
+    let compressed = STANDARD.decode(body).map_err(|_| invalid())?;
+    // Allow room to detect output past the declared size and require stream completion.
+    let mut decoded = vec![0; size + 1];
+    let mut inflater = Decompress::new(true);
+    let status = inflater
+        .decompress(&compressed, &mut decoded, FlushDecompress::Finish)
+        .map_err(|_| invalid())?;
+    if status != Status::StreamEnd
+        || inflater.total_in() != compressed.len() as u64
+        || inflater.total_out() != size as u64
+    {
+        return Err(invalid());
+    }
+    let packet = parse(&decoded[..size])?;
+    if !matches!(packet["event"].as_str(), Some("view" | "delta")) || packet.get("id").is_some() {
+        return Err(invalid());
+    }
+    Ok((packet, size.max(frame.len())))
+}
+
 fn read_output(inner: &Inner, output: impl Read) {
     let mut reader = BufReader::with_capacity(32 * 1024, output);
     #[cfg(feature = "bench-trace")]
@@ -718,20 +791,22 @@ fn read_output(inner: &Inner, output: impl Read) {
         }
         #[cfg(feature = "bench-trace")]
         let parse_start = trace.then(Instant::now);
-        let value: Value = match serde_json::from_slice(&frame) {
-            Ok(value) => value,
-            Err(_) => {
-                finish(
-                    inner,
-                    Fault::new(
-                        "incompatible",
-                        "adapter frame is not valid UTF-8 JSON",
-                        true,
-                    ),
-                );
-                return;
-            }
-        };
+        let (value, logical_bytes) =
+            match parse_output_frame(&frame, &inner.environment.environment_id, || {
+                matches!(
+                    inner.lock_transport().state,
+                    ConnectionState::Verified {
+                        view_deflate: true,
+                        ..
+                    }
+                )
+            }) {
+                Ok(frame) => frame,
+                Err(error) => {
+                    finish(inner, error);
+                    return;
+                }
+            };
         #[cfg(feature = "bench-trace")]
         if let Some(start) = parse_start.filter(|_| !saw_live) {
             let parse_ns = start.elapsed().as_nanos();
@@ -753,20 +828,6 @@ fn read_output(inner: &Inner, output: impl Read) {
                     );
                 }
             }
-        }
-        if !value.is_object()
-            || value["v"] != 1
-            || value["environmentId"].as_str() != Some(&inner.environment.environment_id)
-        {
-            finish(
-                inner,
-                Fault::new(
-                    "identity_mismatch",
-                    "adapter protocol or environment identity does not match",
-                    true,
-                ),
-            );
-            return;
         }
         let id = value["id"].as_str().filter(|id| valid_id(id, 4096));
         let event = value["event"]
@@ -825,17 +886,18 @@ fn read_output(inner: &Inner, output: impl Read) {
             }
             if event == "status"
                 && let Some(writable) = value["data"]["writesEnabled"].as_bool()
-                && let ConnectionState::Verified { writable: current } =
-                    &mut inner.lock_transport().state
+                && let ConnectionState::Verified {
+                    writable: current, ..
+                } = &mut inner.lock_transport().state
             {
                 *current = writable;
             }
-            let previous = inner.event_bytes.fetch_add(frame.len(), Ordering::AcqRel);
+            let previous = inner.event_bytes.fetch_add(logical_bytes, Ordering::AcqRel);
             let lease = Arc::new(EventLease {
-                bytes: frame.len(),
+                bytes: logical_bytes,
                 total: inner.event_bytes.clone(),
             });
-            if previous + frame.len() > MAX_EVENT_BYTES {
+            if previous + logical_bytes > MAX_EVENT_BYTES {
                 drop(lease);
                 finish(
                     inner,
@@ -877,7 +939,52 @@ fn read_output(inner: &Inner, output: impl Read) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flate2::{Compression, write::ZlibEncoder};
     use std::io::Cursor;
+
+    #[test]
+    fn compressed_view_validates_negotiation_identity_and_decoded_bounds() {
+        let env = "fixture-env";
+        let packet = json!({"v":1,"environmentId":env,"event":"view","data":{"items":[]}});
+        let serialized = serde_json::to_vec(&packet).unwrap();
+        let wrap = |body: &[u8], size: usize| {
+            serde_json::to_vec(&json!({
+                "v":1, "environmentId":env, "viewDeflate":{"bytes":size,"body":STANDARD.encode(body)}
+            }))
+            .unwrap()
+        };
+        let compress = |payload: &[u8]| {
+            let mut writer = ZlibEncoder::new(Vec::new(), Compression::fast());
+            writer.write_all(payload).unwrap();
+            writer.finish().unwrap()
+        };
+        let body = compress(&serialized);
+        let size = serialized.len();
+        let frame = wrap(&body, size);
+        let (decoded, bytes) = parse_output_frame(&frame, env, || true).unwrap();
+        assert_eq!(decoded, packet);
+        assert_eq!(bytes, size.max(frame.len()));
+        assert!(parse_output_frame(&frame, env, || false).is_err());
+        assert!(parse_output_frame(&frame, "wrong-env", || true).is_err());
+        for invalid_frame in [
+            wrap(&body, size - 1),
+            wrap(&body, size + 1),
+            wrap(&body, MAX_FRAME_BYTES + 1),
+            wrap(&body[..body.len() - 1], size),
+            wrap(&[&body[..], &[0]].concat(), size),
+        ] {
+            assert!(parse_output_frame(&invalid_frame, env, || true).is_err());
+        }
+        for invalid_packet in [
+            json!({"v":1,"environmentId":"wrong-env","event":"view","data":{}}),
+            json!({"v":1,"environmentId":env,"id":"reply","result":{}}),
+        ] {
+            let serialized = serde_json::to_vec(&invalid_packet).unwrap();
+            let invalid_frame = wrap(&compress(&serialized), serialized.len());
+            assert!(parse_output_frame(&invalid_frame, env, || true).is_err());
+        }
+    }
+
     #[test]
     fn reader_rejects_unterminated_or_oversized_frames() {
         assert!(read_frame(&mut Cursor::new(b"{\"v\":1}")).is_err());
@@ -891,7 +998,7 @@ mod tests {
     fn late_verification_keeps_the_first_close_fault() {
         let fault = Fault::new("disconnected", "host adapter ended", true);
         let mut state = ConnectionState::Closed(fault.clone());
-        state.verify(true);
+        state.verify(true, false);
         assert!(matches!(state, ConnectionState::Closed(closed) if closed == fault));
     }
 

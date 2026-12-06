@@ -26,7 +26,7 @@ case "$#" in
     binary=$2
     ;;
   *)
-    printf 'Usage: %s [--binary FILE]\n' "$0" >&2
+    printf 'Usage: %s [--benchmark [--heavy]] [--binary FILE]\n' "$0" >&2
     exit 2
     ;;
 esac

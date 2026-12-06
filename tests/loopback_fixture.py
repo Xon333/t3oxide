@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import tempfile
 import time
+import zlib
+from base64 import b64decode
 from aiohttp import web, WSMsgType
 from heavy_thread import HeavyThread, encode
 
@@ -223,17 +225,24 @@ async def run_fixture(exercise=None, *, heavy=False):
         async def launch(cut_id=None, cut_at=None):
             args = ['node', str(ROOT / 'tests/recovery-driver.mjs'), '--cut-id', cut_id, '--cut-at', cut_at] if cut_id else ['node', str(ROOT / 'adapter/main.mjs')]
             return await asyncio.create_subprocess_exec(*args, '--config', str(config),
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                limit=512 * 1024)
         process = None
+        compressed_frames = 0
         async def until(predicate):
             async def read():
-                nonlocal current
+                nonlocal current, compressed_frames
                 while True:
                     line = await process.stdout.readline()
                     if not line:
                         raise AssertionError((await process.stderr.read()).decode())
                     captured.append(line)
                     packet = json.loads(line)
+                    if envelope := packet.get('viewDeflate'):
+                        compressed_frames += 1
+                        raw = zlib.decompress(b64decode(envelope['body'], validate=True))
+                        assert len(raw) == envelope['bytes'] and len(line) < len(raw)
+                        packet = json.loads(raw)
                     if packet.get('event') == 'view':
                         current = packet['data']
                         assert isinstance(current['revision'], int)
@@ -279,6 +288,49 @@ async def run_fixture(exercise=None, *, heavy=False):
                 result = await exercise(config, state, projection, broadcast)
                 assert not state.get('protocol_errors'), state['protocol_errors']
                 return result
+            if thread:
+                # Exercise the unchanged shell, live projection and every
+                # source-identity cursor with and without the new wire opt-in.
+                root['pendingRuntimeRequest'] = {
+                    'id': 'request-a', 'kind': 'command', 'createdAt': stamp}
+                reference = None
+                for accept_deflate in (False, True):
+                    current = None
+                    await start()
+                    listing = await request('list', includeChildren=True)
+                    inbox = next(row['inbox'] for row in listing['threads'] if row['id'] == 'thread-a')
+                    assert inbox['activityKind'] == 'request' and inbox['activityGeneration'], inbox
+                    assert inbox['pendingRequestId'] == 'request-a'
+                    await request('watch', threadId='thread-a', transcriptCards=True,
+                                  **({'acceptViewDeflate': True} if accept_deflate else {}))
+                    live = await until_view(lambda view: view.get('live'))
+                    assert {offer['id'] for offer in live['requests'] if offer['supported']} == {
+                        'request-a', 'request-question'}
+                    assert live['activeRunId'] == 'run-a'
+                    live_rows = live['items']
+                    seen = live_rows
+                    while current['hasMore']:
+                        newest = current['items'][-1]['itemId']
+                        await request('history', cursor=current['historyCursor'])
+                        page = await until_view(lambda view: view['state'] == 'historical'
+                                                and view['items'][-1]['itemId'] != newest)
+                        assert page['requests'] == [] and not page['live']
+                        seen = page['items'] + seen
+                    assert [row['itemId'] for row in seen] == [row['sourceItemId'] for row in thread.rows]
+                    await request('watch', threadId='thread-a', transcriptCards=True,
+                                  **({'acceptViewDeflate': True} if accept_deflate else {}))
+                    latest = await until_view(lambda view: view.get('live'))
+                    assert latest['items'] == live_rows and latest['requests'] == live['requests']
+                    compare = ({k: v for k, v in live.items() if k != 'observedAt'}, seen, inbox)
+                    if accept_deflate:
+                        assert compressed_frames > 0
+                        assert compare == reference
+                    else:
+                        assert compressed_frames == 0
+                        reference = compare
+                    await close()
+                assert state['effects'] == 0 and not state.get('protocol_errors')
+                return
             await start()
             browse = await request('list', browsePriority=True, lifecycle='all', includeChildren=True,
                                    includeThreadId='idle-pin')

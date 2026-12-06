@@ -18,7 +18,7 @@ import time
 
 import loopback_fixture
 from heavy_thread import MARKER
-from rust_terminal import ROOT, Terminal, private_json
+from rust_terminal import F2, ROOT, Terminal, private_json
 
 
 STARTUP_PAIRS = 10
@@ -120,7 +120,8 @@ async def run_terminal(binary, config, fixture_state, item, broadcast, updates, 
     subscribed = asyncio.get_running_loop().create_future()
     fixture_state["subscription_ready"] = subscribed
     trace = config.parent / "trace.txt"
-    trace.unlink(missing_ok=True)
+    if heavy:
+        trace.unlink(missing_ok=True)
     terminal = Terminal(binary, config, config.parent / "rust-state.json", columns=100, rows=32,
                         environment={"T3OXIDE_BENCH_TRACE": str(trace)} if heavy else None)
     try:
@@ -233,12 +234,27 @@ def isolated_environment(home):
     })
 
 
+async def verify_heavy_terminal(binary, host):
+    config = client_profile(host, host.parent / "pty-heavy")
+    terminal = Terminal(binary, config, config.parent / "rust-state.json", columns=100, rows=32)
+    try:
+        await wait_screen(terminal, MARKER)
+        await wait_screen(terminal, "Needs you")
+        os.write(terminal.master, F2)
+        await wait_screen(terminal, "Approve fixture?")
+        await wait_screen(terminal, "Which fixture group should run next?")
+    finally:
+        assert terminal.close() == 0, terminal.text
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["verify", "benchmark"])
     parser.add_argument("binary", type=Path)
     parser.add_argument("--heavy", action="store_true")
     args = parser.parse_args()
+    if args.heavy and args.mode != "benchmark":
+        parser.error("--heavy selects the benchmark workload")
     binary = args.binary.resolve(strict=True)
     metadata = benchmark_metadata(binary) if args.mode == "benchmark" else {}
 
@@ -262,6 +278,11 @@ def main():
         else:
             print("Release startup, headless reads, identity rejection, and PTY snapshot/delta passed.", flush=True)
             asyncio.run(loopback_fixture.run_fixture())
+            asyncio.run(loopback_fixture.run_fixture(heavy=True))
+            async def heavy_terminal(host, *_):
+                await verify_heavy_terminal(binary, host)
+            asyncio.run(loopback_fixture.run_fixture(heavy_terminal, heavy=True))
+            print("Heavy transcript, earlier history, and pending offers passed.", flush=True)
             subprocess.run([sys.executable, "-B", ROOT / "tests/slt_terminal.py",
                             "--binary", binary], check=True)
 

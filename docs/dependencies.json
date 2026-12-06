@@ -5,6 +5,30 @@
   "scope": "complete locked graph, including platform-specific and build dependencies",
   "dependencies": [
     {
+      "name": "adler2",
+      "version": "2.0.1",
+      "direct": false,
+      "license": "0BSD OR MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/adler2/2.0.1/download",
+      "checksum": "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa",
+      "repository": "https://github.com/oyvindln/adler2",
+      "commit": "89a031a0f42eeff31c70dc598b398cbf31f1680f",
+      "licenseFiles": [
+        {
+          "path": "LICENSE-0BSD",
+          "sha256": "861399f8c21c042b110517e76dc6b63a2b334276c8cf17412fc3c8908ca8dc17"
+        },
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "8ada45cd9f843acf64e4722ae262c622a2b3b3007c7310ef36ac1061a30f6adb"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
+        }
+      ]
+    },
+    {
       "name": "aho-corasick",
       "version": "1.1.5",
       "direct": false,
@@ -725,6 +749,26 @@
       ]
     },
     {
+      "name": "crc32fast",
+      "version": "1.5.2",
+      "direct": false,
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/crc32fast/1.5.2/download",
+      "checksum": "01a7799fd6b852db0e61728dde9a204c423b44d689dbd432522543614b490e78",
+      "repository": "https://github.com/srijs/rust-crc32fast",
+      "commit": "7eb0b8a2c9b246d27dc4cb5a53d3fc3b43a4bb83",
+      "licenseFiles": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "c6596eb7be8581c18be736c846fb9173b69eccf6ef94c5135893ec56bd92ba08"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "61d383b05b87d78f94d2937e2580cce47226d17823c0430fbcad09596537efcf"
+        }
+      ]
+    },
+    {
       "name": "critical-section",
       "version": "1.2.0",
       "direct": false,
@@ -1313,6 +1357,26 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "ce592787ff2321feab698a4c612237f4378cc658ebb1d472913e5802cc47afb4"
+        }
+      ]
+    },
+    {
+      "name": "flate2",
+      "version": "1.1.11",
+      "direct": true,
+      "license": "MIT OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/flate2/1.1.11/download",
+      "checksum": "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4",
+      "repository": "https://github.com/rust-lang/flate2-rs",
+      "commit": "cd06529164c5447958f309e649ffe6c9d6329865",
+      "licenseFiles": [
+        {
+          "path": "LICENSE-APACHE",
+          "sha256": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2"
+        },
+        {
+          "path": "LICENSE-MIT",
+          "sha256": "025436edff4cfcdde17a5811fdea78892d8482efd1abdec5a17872d07a4f2112"
         }
       ]
     },
@@ -2257,6 +2321,34 @@
         {
           "path": "LICENSE.md",
           "sha256": "dbe1fff0fb1314b6af94f161511406275cf01c5a32441fbf24528a57a051d599"
+        }
+      ]
+    },
+    {
+      "name": "miniz_oxide",
+      "version": "0.9.1",
+      "direct": false,
+      "license": "MIT OR Zlib OR Apache-2.0",
+      "source": "https://crates.io/api/v1/crates/miniz_oxide/0.9.1/download",
+      "checksum": "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c",
+      "repository": "https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide",
+      "commit": "4e582392df3a739d2b0dfd2c537dc33e8942be38",
+      "licenseFiles": [
+        {
+          "path": "LICENSE",
+          "sha256": "4108245a1f2df9d4e94df8abed5b4ba0759bb2f9b40a6b939f1be141077ae50b"
+        },
+        {
+          "path": "LICENSE-APACHE.md",
+          "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594"
+        },
+        {
+          "path": "LICENSE-MIT.md",
+          "sha256": "799e9ca9d179295ef372f25d3769cdda7d25bb2668add6a6a1e22d1e4c678b8d"
+        },
+        {
+          "path": "LICENSE-ZLIB.md",
+          "sha256": "0a54e647fe54104658b5e563c04c6f9edf251710e47bce692e0bd990a4ddaa39"
         }
       ]
     },
@@ -3700,6 +3792,22 @@
         {
           "path": "LICENSE-MIT",
           "sha256": "503558bfefe66ca15e4e3f7955b3cb0ec87fd52f29bf24b336af7bd00e946d5c"
+        }
+      ]
+    },
+    {
+      "name": "simd-adler32",
+      "version": "0.3.10",
+      "direct": false,
+      "license": "MIT",
+      "source": "https://crates.io/api/v1/crates/simd-adler32/0.3.10/download",
+      "checksum": "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea",
+      "repository": "https://github.com/mcountryman/simd-adler32",
+      "commit": "d93164f98d7fe2daf883f2e1bec82778dd26199a",
+      "licenseFiles": [
+        {
+          "path": "LICENSE.md",
+          "sha256": "42a35170233e83e18856792e748de4c1ce4a63b2afce9a370c89ef3fe23f9f2d"
         }
       ]
     },
