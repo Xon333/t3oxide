@@ -30,6 +30,15 @@ and synthetic input. [Contract fixtures](rust-contracts.md#verification-fixtures
 
 ## Verification log
 
+- The heavy thread experiment passed `scripts/check-rust.sh`, `scripts/check.sh`
+  and `scripts/verify-e2e.sh` on macOS arm64. The gates passed 267 Rust tests,
+  299 Node tests, five Python tests and 36 SLT PTY scenarios.
+- The heavy loopback check paged through all 385 rows in both wire formats.
+  It compared activity generations and pending offers, then returned to Latest.
+  The PTY showed both offers. See [measurements](BENCHMARKS.md#heavy-thread-experiment).
+- The release PTY gate covers navigation, conversation and composer flows
+  (A1–A5, S1–S4). The request and lost-acknowledgement checks cover B1–B3 and
+  S5–S6, including exact recovery for Stop, approval and question responses.
 - Linux x86_64 passed the Rust and adapter checks under `t3-check`. Both Linux
   and macOS arm64 passed loopback verification, all 36 SLT PTY scenarios, and
   the release benchmark. See [the recorded measurements](BENCHMARKS.md).
