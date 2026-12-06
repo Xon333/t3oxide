@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { inflateSync } from 'node:zlib';
 import { run } from '../adapter/main.mjs';
 import { Rpc } from '../adapter/wire.mjs';
 import { LIMIT } from '../adapter/core.mjs';
@@ -95,6 +96,41 @@ test('run rejects requests until hello succeeds', async t => {
   await tick();
   assert.deepEqual(h.reply('after-hello').result,{threads:[]});
   assert.deepEqual(calls,['list']);
+});
+
+test('only an opted-in watch receives lossless compressed views and deltas', async t => {
+  const data = {revision:1,text:'fixture 日本語\n'.repeat(300)};
+  const h = await negotiatedSession(t, (_config, emit) => ({
+    cancelNavigation() {},
+    watch() { emit('view', data); return {watching:true}; },
+  }));
+  assert.equal(h.reply('hello').result.features.viewDeflate, true);
+  h.send('watch', 'plain');
+  await tick();
+  const plain = {v:1,environmentId:'env-a',event:'view',data};
+  assert.deepEqual(h.output.packets.find(p=>p.event==='view'), plain);
+
+  h.send('watch', 'compressed', {acceptViewDeflate:true});
+  await tick();
+  h.emit('delta', data);
+  h.emit('view', {revision:2});
+  h.emit('status', data);
+  await tick();
+  const [view, delta] = h.output.packets.filter(p=>p.viewDeflate);
+  for (const [packet, expected] of [[view, plain], [delta, {...plain,event:'delta'}]]) {
+    const raw = inflateSync(Buffer.from(packet.viewDeflate.body, 'base64'), {maxOutputLength:LIMIT.frame});
+    assert.equal(raw.length, packet.viewDeflate.bytes);
+    assert.equal(raw.toString(), JSON.stringify(expected)+'\n');
+    assert.ok(Buffer.byteLength(JSON.stringify(packet)+'\n') < raw.length);
+  }
+  assert.deepEqual(h.reply('compressed').result, {watching:true});
+  assert.deepEqual(h.output.packets.at(-2), {...plain,data:{revision:2}});
+  assert.deepEqual(h.output.packets.at(-1), {...plain,event:'status'});
+
+  const sent = h.output.packets.length;
+  h.emit('view', {text:'x'.repeat(LIMIT.frame)});
+  assert.equal(h.failures[0]?.code, 'too_large');
+  assert.equal(h.output.packets.length, sent);
 });
 
 test('run routes Stop around a stalled read, retaining protocol and operation IDs', async t => {
