@@ -39,11 +39,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.13'
       - name: Format, lint, document and test
@@ -54,7 +54,7 @@ jobs:
         run: |
           python -m pip install -r tests/requirements-pty.txt
           python tests/slt_terminal.py --binary dist/t3oxide
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: t3oxide-${{ runner.os }}-${{ runner.arch }}
           path: dist/
@@ -65,15 +65,15 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: '22'
       - name: Adapter and script checks
         run: bash scripts/check.sh
       - name: Archive exact source
         run: git archive --format=zip --prefix=t3oxide/ HEAD > /tmp/t3oxide-source.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: t3oxide-source
           path: /tmp/t3oxide-source.zip
