@@ -14,6 +14,12 @@ cover.
 | Adapter and docs | `scripts/check.sh` | Script syntax, Markdown links and publication checks, Node adapter tests and Python measurement tests. |
 | Release | `scripts/build-rust.sh` | Builds the locked release in `dist/`. |
 | SLT terminal | `uv run --no-project --with-requirements tests/requirements-pty.txt python tests/slt_terminal.py --binary dist/t3oxide` | Real PTY with the Node companion and synthetic T3 endpoints. Covers input routing, exact drafts, requests, Stop and recovery. |
+| End to end | `scripts/verify-e2e.sh` | Release startup, read-only CLI, native identity checks, loopback HTTP/WebSocket, SLT snapshots and updates, and existing recovery suites. |
+| Performance | `scripts/bench-baseline.sh` | Release and adapter bytes, cold and warm startup, and native update latency. See [benchmarks](BENCHMARKS.md). |
+
+Run the end-to-end gate and benchmark on Linux or macOS with Rust, Node and
+`uv`. Both scripts build the locked release and use temporary fixture state.
+Pass `--binary dist/t3oxide` to reuse a release built from the same revision.
 
 [GitHub Actions](../.github/workflows/rust.yml) runs the Rust, release and SLT
 gates on Linux and macOS. Run [doctor and the installed-host checks](../NATIVE.md#updates-and-verification-on-your-hosts)

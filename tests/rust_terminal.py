@@ -132,29 +132,35 @@ class Terminal:
             ready, _, _ = select.select([self.master], [], [], max(0, min(0.02, deadline - time.monotonic())))
             if not ready:
                 continue
-            try:
-                data = os.read(self.master, 1024 * 1024)
-            except OSError as error:
-                if error.errno == errno.EIO:
-                    return
-                raise
-            if not data:
+            if not self.read_output():
                 return
-            if self.first_output is None:
-                self.first_output = time.monotonic()
-            self.bytes += len(data)
-            self.raw.extend(data)
-            self.stream.feed(self.decoder.decode(data))
-            # Answer standard terminal capability queries for the Go baseline.
-            for query, response in [
-                (b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[?u", b"\x1b[?0u"),
-                (b"\x1b[>0c", b"\x1b[>0;276;0c"), (b"\x1b[>c", b"\x1b[>0;276;0c"),
-                (b"\x1b[c", b"\x1b[?1;2c"), (b"\x1b[0c", b"\x1b[?1;2c"),
-                (b"\x1b]10;?", b"\x1b]10;rgb:dddd/dddd/dddd\x1b\\"),
-                (b"\x1b]11;?", b"\x1b]11;rgb:1111/1111/1111\x1b\\"),
-            ]:
-                if query in data:
-                    os.write(self.master, response)
+
+    def read_output(self):
+        """Read a ready PTY once and feed the terminal emulator."""
+        try:
+            data = os.read(self.master, 1024 * 1024)
+        except OSError as error:
+            if error.errno == errno.EIO:
+                return False
+            raise
+        if not data:
+            return False
+        if self.first_output is None:
+            self.first_output = time.monotonic()
+        self.bytes += len(data)
+        self.raw.extend(data)
+        self.stream.feed(self.decoder.decode(data))
+        # Answer standard terminal capability queries for the Go baseline.
+        for query, response in [
+            (b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[?u", b"\x1b[?0u"),
+            (b"\x1b[>0c", b"\x1b[>0;276;0c"), (b"\x1b[>c", b"\x1b[>0;276;0c"),
+            (b"\x1b[c", b"\x1b[?1;2c"), (b"\x1b[0c", b"\x1b[?1;2c"),
+            (b"\x1b]10;?", b"\x1b]10;rgb:dddd/dddd/dddd\x1b\\"),
+            (b"\x1b]11;?", b"\x1b]11;rgb:1111/1111/1111\x1b\\"),
+        ]:
+            if query in data:
+                os.write(self.master, response)
+        return True
 
     def wait(self, text, timeout=8):
         deadline = time.monotonic() + timeout
