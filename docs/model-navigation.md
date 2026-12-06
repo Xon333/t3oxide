@@ -78,4 +78,4 @@ Contract pin: `pingdotgg/t3code` at `0e7346ccd9427c06161e222319e718e6bd70887f`.
 - [Client command construction](https://github.com/pingdotgg/t3code/blob/0e7346ccd9427c06161e222319e718e6bd70887f/packages/client-runtime/src/operations/commands.ts).
 - [Server dispatch behavior, including adopting an override](https://github.com/pingdotgg/t3code/blob/0e7346ccd9427c06161e222319e718e6bd70887f/apps/server/src/orchestration-v2/Orchestrator.ts#L5215-L5246).
 
-See the delivery `VERIFICATION.md` for executed checks and the pinned Go/UI build blocker. Existing installed-instance records are historical evidence, not acceptance of this upgrade on a live host.
+See [Rust verification](rust-verification.md) for the current checks and how to verify an installed client.

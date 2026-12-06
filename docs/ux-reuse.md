@@ -1,6 +1,6 @@
 # Keyboard, composer and picker reuse
 
-The 23 October 2026 pass keeps the pinned Go/Bubble Tea stack and T3 operation semantics. [Controls](../NATIVE-GO.md#controls) describe the current interface. These design rules apply throughout:
+The 23 October 2026 pass keeps the pinned Go/Bubble Tea stack and T3 operation semantics. See [shortcuts](shortcuts.md) for the current interface. These design rules guided the Go client.
 
 > Avoid unnecessary secondary labels and descriptions. Cut taglines, helper text and secondary labels. If a screen needs them to make sense, fix the layout.
 
@@ -49,7 +49,7 @@ Exact request values and authoritative IDs, generation/action/dialog correlation
 
 ## Verification boundary
 
-Behavioral regressions enter the top-level router and actual Bubble Tea program, including ordinary editor keys, palette reentry, completion/literal paths, exact recovered paste/send, immediate typing after an exact acknowledgment, compact filtered multiselect completion and complete error overlays. Config/client tests cover persistence and unchanged operation semantics. [Verification](verification.md) records actual source, native executable and installed-client evidence separately. No app latency, resource savings or novice usability claim follows from these changes.
+Behavioral regressions enter the top-level router and actual Bubble Tea program, including ordinary editor keys, palette reentry, completion/literal paths, exact recovered paste/send, immediate typing after an exact acknowledgment, compact filtered multiselect completion and complete error overlays. Config/client tests cover persistence and unchanged operation semantics. No app latency, resource savings or novice usability claim follows from these changes.
 
 ## Interaction correctness pass, 2026-10-24
 

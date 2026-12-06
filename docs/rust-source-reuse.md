@@ -2,11 +2,11 @@
 
 | Source and terms | Reuse |
 | --- | --- |
-| [Rex Server API](https://www.superlogical.com/rex/docs/automate/server-api), [Lua and actions](https://www.superlogical.com/rex/docs/customize/actions), [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) | Use native window, split, float, focus and status methods. Test against the advertised API on M1. |
+| [Rex Server API](https://www.superlogical.com/rex/docs/automate/server-api), [Lua and actions](https://www.superlogical.com/rex/docs/customize/actions), [OSC 7501](https://www.superlogical.com/rex/docs/build/program-status) | Use native window, split, float, focus and status methods. Test against the API advertised by the installed Rex instance. |
 | [Fleet Launcher](https://github.com/Xon333/fleet-terminal/pull/170), [terminal-browser Rex adapter](https://github.com/zenbu-labs/terminal-browser/blob/690f59f2d98cafc5f36f2c1db4c764a1b5f3aa39/pixel/packages/pixel/src/terminal/terminals/rex.ts) (MIT) | Adapt named workspace reuse, exact block targeting and direct process arguments. The Rex CLI is the boundary. |
 | [SLT 0.26.0](https://github.com/subinium/SuperLightTUI/tree/d4537d74f4b42188e06cb224fbfe7684397897fb) (MIT), [Ratatui 0.30.2](https://github.com/ratatui/ratatui/tree/v0.30.2) (MIT) | Use the existing loop, named focus, variable-height list, textarea and terminal output. Ratatui styles remain at the Markdown table boundary. |
 | [Codex OSS TUI](https://github.com/openai/codex/tree/83086188ae0614bd882818ff1aa23f3194962012/codex-rs/tui/src) (Apache-2.0) | Adapt `bottom_pane/list_selection_view.rs` result window and full-width selection. Use `chat_composer/footer_state.rs`, `wrapping.rs` and `chat_composer_history.rs` for contextual hints and input fixtures. |
-| [T3 Code](https://github.com/pingdotgg/t3code/tree/66cc44d75b95b76933443b6864054a5354d52c27) (MIT), [Fleet hub routing](https://github.com/Xon333/t3/blob/76cf2a2945c5cb97e80ea03d6ecd80e31d7032c1/workflows/lib/hub-routing.json) | Port native shelf order from `packages/client-runtime/src/state/threadSort.ts` and its Sidebar tests. Load Fleet's existing manifest at the configured local path. |
+| [T3 Code](https://github.com/pingdotgg/t3code/tree/66cc44d75b95b76933443b6864054a5354d52c27) (MIT) | Port native shelf order from `packages/client-runtime/src/state/threadSort.ts` and its Sidebar tests. Read the hub routing manifest from the configured path. |
 | [t1code](https://github.com/maria-rcks/t1code/blob/aeb4ce033e6e66f8c286734f5a5fba85f601c475/apps/tui/src/responsiveLayout.ts) (MIT) | Adapt sidebar visibility based on available conversation columns and size the composer for its pane. |
 | [Loupe v1.8.0](https://github.com/0xBreadguy/loupe/tree/d096962b51f859c55189e16b0a5a5da204e3385b) (MIT) | Adapt the formal-question distinction from `checks/fixtures/asks-counts.json` and use the low-noise Activity pattern. Read from the existing authenticated companion. |
 | [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark), [tui-markdown](https://github.com/joshka/tui-markdown), [nucleo-matcher](https://github.com/helix-editor/nucleo) | Retain the Markdown parser, table renderer and fuzzy matcher already in the lockfile. Cache parsed report blocks and measured items by source, item revision and geometry. |
@@ -17,7 +17,7 @@ provides per-source leases. Rex owns layout and status presentation.
 
 # Current SLT contract and reuse — 2026-11-04
 
-The revised owner contract supersedes the historical Ratatui direction below. Source integration reuses maintained Rust commit `58cb5f8b0dc4df27a2b414fa95903112a58783c8` and relevant later uncommitted UX behavior from the preserved recovery checkout. The bound dirty Go checkout and recovery source are not mutated.
+The current SLT client builds on the Rust transport, projection and adapter from commit `58cb5f8`. The Ratatui evaluation below records earlier design decisions.
 
 | Role | Pin / licence / API | Reuse and boundary |
 | --- | --- | --- |
