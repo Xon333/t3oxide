@@ -30,8 +30,9 @@ and synthetic input. [Contract fixtures](rust-contracts.md#verification-fixtures
 
 ## Verification log
 
-- The macOS arm64 release passed the loopback client and companion checks,
-  the 36 SLT PTY scenarios and the startup and update benchmark.
+- Linux x86_64 passed the Rust and adapter checks under `t3-check`. Both Linux
+  and macOS arm64 passed loopback verification, all 36 SLT PTY scenarios, and
+  the release benchmark. See [the recorded measurements](BENCHMARKS.md).
 - The public Markdown check verified 82 relative destinations across 28
   tracked Markdown files. `AGENTS.md` used 1,215 of its 1,536 bytes. The
   adapter check passed 299 Node tests and five Python tests.
