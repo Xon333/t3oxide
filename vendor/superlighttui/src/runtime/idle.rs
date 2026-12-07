@@ -17,8 +17,8 @@
 //!   output keeps changing. This settles state SLT applies one frame late
 //!   (focus moves, hover and scroll extents measured on the previous frame).
 //!
-//! When nothing is pending the loop keeps polling input at `tick_rate`, which
-//! costs one `poll(2)` per tick, but builds no frame and writes no bytes.
+//! The Unix async loop parks until input, a wake signal or a frame deadline.
+//! The synchronous loops still check input at `tick_rate`.
 
 use crate::clock::Instant;
 
@@ -145,11 +145,27 @@ pub(crate) fn idle_poll_wait(
     }
 }
 
-/// Whether a delayed frame request or a forced repaint is due now, so the
-/// async wait loop stops before the tick ends.
+/// Wait for the earliest frame deadline. A quiet async session has no timer.
 #[cfg(all(feature = "crossterm", feature = "async"))]
-pub(crate) fn frame_due(state: &FrameState, config: &RunConfig, now: Instant) -> bool {
-    !config.idle_redraw && (state.idle.forced || state.idle.deadline.is_some_and(|at| at <= now))
+pub(crate) fn async_idle_wait(
+    state: &FrameState,
+    config: &RunConfig,
+    tick_wait: std::time::Duration,
+    now: Instant,
+) -> Option<std::time::Duration> {
+    if config.idle_redraw {
+        return Some(tick_wait);
+    }
+    let idle = &state.idle;
+    if idle.forced {
+        return Some(std::time::Duration::ZERO);
+    }
+    let deadline = idle.deadline.map(|at| at.saturating_duration_since(now));
+    if idle.follow_up || idle.next_tick {
+        Some(deadline.map_or(tick_wait, |delay| delay.min(tick_wait)))
+    } else {
+        deadline
+    }
 }
 
 /// Record the next frame deadline at the end of a frame (frame kernel).

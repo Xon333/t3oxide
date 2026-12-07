@@ -7,6 +7,9 @@ mode=verify
 if [[ ${1:-} == --benchmark ]]; then
   mode=benchmark
   shift
+elif [[ ${1:-} == --idle ]]; then
+  mode=idle
+  shift
 fi
 case "$#" in
   0)
@@ -19,7 +22,7 @@ case "$#" in
     binary=$2
     ;;
   *)
-    printf 'Usage: %s [--binary FILE]\n' "$0" >&2
+    printf 'Usage: %s [--idle] [--binary FILE]\n' "$0" >&2
     exit 2
     ;;
 esac

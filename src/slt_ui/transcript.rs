@@ -586,7 +586,11 @@ pub(super) fn draw_transcript(
         }
     } else {
         state.pending_transcript_down = down_origin;
-        ctx.request_frame();
+        // A collapsed transcript cannot supply scroll feedback until resize.
+        // SLT's follow-up frame handles the first layout in that case.
+        if measured.is_none_or(|rect| rect.height > 1) {
+            ctx.request_frame();
+        }
     }
     state.cards.previous_widths = Some(widths);
     state.cards.previous_groups = rows.into_iter().map(|row| row.group).collect();

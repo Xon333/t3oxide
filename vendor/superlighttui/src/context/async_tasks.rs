@@ -3,8 +3,8 @@
 
 use std::any::Any;
 use std::marker::PhantomData;
-use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
+use std::task::Waker;
 
 /// Terminal outcome of an in-frame task.
 ///
@@ -48,13 +48,13 @@ struct TaskJoin {
 pub struct TaskHandle<T> {
     pub(crate) id: u64,
     cancel: Option<Sender<CancelMsg>>,
-    wake: Option<Arc<tokio::sync::Notify>>,
+    wake: Option<Waker>,
     cancellation_requested: bool,
     _marker: PhantomData<fn() -> T>,
 }
 
 impl<T> TaskHandle<T> {
-    fn new(id: u64, cancel: Sender<CancelMsg>, wake: Option<Arc<tokio::sync::Notify>>) -> Self {
+    fn new(id: u64, cancel: Sender<CancelMsg>, wake: Option<Waker>) -> Self {
         Self {
             id,
             cancel: Some(cancel),
@@ -83,7 +83,7 @@ impl<T> TaskHandle<T> {
                 retain_outcome: true,
             });
             if let Some(wake) = self.wake.as_ref() {
-                wake.notify_one();
+                wake.wake_by_ref();
             }
         }
     }
@@ -106,7 +106,7 @@ impl<T> Drop for TaskHandle<T> {
                 retain_outcome: false,
             });
             if let Some(wake) = self.wake.as_ref() {
-                wake.notify_one();
+                wake.wake_by_ref();
             }
         }
     }
@@ -125,9 +125,8 @@ pub(crate) struct AsyncTasks {
     result_rx: Option<Receiver<ResultMsg>>,
     cancel_tx: Option<Sender<CancelMsg>>,
     cancel_rx: Option<Receiver<CancelMsg>>,
-    /// Coalescing wake primitive for the owning render dispatcher. `Notify`
-    /// stores at most one permit, so completion bursts cannot grow a queue.
-    wake: Option<Arc<tokio::sync::Notify>>,
+    /// Wakes the owning render dispatcher on task completion or cancellation.
+    wake: Option<Waker>,
 }
 
 impl Drop for AsyncTasks {
@@ -147,7 +146,7 @@ impl AsyncTasks {
 
     /// Install the coalescing wake primitive used by the owning render loop.
     /// Task completion and handle cancellation each issue one notification.
-    pub(crate) fn set_waker(&mut self, wake: Arc<tokio::sync::Notify>) {
+    pub(crate) fn set_waker(&mut self, wake: Waker) {
         self.wake = Some(wake);
     }
 
@@ -200,7 +199,7 @@ impl AsyncTasks {
             };
             let _ = result_tx.send((id, outcome));
             if let Some(wake) = completion_wake {
-                wake.notify_one();
+                wake.wake_by_ref();
             }
         });
         self.joins.insert(
@@ -350,11 +349,22 @@ mod tests {
     async fn completion_and_cancellation_coalesce_wake_notifications() {
         let mut tasks = AsyncTasks::default();
         tasks.set_runtime(tokio::runtime::Handle::current());
-        let wake = Arc::new(tokio::sync::Notify::new());
-        tasks.set_waker(Arc::clone(&wake));
+        use std::{sync::Arc, task::Wake};
+
+        #[derive(Default)]
+        struct TestWake(tokio::sync::Notify);
+
+        impl Wake for TestWake {
+            fn wake(self: Arc<Self>) {
+                self.0.notify_one();
+            }
+        }
+
+        let wake = Arc::new(TestWake::default());
+        tasks.set_waker(Arc::clone(&wake).into());
 
         let handle = tasks.spawn(async { 1u8 });
-        tokio::time::timeout(Duration::from_secs(1), wake.notified())
+        tokio::time::timeout(Duration::from_secs(1), wake.0.notified())
             .await
             .expect("task completion should wake the dispatcher");
         assert_eq!(
@@ -366,7 +376,7 @@ mod tests {
             tokio::time::sleep(Duration::from_secs(60)).await;
         });
         cancelled.cancel();
-        tokio::time::timeout(Duration::from_secs(1), wake.notified())
+        tokio::time::timeout(Duration::from_secs(1), wake.0.notified())
             .await
             .expect("task cancellation should wake the dispatcher");
     }

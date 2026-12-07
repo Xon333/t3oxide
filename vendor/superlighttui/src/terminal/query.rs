@@ -73,6 +73,9 @@ pub(super) fn read_reply_from_fd<Fd: rustix::fd::AsFd>(
     let Ok(_nonblocking) = NonblockingFdGuard::new(fd) else {
         return Vec::new();
     };
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+    let mut ready = [PollFd::new(fd, PollFlags::IN)];
     let mut bytes = Vec::new();
     let mut byte = [0u8; 1];
     while Instant::now() < deadline && bytes.len() < 4096 {
@@ -86,7 +89,14 @@ pub(super) fn read_reply_from_fd<Fd: rustix::fd::AsFd>(
             }
             Err(rustix::io::Errno::AGAIN) => {
                 let remaining = deadline.saturating_duration_since(Instant::now());
-                std::thread::sleep(remaining.min(Duration::from_millis(1)));
+                let Ok(timeout) = Timespec::try_from(remaining) else {
+                    break;
+                };
+                match poll(&mut ready, Some(&timeout)) {
+                    Ok(0) => break,
+                    Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                    Err(_) => break,
+                }
             }
             Err(rustix::io::Errno::INTR) => {}
             Err(_) => break,

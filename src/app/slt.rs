@@ -313,17 +313,19 @@ impl App {
                     })?;
                 let sender = run.sender();
                 let quit_sender = sender.clone();
-                // This bridge reads only worker messages. SLT alone reads the terminal.
+                // Closing this channel releases the bridge when SLT finishes.
+                // A bridge blocked on a full SLT queue also sees the receiver close.
+                let (bridge_stop, stop) = bounded::<()>(0);
                 let bridge = thread::spawn(move || {
-                    while !sender.is_closed() {
-                        match rx.recv_timeout(Duration::from_millis(100)) {
-                            Ok(event) => {
+                    loop {
+                        crossbeam_channel::select_biased! {
+                            recv(stop) -> _ => break,
+                            recv(rx) -> event => {
+                                let Ok(event) = event else { break };
                                 if sender.blocking_send(event).is_err() {
                                     break;
                                 }
                             }
-                            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
-                            Err(crossbeam_channel::RecvTimeoutError::Disconnected) => break,
                         }
                     }
                 });
@@ -343,6 +345,7 @@ impl App {
                     joined.await
                 }
                 .map_err(std::io::Error::other);
+                drop(bridge_stop);
                 let _ = bridge.join();
                 result
             });

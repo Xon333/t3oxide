@@ -55,6 +55,12 @@ scheme checks.
 
 Patch `textarea-repeat-v1` accepts printable key repeats in a focused textarea. Command keys still require a press.
 
+The Unix async loop parks in SLT's existing Mio input poll. Tokio channel
+readiness, task completion, cancellation and terminal resume wake that poll.
+The frame scheduler supplies an optional timeout. Terminal startup queries
+use Rustix readiness with their existing deadline. The patches are in the
+runtime, event and terminal query modules and the async task registry.
+
 The transcript reuses SLT’s grapheme-aware word wrapping with per-run link
 metadata. The terminal writes OSC 8 links with ST terminators and uses standard
 SGR 4 for a straight underline. Inline action buttons share one keyboard,

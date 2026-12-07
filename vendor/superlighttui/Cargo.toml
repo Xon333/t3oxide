@@ -105,7 +105,7 @@ ratatui-core = { version = "0.1.2", optional = true, default-features = false, f
 # non-unix builds (Windows/WASM) never pull it.
 [target.'cfg(unix)'.dependencies]
 signal-hook = { version = "0.3", optional = true }
-rustix = { version = "1", features = ["fs", "stdio", "termios"], optional = true }
+rustix = { version = "1", features = ["event", "fs", "stdio", "termios"], optional = true }
 mio = { version = "1", features = ["os-poll", "os-ext"], optional = true }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]

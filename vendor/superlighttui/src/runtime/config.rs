@@ -790,9 +790,10 @@ impl RunConfig {
     /// and [`run_async_with`](crate::run_async_with) render only for input,
     /// resize, focus, async messages and task completions, a `SIGCONT`
     /// resume, a due frame request, and one follow-up frame after each of
-    /// these (more while the output keeps changing). An idle app then writes
-    /// no bytes and does no frame work; the loop still polls input every
-    /// `tick_rate`.
+    /// these (more while the output keeps changing). An idle app writes no
+    /// bytes and does no frame work. The Unix async loop parks until input,
+    /// another wake signal or a frame deadline. Synchronous loops keep their
+    /// input polling cadence.
     ///
     /// Built-in time-based features request their own frames: tween, spring,
     /// keyframe, sequence and stagger animations while running,

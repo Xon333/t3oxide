@@ -3,10 +3,12 @@
 use super::*;
 
 use std::io;
+use std::sync::Arc;
+use std::task::{Poll, Wake, Waker};
 use std::time::Duration;
 
 use crate::clock::Instant;
-use crate::{Color, ColorDepth, Context, Event, Terminal};
+use crate::{Color, ColorDepth, Context, Event, Terminal, event};
 
 /// Error returned when an asynchronous run loop is joined.
 #[cfg(all(feature = "crossterm", feature = "async"))]
@@ -43,7 +45,8 @@ impl std::error::Error for AsyncRunError {
 #[derive(Default)]
 pub(super) struct AsyncWake {
     generation: std::sync::atomic::AtomicU64,
-    notify: std::sync::Arc<tokio::sync::Notify>,
+    #[cfg(unix)]
+    input: std::sync::OnceLock<Arc<mio::Waker>>,
 }
 
 #[cfg(all(feature = "crossterm", feature = "async"))]
@@ -51,11 +54,24 @@ impl AsyncWake {
     fn notify(&self) {
         self.generation
             .fetch_add(1, std::sync::atomic::Ordering::Release);
-        self.notify.notify_one();
+        #[cfg(unix)]
+        if let Some(input) = self.input.get() {
+            let _ = input.wake();
+        }
     }
 
     pub(super) fn generation(&self) -> u64 {
         self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl Wake for AsyncWake {
+    fn wake(self: Arc<Self>) {
+        self.notify();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.notify();
     }
 }
 
@@ -392,6 +408,11 @@ fn run_async_loop_inner<M: Send + 'static>(
         color_depth,
     )?;
     term.apply_run_config(&config);
+    #[cfg(unix)]
+    let _ = wake.input.set(
+        event::reply::input_waker()
+            .ok_or_else(|| io::Error::other("terminal input has no waker"))?,
+    );
     if config.theme.bg != Color::Reset {
         term.theme_bg = Some(config.theme.bg);
     }
@@ -408,10 +429,11 @@ fn run_async_loop_inner<M: Send + 'static>(
     // Issue #234: inject the ambient runtime so `Context::spawn` works inside
     // the frame closure. Set once before the loop; round-tripped through
     // `Context` from here on (see `run_frame_kernel`).
-    state.async_tasks.set_runtime(runtime.clone());
-    state
-        .async_tasks
-        .set_waker(std::sync::Arc::clone(&wake.notify));
+    state.async_tasks.set_runtime(runtime);
+    let task_waker = Waker::from(Arc::clone(&wake));
+    state.async_tasks.set_waker(task_waker.clone());
+    let mut task_context = std::task::Context::from_waker(&task_waker);
+    let mut received = None;
     let mut input_disconnected = false;
     // Issue #490: a message, task completion or sender wake seen while
     // waiting; an idle-skipping loop renders a frame for it.
@@ -431,8 +453,12 @@ fn run_async_loop_inner<M: Send + 'static>(
         let (w, h) = term.size();
         if w > 0 && h > 0 {
             messages.clear();
-            input_disconnected |=
-                drain_async_messages(&mut rx, &mut messages, config.async_message_budget);
+            messages.extend(received.take());
+            let remaining_budget = config.async_message_budget.max(1) - messages.len();
+            if remaining_budget > 0 {
+                input_disconnected |=
+                    drain_async_messages(&mut rx, &mut messages, remaining_budget);
+            }
             if input_disconnected
                 && messages.is_empty()
                 && events.is_empty()
@@ -471,7 +497,7 @@ fn run_async_loop_inner<M: Send + 'static>(
                     break;
                 }
             }
-        } else if rx.is_closed() && rx.is_empty() {
+        } else if rx.is_closed() && rx.is_empty() && received.is_none() {
             break;
         }
 
@@ -483,69 +509,70 @@ fn run_async_loop_inner<M: Send + 'static>(
         let mut on_suspend = || Ok(());
 
         let wait_start = Instant::now();
-        let mut notified = false;
         loop {
             if cancel.load(std::sync::atomic::Ordering::Acquire) {
                 break 'app;
             }
-            // A normal channel close drains only already-received UI input.
-            // Keep polling terminal controls, but do not extend the drain with
-            // fresh typing after the sender has disconnected.
-            input_disconnected |= rx.is_closed() && rx.is_empty();
-            notified |= wake.generation() != observed_wake
-                || runtime.block_on(async {
-                    tokio::time::timeout(Duration::ZERO, wake.notify.notified())
-                        .await
-                        .is_ok()
-                });
-            let pending = async_work_pending(
-                term.size(),
-                !events.is_empty()
+            let (width, height) = term.size();
+            let visible = width > 0 && height > 0;
+            // Register for channel data and final sender closure, including
+            // calls made through AsyncSender's raw Tokio sender API.
+            if received.is_none() && !input_disconnected {
+                match rx.poll_recv(&mut task_context) {
+                    Poll::Ready(Some(message)) => received = Some(message),
+                    Poll::Ready(None) => input_disconnected = true,
+                    Poll::Pending => {}
+                }
+            }
+            #[cfg(unix)]
+            let resumed =
+                crate::terminal::NEEDS_FULL_REDRAW.load(std::sync::atomic::Ordering::Acquire);
+            #[cfg(not(unix))]
+            let resumed = false;
+            woken = wake.generation() != observed_wake;
+            let tick_wait = config.tick_rate.saturating_sub(wait_start.elapsed());
+            let remaining = if visible {
+                let pending = resumed
+                    || woken
+                    || !events.is_empty()
                     || !state.pending_input.is_empty()
-                    || frame_due(&state, &config, Instant::now()),
-                notified || !rx.is_empty() || rx.is_closed(),
-            );
-            let remaining = async_wait_remaining(
-                config.tick_rate,
-                wait_start.elapsed(),
-                config.max_fps,
-                idle_fps_elapsed(&state, &config, frame_start),
-                pending,
-            );
-            let wait = remaining.min(Duration::from_millis(4));
-            let wait = if term.size().0 == 0 || term.size().1 == 0 {
-                wait.max(Duration::from_millis(4))
+                    || received.is_some()
+                    || rx.is_closed();
+                let wait = async_idle_wait(&state, &config, tick_wait, Instant::now());
+                async_wait_remaining(
+                    wait,
+                    config.max_fps,
+                    idle_fps_elapsed(&state, &config, frame_start),
+                    pending,
+                )
+            } else if rx.is_closed() && rx.is_empty() && received.is_none() {
+                break 'app;
             } else {
-                wait
+                None
+            };
+            #[cfg(unix)]
+            let poll = || event::reply::poll_until_woken(remaining);
+            #[cfg(not(unix))]
+            let poll = || {
+                event::poll(
+                    remaining
+                        .unwrap_or(Duration::MAX)
+                        .min(Duration::from_millis(4)),
+                )
             };
             if !poll_events(
                 &mut events,
                 &mut state,
                 !input_disconnected,
-                wait,
+                poll,
                 &mut || term.handle_resize(),
                 InputPolicy::fullscreen(&config),
                 &mut on_suspend,
             )? {
                 break 'app;
             }
-            let pending = async_work_pending(
-                term.size(),
-                !events.is_empty()
-                    || !state.pending_input.is_empty()
-                    || frame_due(&state, &config, Instant::now()),
-                notified || !rx.is_empty() || rx.is_closed(),
-            );
-            if async_wait_remaining(
-                config.tick_rate,
-                wait_start.elapsed(),
-                config.max_fps,
-                idle_fps_elapsed(&state, &config, frame_start),
-                pending,
-            )
-            .is_zero()
-            {
-                woken = notified;
+            if remaining == Some(Duration::ZERO) {
+                woken |= wake.generation() != observed_wake;
                 break;
             }
         }
@@ -554,23 +581,17 @@ fn run_async_loop_inner<M: Send + 'static>(
     Ok(())
 }
 
-#[cfg(all(feature = "crossterm", feature = "async"))]
-pub(super) fn async_work_pending(size: (u32, u32), events: bool, messages: bool) -> bool {
-    size.0 > 0 && size.1 > 0 && (events || messages)
-}
-
-#[cfg(all(feature = "crossterm", feature = "async"))]
 pub(super) fn async_wait_remaining(
-    tick_rate: Duration,
-    idle_elapsed: Duration,
+    frame_wait: Option<Duration>,
     max_fps: Option<u32>,
     loop_elapsed: Duration,
     pending: bool,
-) -> Duration {
+) -> Option<Duration> {
     let cap = fps_sleep_duration(max_fps, loop_elapsed).unwrap_or(Duration::ZERO);
-    if pending {
-        cap
+    let wait = if pending {
+        Some(Duration::ZERO)
     } else {
-        cap.max(tick_rate.saturating_sub(idle_elapsed))
-    }
+        frame_wait
+    };
+    wait.map(|wait| wait.max(cap))
 }

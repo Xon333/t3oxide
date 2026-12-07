@@ -143,6 +143,88 @@ async def run_terminal(binary, config, fixture_state, item, broadcast, updates):
     }, latencies
 
 
+def context_switches(pid):
+    tasks = list(Path(f"/proc/{pid}/task").iterdir())
+    counts = {}
+    children = set()
+    for task in tasks:
+        status = dict(line.split(":", 1) for line in (task / "status").read_text().splitlines())
+        counts[int(task.name)] = tuple(int(status[key]) for key in (
+            "voluntary_ctxt_switches", "nonvoluntary_ctxt_switches"
+        ))
+        children.update(map(int, (task / "children").read_text().split()))
+    return counts, children
+
+
+def idle_delta(before, after):
+    assert before.keys() == after.keys(), "Threads changed during the idle window"
+    return dict(zip(("voluntary", "involuntary"),
+                    (sum(after[tid][index] - counts[index] for tid, counts in before.items())
+                     for index in range(2))))
+
+
+async def idle_check(binary, host, fixture_state, item, broadcast, *, enforce):
+    subscribed = asyncio.get_running_loop().create_future()
+    fixture_state["subscription_ready"] = subscribed
+    config = client_profile(host, host.parent / "idle")
+    state = config.parent / "rust-state.json"
+    terminal = Terminal(binary, config, state, columns=100, rows=32)
+    loop = asyncio.get_running_loop()
+    try:
+        await wait_screen(terminal, "Fixture response")
+        await asyncio.wait_for(subscribed, timeout=8)
+
+        loop.add_reader(terminal.master, terminal.read_output)
+        try:
+            # Let the initial ACK, layout follow-up, and startup data settle.
+            await asyncio.sleep(0.5)
+            output_before = terminal.bytes
+            if sys.platform == "linux":
+                pid = terminal.process.pid
+                before, children = context_switches(pid)
+                assert children, "The real companion did not stay connected"
+                companion_before = {child: context_switches(child)[0] for child in children}
+                start = time.monotonic()
+            await asyncio.sleep(5)
+            if sys.platform == "linux":
+                elapsed = time.monotonic() - start
+                after, live_children = context_switches(pid)
+                assert live_children == children, "Companions changed during the idle window"
+                client = idle_delta(before, after)
+                companions = [idle_delta(counts, context_switches(child)[0])
+                              for child, counts in companion_before.items()]
+                result = {
+                    "seconds": round(elapsed, 6),
+                    "client": client,
+                    "companions": {key: sum(delta[key] for delta in companions) for key in client},
+                    "client_switches_per_second": round(sum(client.values()) / elapsed, 3),
+                    "pty_bytes": terminal.bytes - output_before,
+                }
+                print(json.dumps(result), flush=True)
+                if enforce:
+                    assert sum(client.values()) / elapsed < 25, result
+            if enforce:
+                assert terminal.bytes == output_before, "The idle terminal wrote output"
+        finally:
+            loop.remove_reader(terminal.master)
+
+        # A parked loop must still wake for native data and terminal input.
+        item["text"] = "Update after idle"
+        await broadcast("turn-item.updated", item)
+        await wait_screen(terminal, "Update after idle")
+        draft = "draft after idle"
+        os.write(terminal.master, draft.encode())
+        await wait_screen(terminal, draft)
+        # Observe the debounce before exit can flush the draft itself.
+        deadline = time.monotonic() + 2
+        while not state.exists() or draft not in state.read_text():
+            assert time.monotonic() < deadline, "Draft deadline did not wake the idle loop"
+            await asyncio.sleep(0.025)
+    finally:
+        exit_code = terminal.close()
+    assert exit_code == 0, f"Client failed to exit cleanly\n{terminal.text}"
+
+
 def summarize(samples):
     ordered = sorted(samples)
     return {
@@ -209,7 +291,7 @@ def isolated_environment(home):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=["verify", "benchmark"])
+    parser.add_argument("mode", choices=["verify", "benchmark", "idle"])
     parser.add_argument("binary", type=Path)
     args = parser.parse_args()
     binary = args.binary.resolve(strict=True)
@@ -227,13 +309,21 @@ def main():
         await run_terminal(binary, config, state, item, broadcast, 1)
         assert state["acks"] > 0 and state["effects"] == 0, state
 
+    async def idle(host, state, projection, broadcast):
+        await idle_check(binary, host, state, projection["visibleTurnItems"][0]["item"],
+                         broadcast, enforce=args.mode == "verify")
+
     with tempfile.TemporaryDirectory(prefix="t3oxide-e2e-") as directory:
         isolated_environment(Path(directory))
+        if args.mode == "idle":
+            asyncio.run(loopback_fixture.run_fixture(idle, idle=True))
+            return
         result = asyncio.run(loopback_fixture.run_fixture(exercise))
         if args.mode == "benchmark":
             print(json.dumps(result, indent=2))
         else:
             print("Release startup, headless reads, identity rejection, and PTY snapshot/delta passed.", flush=True)
+            asyncio.run(loopback_fixture.run_fixture(idle, idle=True))
             asyncio.run(loopback_fixture.run_fixture())
             subprocess.run([sys.executable, "-B", ROOT / "tests/slt_terminal.py",
                             "--binary", binary], check=True)

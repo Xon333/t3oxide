@@ -61,6 +61,9 @@ pub(super) fn install_suspend_handler(
                     }
                     SIGCONT if !has_terminal => {
                         terminal::resume_from_shell(&snapshot);
+                        if let Some(waker) = crate::event::reply::input_waker() {
+                            let _ = waker.wake();
+                        }
                         has_terminal = true;
                     }
                     // Repeated SIGTSTP/SIGCONT or out-of-order delivery is a

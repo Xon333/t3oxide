@@ -618,6 +618,24 @@ fn decode_sequence(bytes: &[u8]) -> Option<Event> {
 }
 
 pub(crate) fn poll(timeout: Duration) -> io::Result<bool> {
+    poll_inner(
+        Some(timeout),
+        #[cfg(unix)]
+        false,
+    )
+}
+
+#[cfg(all(unix, feature = "async"))]
+pub(crate) fn poll_until_woken(timeout: Option<Duration>) -> io::Result<bool> {
+    poll_inner(timeout, true)
+}
+
+#[cfg(unix)]
+pub(crate) fn input_waker() -> Option<std::sync::Arc<mio::Waker>> {
+    super::native::waker()
+}
+
+fn poll_inner(timeout: Option<Duration>, #[cfg(unix)] interruptible: bool) -> io::Result<bool> {
     #[cfg(unix)]
     super::native::check_failure()?;
     let mut replay = REPLAY
@@ -631,7 +649,9 @@ pub(crate) fn poll(timeout: Duration) -> io::Result<bool> {
         {
             let prefix = replay.bytes.clone();
             let incoming = crate::terminal::read_pending_input(
-                timeout.min(Duration::from_millis(25)),
+                timeout
+                    .unwrap_or(Duration::MAX)
+                    .min(Duration::from_millis(25)),
                 |bytes| {
                     let mut probe = Replay {
                         bytes: prefix.clone(),
@@ -645,7 +665,7 @@ pub(crate) fn poll(timeout: Duration) -> io::Result<bool> {
             );
             replay.bytes.extend_from_slice(&incoming);
         }
-        replay.decode(!timeout.is_zero());
+        replay.decode(timeout != Some(Duration::ZERO));
         if !replay.events.is_empty() {
             return Ok(true);
         }
@@ -657,9 +677,9 @@ pub(crate) fn poll(timeout: Duration) -> io::Result<bool> {
     replay.native_owned = true;
     drop(replay);
     #[cfg(unix)]
-    return super::native::poll(timeout);
+    return super::native::poll_until(timeout, interruptible);
     #[cfg(not(unix))]
-    crossterm::event::poll(timeout)
+    crossterm::event::poll(timeout.expect("crossterm requires a timeout"))
 }
 
 pub(crate) fn read() -> io::Result<Event> {
