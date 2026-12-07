@@ -582,16 +582,23 @@ impl App {
         &mut self,
         child: &mut std::process::Child,
     ) -> Result<std::process::ExitStatus> {
-        loop {
-            if let Some(status) = child.try_wait()? {
-                return Ok(status);
+        thread::scope(|scope| {
+            let (done, status) = bounded(1);
+            scope.spawn(move || {
+                let _ = done.send(child.wait());
+            });
+            loop {
+                crossbeam_channel::select_biased! {
+                    recv(status) -> result => return Ok(result??),
+                    recv(self.rx) -> event => {
+                        let Ok(event) = event else { return Ok(status.recv()??) };
+                        if let Err(error) = self.handle(event) {
+                            self.error(error);
+                        }
+                    }
+                }
             }
-            if let Ok(event) = self.rx.recv_timeout(Duration::from_millis(50))
-                && let Err(e) = self.handle(event)
-            {
-                self.error(e);
-            }
-        }
+        })
     }
 
     fn external_editor(&mut self) -> Result<()> {

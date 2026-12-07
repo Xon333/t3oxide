@@ -448,7 +448,9 @@ pub fn draw(
                         &mut actions,
                     )
                 });
-                ctx.focus_by_name("navigator");
+                if ctx.focused_name() != Some("navigator") {
+                    ctx.focus_by_name("navigator");
+                }
             });
         } else if state.details_open {
             ctx.modal(|ctx| {

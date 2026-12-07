@@ -1529,9 +1529,9 @@ impl Context {
     /// until `delay` after this frame started instead of rendering on the
     /// next tick: a clock that changes once a second requests
     /// `Duration::from_secs(1)` and costs one frame per second. Several
-    /// requests in one frame keep the earliest. Precision is bounded by the
-    /// input poll: the frame starts no later than the next `tick_rate`
-    /// boundary after the deadline.
+    /// requests in one frame keep the earliest. Unix async loops wait for the
+    /// deadline directly, subject to the frame-rate cap. Other loops check
+    /// deadlines during their input polling cadence.
     ///
     /// # Example
     ///

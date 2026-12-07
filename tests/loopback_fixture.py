@@ -20,7 +20,7 @@ def row(name, text):
                      'text': text, 'messageId': 'msg-' + name, 'streaming': False}}
 
 
-async def run_fixture(exercise=None):
+async def run_fixture(exercise=None, *, idle=False):
     state = {'sequence': 10, 'effects': 0, 'held': False, 'receipts': {}, 'sockets': {}, 'acks': 0, 'commands': {}, 'dispatches': 0}
     question = {'id': 'approval', 'threadId': 'thread-a', 'type': 'approval_request',
                 'requestId': 'request-a', 'requestKind': 'command', 'prompt': 'Approve fixture?',
@@ -33,6 +33,11 @@ async def run_fixture(exercise=None):
     stamp = '2026-11-30T00:00:00.000Z'
     root = dict(projection['thread'], status='running', latestRunId='run-a', activeRunId='run-a',
                 lineage={'rootThreadId': 'thread-a', 'parentThreadId': None, 'relationshipToParent': None})
+    if idle:
+        root.update(status='completed', activeRunId=None)
+        projection['runs'][0]['status'] = 'completed'
+        projection['turnItems'].clear()
+        projection['runtimeRequests'].clear()
     child = dict(root, id='idle-pin', title='Idle child pin', status='completed',
                  activeRunId=None, latestRunId='child-run', settledOverride='settled', updatedAt=stamp,
                  lineage={'rootThreadId': 'thread-a', 'parentThreadId': 'thread-a', 'relationshipToParent': 'subagent'},

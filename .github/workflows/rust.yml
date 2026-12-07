@@ -50,10 +50,10 @@ jobs:
         run: bash scripts/check-rust.sh
       - name: Build release
         run: bash scripts/build-rust.sh
-      - name: Exercise the release through a synthetic terminal
+      - name: Verify the release through loopback T3 and a PTY
         run: |
-          python -m pip install -r tests/requirements-pty.txt
-          python tests/slt_terminal.py --binary dist/t3oxide
+          python -m pip install -r tests/requirements-e2e.txt
+          python -B tests/e2e.py verify dist/t3oxide
       - uses: actions/upload-artifact@v6
         with:
           name: t3oxide-${{ runner.os }}-${{ runner.arch }}

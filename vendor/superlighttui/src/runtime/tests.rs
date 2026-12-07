@@ -12,31 +12,24 @@ static PANIC_HOOK_TEST_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(feature = "async")]
 #[test]
-fn zero_geometry_retained_events_do_not_schedule_immediate_frames() {
-    assert!(!async_work_pending((0, 24), true, true));
-    assert!(!async_work_pending((80, 0), true, true));
-    assert!(async_work_pending((80, 24), true, false));
-    assert!(async_work_pending((80, 24), false, true));
-    assert!(!async_work_pending((80, 24), false, false));
+fn quiet_async_wait_has_no_fps_timer_and_respects_frame_deadlines() {
+    let delay = Duration::from_secs(1);
+    let elapsed = Duration::from_millis(20);
     assert_eq!(
-        async_wait_remaining(
-            Duration::from_secs(1),
-            Duration::ZERO,
-            None,
-            Duration::ZERO,
-            false
-        ),
-        Duration::from_secs(1),
+        async_wait_remaining(None, Some(60), Duration::ZERO, false),
+        None
     );
     assert_eq!(
-        async_wait_remaining(
-            Duration::from_secs(1),
-            Duration::ZERO,
-            None,
-            Duration::ZERO,
-            true
-        ),
-        Duration::ZERO,
+        async_wait_remaining(Some(delay), Some(60), elapsed, false),
+        Some(delay)
+    );
+    assert_eq!(
+        async_wait_remaining(Some(delay), Some(60), elapsed, true),
+        Some(Duration::ZERO)
+    );
+    assert!(
+        async_wait_remaining(None, Some(60), Duration::ZERO, true)
+            .is_some_and(|wait| !wait.is_zero() && wait < delay)
     );
 }
 

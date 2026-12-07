@@ -19,7 +19,7 @@ mod lifecycle_tests;
 
 const INPUT: Token = Token(0);
 const RESIZE: Token = Token(1);
-const CANCEL: Token = Token(2);
+const WAKE_TOKEN: Token = Token(2);
 const READ_BYTES: usize = 1024;
 const MAX_SEQUENCE_BYTES: usize = 4096;
 const MAX_PASTE_BYTES: usize = 4 * 1024 * 1024;
@@ -247,7 +247,7 @@ impl InputSource {
             RESIZE,
             Interest::READABLE,
         )?;
-        let waker = Arc::new(Waker::new(poller.registry(), CANCEL)?);
+        let waker = Arc::new(Waker::new(poller.registry(), WAKE_TOKEN)?);
         let resize_handler =
             signal_hook::low_level::pipe::register(signal_hook::consts::SIGWINCH, resize_tx)?;
         Ok(Self {
@@ -266,7 +266,7 @@ impl InputSource {
         })
     }
 
-    fn pump(&mut self, timeout: Option<Duration>, read_input: bool) -> io::Result<()> {
+    fn pump(&mut self, timeout: Option<Duration>, read_input: bool) -> io::Result<bool> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(cancelled());
         }
@@ -277,10 +277,12 @@ impl InputSource {
         if self.cancelled.load(Ordering::Acquire) {
             return Err(cancelled());
         }
+        let mut woken = false;
         for event in self.ready_events.iter() {
             match event.token() {
                 INPUT => self.readable = true,
                 RESIZE => self.resize_readable = true,
+                WAKE_TOKEN => woken = true,
                 _ => {}
             }
         }
@@ -312,10 +314,14 @@ impl InputSource {
             // buffer. Only WouldBlock consumes the edge; the next call can
             // resume without either waiting for a new edge or blocking on read.
         }
-        Ok(())
+        Ok(woken)
     }
 
     fn poll(&mut self, timeout: Option<Duration>) -> io::Result<bool> {
+        self.poll_until(timeout, false)
+    }
+
+    fn poll_until(&mut self, timeout: Option<Duration>, interruptible: bool) -> io::Result<bool> {
         let start = Instant::now();
         loop {
             if self.cancelled.load(Ordering::Acquire) {
@@ -328,12 +334,15 @@ impl InputSource {
             } else {
                 remaining
             };
-            match self.pump(wait, !cached) {
+            let woken = match self.pump(wait, !cached) {
                 Err(error)
                     if error.kind() == io::ErrorKind::Interrupted
-                        && !self.cancelled.load(Ordering::Acquire) => {}
+                        && !self.cancelled.load(Ordering::Acquire) =>
+                {
+                    false
+                }
                 result => result?,
-            }
+            };
             if !self.parser.events.is_empty() {
                 return Ok(true);
             }
@@ -343,7 +352,7 @@ impl InputSource {
                     "terminal input closed",
                 ));
             }
-            if timeout.is_some_and(|wait| start.elapsed() >= wait) {
+            if (interruptible && woken) || timeout.is_some_and(|wait| start.elapsed() >= wait) {
                 return Ok(false);
             }
         }
@@ -391,7 +400,9 @@ impl InputSource {
                 Err(error)
                     if error.kind() == io::ErrorKind::Interrupted
                         && !self.cancelled.load(Ordering::Acquire) => {}
-                result => result?,
+                result => {
+                    result?;
+                }
             }
             if self.eof {
                 return Err(io::Error::new(
@@ -452,11 +463,20 @@ fn with_source<T>(
     result
 }
 
-pub(super) fn poll(timeout: Duration) -> io::Result<bool> {
+pub(super) fn poll_until(timeout: Option<Duration>, interruptible: bool) -> io::Result<bool> {
     let generation = GENERATION.load(Ordering::Acquire);
-    let result = with_source(generation, |source| source.poll(Some(timeout)));
+    let result = with_source(generation, |source| {
+        source.poll_until(timeout, interruptible)
+    });
     POLL_GENERATION.with(|previous| previous.set(matches!(result, Ok(true)).then_some(generation)));
     result
+}
+
+pub(super) fn waker() -> Option<Arc<Waker>> {
+    WAKE.lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+        .map(|entry| Arc::clone(&entry.waker))
 }
 
 pub(super) fn read() -> io::Result<Event> {
@@ -518,6 +538,18 @@ mod tests {
 
     fn character(c: char) -> Event {
         Event::Key(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn dispatcher_wake_interrupts_an_unlimited_input_wait() {
+        let (mut source, mut writer) = pair();
+        source.waker.wake().unwrap();
+        assert!(!source.poll_until(None, true).unwrap());
+
+        writer.write_all(b"x").unwrap();
+        source.waker.wake().unwrap();
+        assert!(source.poll_until(None, true).unwrap());
+        assert_eq!(source.read().unwrap(), character('x'));
     }
 
     #[test]

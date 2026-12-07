@@ -228,7 +228,7 @@ fn run_with_inner(config: RunConfig, mut f: impl FnMut(&mut Context)) -> io::Res
             &mut events,
             &mut state,
             true,
-            input_wait,
+            || event::poll(input_wait),
             &mut || term.handle_resize(),
             InputPolicy::fullscreen(&config),
             &mut on_suspend,
@@ -425,7 +425,7 @@ fn run_inline_with_inner(
             &mut events,
             &mut state,
             true,
-            input_wait,
+            || event::poll(input_wait),
             &mut || term.handle_resize(),
             InputPolicy::inline(&config),
             &mut on_suspend,
@@ -569,7 +569,7 @@ fn run_static_with_inner(
             &mut events,
             &mut state,
             true,
-            input_wait,
+            || event::poll(input_wait),
             &mut || term.handle_resize(),
             InputPolicy::inline(&config),
             &mut on_suspend,
@@ -723,7 +723,7 @@ pub(super) fn poll_events(
     events: &mut Vec<Event>,
     state: &mut FrameState,
     accept_input: bool,
-    tick_rate: Duration,
+    poll: impl FnOnce() -> io::Result<bool>,
     on_resize: &mut impl FnMut() -> io::Result<()>,
     policy: InputPolicy,
     on_suspend: &mut impl FnMut() -> io::Result<()>,
@@ -742,7 +742,7 @@ pub(super) fn poll_events(
         *has_resize |= matches!(ev, Event::Resize(_, _));
     }
 
-    if event::poll(tick_rate)? {
+    if poll()? {
         let raw = event::read()?;
         let mut raw_events = 1;
         if let Some(ev) = event::from_crossterm(raw) {
