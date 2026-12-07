@@ -14,6 +14,13 @@ cover.
 | Adapter and docs | `scripts/check.sh` | Script syntax, Markdown links and publication checks, Node adapter tests and Python measurement tests. |
 | Release | `scripts/build-rust.sh` | Builds the locked release in `dist/`. |
 | SLT terminal | `uv run --no-project --with-requirements tests/requirements-pty.txt python tests/slt_terminal.py --binary dist/t3oxide` | Real PTY with the Node companion and synthetic T3 endpoints. Covers input routing, exact drafts, requests, Stop and recovery. |
+| End to end | `scripts/verify-e2e.sh` | Release startup, read-only CLI, native identity checks, loopback HTTP/WebSocket, SLT snapshots and updates, and existing recovery suites. |
+| Performance | `scripts/bench-baseline.sh` | Release and adapter bytes, cold and warm startup, and native update latency. See [benchmarks](BENCHMARKS.md). |
+
+Run the end-to-end gate and benchmark on Linux or macOS with Rust, Node and
+`uv`. Both scripts build the locked release and use temporary fixture state.
+Pass `--binary dist/t3oxide` to reuse a release built from the same revision.
+T3 exposes both scripts as manual actions in [t3.json](../t3.json).
 
 [GitHub Actions](../.github/workflows/rust.yml) runs the Rust, release and SLT
 gates on Linux and macOS. Run [doctor and the installed-host checks](../NATIVE.md#updates-and-verification-on-your-hosts)
@@ -33,6 +40,15 @@ and synthetic input. [Contract fixtures](rust-contracts.md#verification-fixtures
   matched all 385 history rows in both modes.
 - The release passed 36 SLT PTY scenarios covering navigation, composer
   input, native requests, Stop and recovery (A1–A5, B1–B3, S1–S6).
+- After rebasing onto the test audit, `NO_COLOR=1 scripts/verify-e2e.sh` passed
+  on macOS arm64. The run covered release startup, headless reads, identity
+  rejection, loopback recovery, and all 36 SLT PTY checks. Both check scripts
+  also passed.
+- Linux x86_64 passed the Rust and adapter checks under `t3-check`. Both Linux
+  and macOS arm64 passed loopback verification, all 36 SLT PTY scenarios, and
+  the release benchmark. See [the recorded measurements](BENCHMARKS.md).
+- After rebasing onto the negotiated zlib change, `scripts/verify-e2e.sh`
+  passed under `t3-check` on Linux x86_64, including all 36 SLT PTY checks.
 - The history audit removed or consolidated seven Rust tests and added three.
   On Apple silicon, `cargo test --workspace --locked` went from 268 to 264
   registered tests. Median time across three warm runs went from 6.30 s to
