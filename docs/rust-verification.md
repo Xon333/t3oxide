@@ -47,6 +47,11 @@ and synthetic input. [Contract fixtures](rust-contracts.md#verification-fixtures
   client recorded zero for both counters in 10.002296 s. The sample reads
   `proc_pid_rusage(RUSAGE_INFO_V0)` for the client process.
 
+- Compact Browse passed `scripts/check.sh`, Rust formatting, the loopback
+  fixture and the SLT Browse and launcher fixtures on macOS arm64. The
+  Linux adapter, navigation and installer checks passed. A separate client
+  reached both hosts from the launcher. Read-only comparisons found no lost
+  active work or requests. Each host returned an omitted idle child on demand.
 - Negotiated zlib passed workspace formatting, strict Clippy and locked tests
   on macOS arm64. The Rust suite passed 264 tests with two AppKit tests ignored.
   The adapter passed 300 Node tests and five Python tests.

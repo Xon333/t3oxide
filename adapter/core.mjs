@@ -76,7 +76,7 @@ export const navigationPinned = t => Array.isArray(t.tags) && t.tags.includes(NA
 
 export const SOURCE = '0e7346ccd9427c06161e222319e718e6bd70887f';
 export const LIMIT = Object.freeze({ frame: 384 * 1024, input: 96 * 1024,
-  upstream: 16 * 1024 * 1024, text: 24 * 1024, view: 144 * 1024,
+  upstream: 16 * 1024 * 1024, shell: 32 * 1024 * 1024, text: 24 * 1024, view: 144 * 1024,
   items: 80, latestItems: 24, latestView: 48 * 1024, threads: 200, prompt: 64 * 1024 });
 export class Fault extends Error {
   constructor(code, message, uncertain = false) { super(message); this.code = code; this.uncertain = uncertain; }

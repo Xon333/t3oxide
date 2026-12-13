@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { threadList } from '../adapter/navigation.mjs';
 import { T3 } from '../adapter/t3.mjs';
+import { LIMIT } from '../adapter/core.mjs';
 
 const stamp = '2026-11-02T12:00:00Z';
 const thread = (id, title, relationshipToParent = null, status = 'completed') => ({
@@ -74,6 +75,118 @@ test('inclusive list negotiates capability and reads shell only, without a trans
   } finally { backend.close(); }
 });
 
+test('compact Browse preserves revisions, lineage, old pins, requests and continuation', async t => {
+  const rows = [
+    { id:'parent', projectId:'project', title:'Parent', createdAt:stamp },
+    { id:'pin', projectId:'project', title:'Pinned', createdAt:stamp, pinnedAt:stamp },
+    { id:'child', projectId:'project', title:'Child', createdAt:stamp, status:'running',
+      activeRunId:'run', activityRunStatus:'running', pendingRuntimeRequest:{id:'req', kind:'approval'},
+      lineage:{relationshipToParent:'subagent',parentThreadId:'parent',rootThreadId:'parent'} },
+    { id:'old', projectId:'project', title:'Old', createdAt:stamp, settledOverride:'settled',
+      settledAt:'2026-11-03T12:00:00Z' },
+  ];
+  const plain = { projects:shell.projects, threads:rows.map(row => ({
+    status:'idle', activityRunStatus:null, updatedAt:row.settledAt ?? stamp,
+    lineage:{rootThreadId:row.id,parentThreadId:null,relationshipToParent:null}, ...row,
+  })) };
+  const backend = new T3({environmentId:'env'}, () => {});
+  t.after(() => backend.close());
+  backend.descriptor = {capabilities:{shellThreadFamilies:true}};
+  let response = {compactShell:true, threads:rows, projects:shell.projects};
+  backend.http = async path => {
+    assert.equal(path, '/api/orchestration/shell?compactShell=1');
+    return structuredClone(response);
+  };
+  const options = {browsePriority:true, lifecycle:'all', includeChildren:true, limit:2};
+  for (const cursor of [0,2]) {
+    const actual = await backend.list('', {...options,cursor});
+    const expected = threadList(plain, '', {...options,cursor,activeOnly:true});
+    assert.deepEqual(actual.threads, expected.threads);
+    assert.equal(actual.nextCursor, expected.nextCursor);
+    assert.equal(actual.matched, 4);
+  }
+  response = {compactShell:true};
+  assert.deepEqual((await backend.list()).threads, []);
+  response = {compactShell:true, ids:['unexpected']};
+  await assert.rejects(backend.list(), {code:'incompatible'});
+  response = {threads:[{id:'legacy',title:'Unknown'}], projects:[]};
+  const legacy = await backend.list();
+  assert.equal(legacy.threads[0].threadType, 'unknown');
+  assert.equal(legacy.threads[0].inbox, undefined);
+});
+
+test('Browse and doctor request live children and cap settled delegates before paging', async t => {
+  const now = Date.parse('2026-12-10T12:00:00Z');
+  t.mock.method(Date, 'now', () => now);
+  const week = 7 * 86400000;
+  const settled = (id, age) => ({...thread(id,id), settledOverride:'settled',
+    delegatedFrom:{environmentId:'peer', threadId:'root'}, settledAt:new Date(now - age).toISOString()});
+  const rows = [...shell.threads, settled('boundary',week), settled('expired',week+1),
+    {...settled('undated',week+1),settledAt:null},
+    {...settled('approval',week+1),pendingRuntimeRequest:{id:'req',kind:'approval'}},
+    {...settled('busy',week+1),activityRunStatus:'running',activeRunId:'run'},
+    {...settled('waiting',week+1),pendingBackgroundTasks:[{kind:'subagent'}]}];
+  const backend = new T3({environmentId:'env'}, () => {});
+  t.after(() => backend.close());
+  const full = '/api/orchestration/shell?compactShell=1';
+  const live = full + '&omitIdleSubagents=1';
+  const recent = live + '&omitOlderSettled=1';
+  backend.descriptor = {capabilities:{shellThreadFamilies:true,shellOlderSettled:true}};
+  let path;
+  backend.http = async url => {
+    path = url;
+    return {compactShell:true, projects:shell.projects,
+      threads:structuredClone(rows.filter(row => url === full || row.id !== 'hidden'))};
+  };
+  const options = {browsePriority:true, dashboardPriority:true, lifecycle:'all', includeChildren:true, limit:4};
+  const first = await backend.list('',options);
+  assert.equal(path,recent);
+  const second = await backend.list('',{...options,cursor:first.nextCursor});
+  assert.equal(path,recent);
+  const result = [...first.threads,...second.threads];
+  assert.deepEqual(result.map(row => row.id).sort(), ['approval','boundary','busy','fork','parent','running','undated','waiting']);
+  assert.equal(second.nextCursor,null);
+  assert.equal(result.find(row => row.id === 'parent').workingChildCount,1);
+  assert.equal(result.find(row => row.id === 'parent').knownChildCount,undefined);
+  await backend.list('',{limit:1,lifecycle:'all'});
+  assert.equal(path,recent);
+  const children = await backend.list('',{...options,typeFilter:'subagents'});
+  assert.equal(path,full);
+  assert.deepEqual(children.threads.map(row => row.id).sort(),['hidden','running']);
+  assert.equal((await backend.list('Needle',options)).threads[0].id,'hidden');
+  assert.equal(path,full);
+  backend.descriptor.capabilities.shellOlderSettled = false;
+  assert.equal((await backend.list('',options)).matched,8);
+  assert.equal(path,live);
+  backend.descriptor.capabilities.shellThreadFamilies = false;
+  await backend.list('',options);
+  assert.equal(path,'/api/orchestration/shell');
+});
+
+test('a large shell can serve doctor and Browse without expanding other response budgets', async t => {
+  const backend = new T3({environmentId:'env',baseUrl:'http://127.0.0.1:1'}, () => {});
+  t.after(() => backend.close());
+  backend.descriptor = {capabilities:{shellThreadFamilies:true}};
+  const filler = new Uint8Array(1024 * 1024).fill(32);
+  const body = JSON.stringify({compactShell:true, ...shell});
+  const response = bytes => new Response(new ReadableStream({
+    start(controller) {
+      for (let n=0; n<bytes; n+=filler.length) controller.enqueue(filler);
+      controller.enqueue(Buffer.from(body));
+      controller.close();
+    },
+  }));
+  backend.fetch = async () => response(LIMIT.upstream);
+  const page = await backend.list('', {limit:1, lifecycle:'all'});
+  assert.equal(page.threads.length, 1);
+  assert.equal(page.more, true);
+  assert.ok(Buffer.byteLength(JSON.stringify(page)) < LIMIT.frame);
+  await assert.rejects(backend.http('/api/orchestration/threads/a/bounded'), {code:'too_large'});
+  await assert.rejects(backend.http('/api/orchestration/shell', 'GET', false), {code:'too_large'});
+  backend.fetch = async () => response(LIMIT.shell);
+  await assert.rejects(backend.list(), {code:'too_large',message:/conversation metadata/});
+});
+
 test('linked parents are looked up by exact identity before ranking pinned rows', async () => {
   const active = { ...thread('outside-page', 'Outside page'), archivedAt: null };
   const peerShell = { projects: shell.projects, threads: [
@@ -117,7 +230,7 @@ test('linked parents are looked up by exact identity before ranking pinned rows'
     await assert.rejects(peer.list('', { pinParentLookup: challenge.pinParents }), { code: 'invalid_request' });
     const matched = await peer.list('', { pinParentLookup: challenge.pinParents.slice(0, 3) });
     assert.deepEqual(matched, { livePinParents: [['peer', active.id]] });
-    assert.deepEqual(paths.at(-1), ['peer', '/api/orchestration/shell?omitIdleSubagents=1&omitOlderSettled=1']);
+    assert.deepEqual(paths.at(-1), ['peer', '/api/orchestration/shell?compactShell=1&omitIdleSubagents=1&omitOlderSettled=1']);
     const first = await source.list('', { ...options, ...matched, pinParentBatch:challenge.pinParentBatch });
     assert.deepEqual(first.threads.map(row => row.id), ['archived', 'orphan', 'disabled']);
     const next = await source.list('', { ...options, ...matched, cursor: first.nextCursor });

@@ -71,7 +71,7 @@ async function main() {
     await writeFile(staged, JSON.stringify(config, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
     stagedOwned = true;
     const verified = await readConfig(staged), backend = new T3(verified, () => {});
-    try { await backend.probe(); await backend.http('/api/orchestration/shell'); }
+    try { await backend.probe(); await backend.list('', {limit:1, lifecycle:'all'}); }
     finally { backend.close(); }
     const current = join(base, 'current'), currentStat = await statOrNull(current);
     requireThat(!currentStat || currentStat.isSymbolicLink(), 'The install current path is not a symlink; preserve it and resolve manually.');

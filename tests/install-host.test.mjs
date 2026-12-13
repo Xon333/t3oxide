@@ -19,7 +19,10 @@ async function fixture(t) {
     reads.push([req.method, req.url]);
     res.setHeader('content-type', 'application/json');
     if (req.url === '/.well-known/t3/environment') return res.end(JSON.stringify(descriptor));
-    if (req.url === '/api/orchestration/shell' && req.headers.authorization === 'Bearer fixture-token') {
+    const shellPath = descriptor.capabilities.shellThreadFamilies
+      ? '/api/orchestration/shell?compactShell=1&omitIdleSubagents=1&omitOlderSettled=1' : '/api/orchestration/shell';
+    if (req.url === shellPath && req.headers.authorization === 'Bearer fixture-token') {
+      if (descriptor.capabilities.shellThreadFamilies) return res.end(JSON.stringify({compactShell:true}));
       return res.end(JSON.stringify({ threads: [], projects: [] }));
     }
     res.statusCode = 404; res.end('{}');
@@ -68,6 +71,15 @@ test('host installer includes additive modules, preserves journals/config, and i
   assert.deepEqual((await readdir(dir)).sort(), ['host.json', 'host.json.new', 'operations-v1']);
   assert.deepEqual(await readdir(join(f.base, 'releases')), [first.adapterRevision]);
   assert.ok(reads.every(([method, url]) => method === 'GET' && ['/.well-known/t3/environment', '/api/orchestration/shell'].includes(url)));
+});
+
+test('installer checks the same compact list as doctor on a capable host', async t => {
+  const f = await fixture(t);
+  f.descriptor.capabilities.shellThreadFamilies = true;
+  f.descriptor.capabilities.shellOlderSettled = true;
+  await f.install();
+  assert.deepEqual(f.reads, [['GET','/.well-known/t3/environment'],
+    ['GET','/api/orchestration/shell?compactShell=1&omitIdleSubagents=1&omitOlderSettled=1']]);
 });
 
 test('installer rejects changed release content without overwriting rollback or config', async t => {

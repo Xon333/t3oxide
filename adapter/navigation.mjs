@@ -137,9 +137,15 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
   const rootLimit = scoped ? Number.MAX_SAFE_INTEGER : LIMIT.threads;
   const rowLimit = scoped ? Number.MAX_SAFE_INTEGER : LIMIT.threads;
   const working = t => isActiveRunStatus(t.activityRunStatus ?? t.status) || shellRuntime(t).backgroundHolding;
-  const available = liveThreads.filter(t => !scoped || options.navigationPinsOnly===true ||
+  // T3 chooses its own olderSettled boundary and retains linked delegates.
+  // Apply the one-week ceiling before paging, keeping live work and approvals.
+  const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
+  const omitSettled = t => options.recentOnly && t.settledOverride === 'settled' &&
+    Date.parse(t.settledAt) < weekAgo && !working(t) && !t.pendingRuntimeRequest &&
+    !t.pendingBackgroundTasks?.length && !pendingChildRequests.has(t.id);
+  const available = liveThreads.filter(t => !omitSettled(t) && (!scoped || options.navigationPinsOnly===true ||
     lifecycle === 'all' || lifecycle === 'active' && t.settledOverride !== 'settled' ||
-    ['completed','failed'].includes(lifecycle) && (t.activityRunStatus ?? t.status) === lifecycle);
+    ['completed','failed'].includes(lifecycle) && (t.activityRunStatus ?? t.status) === lifecycle));
   // Count working children without loading them into the default navigation
   // tree. Only an explicit expansion/type selection/search admits those rows.
   const childCounts = new Map();
@@ -313,7 +319,8 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
       ...(instanceId ? {providerIdentity:structuredClone(options.providerIdentities?.get(instanceId) ?? providerIdentity(null,instanceId))} : {}),
       lineage: l, threadType: threadType(t), parentTitle: clip(parent?.title ?? '',512).text,
       childCount: scoped ? (q || lifecycle !== 'active' ? knownCounts : childCounts).get(t.id) ?? 0 : (children.get(t.id) ?? []).length,
-      ...(scoped ? {workingChildCount: childCounts.get(t.id) ?? 0, knownChildCount: knownCounts.get(t.id) ?? 0,
+      ...(scoped ? {workingChildCount: childCounts.get(t.id) ?? 0,
+        ...(!options.partialChildren ? {knownChildCount: knownCounts.get(t.id) ?? 0} : {}),
         loadedChildCount: loadedCounts.get(t.id) ?? 0} : {}), depth,
       expanded: open.has(t.id), contextOnly: q !== '' && !found.has(t.id) };
     const cost = Buffer.byteLength(JSON.stringify(row));

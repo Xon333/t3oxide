@@ -52,6 +52,15 @@ project inventory and a completeness flag. `more` and `nextCursor` describe
 the thread page. These requirements leave upstream capability and permission
 checks in place, including the Navigation Pin contract.
 
+Browse with `dashboardPriority` and `doctor` request `compactShell` and
+`omitIdleSubagents` on hosts with `shellThreadFamilies`. They add
+`omitOlderSettled` when T3 advertises `shellOlderSettled`. T3 sets the cutoff
+and can omit settled work less than a week old. The companion applies the
+[Browse age limit](../NATIVE.md#if-browse-shows-an-environment-as-unavailable)
+to remaining rows before paging. A partial family has no `knownChildCount`.
+An attached child outside the snapshot uses `orchestration.getThreadFamily`.
+Search, Pins and explicit lists still use the full metadata snapshot.
+
 ## Verification fixtures
 
 - `node --test --test-concurrency=1 tests/*.test.mjs` exercises companion framing,
