@@ -11,11 +11,11 @@ A native Rust terminal workspace for T3 Code and Rex.
 ## Highlights
 
 - **Launcher & Queue** — Online environments, pinned hubs, running agents, open requests, snoozed threads (`☾ N`), schedule counts (`WEEK`), and `gh` PR/CI status (`✓` / `×`) in one view (`Ctrl+R` refreshes on demand).
-- **Rex Workspace** — `t3oxide rex` opens or focuses native tabs, splits, or floats (`--placement split|float`) and forwards activity badges and banners.
+- **Rex Workspace** — `t3oxide rex` creates or reuses a named session. [Rex actions](docs/shortcuts.md#rex) open conversations in tabs, splits or floats. Rex displays activity badges and banners.
 - **Context Rail (`F6`)** — 32-column rail on wide threads for pending requests, proposed plans, linked PR checks, and latest file changes.
 - **Composer & Attachments** — Host-backed `@file` completion, image uploads (`Ctrl+G`, PNG/JPEG/GIF/WebP ≤ 10 MiB), `/` commands, and staged model/effort/speed selection.
 - **Shared Scratchpad** — Persistent float (`t3oxide rex --view scratchpad`) for drafts, `/backlog` (`Cmd+B`), `/pr`, `/find`, and `/board`.
-- **Durable State** — Atomic per-pane draft storage with operation IDs, explicit recovery, and safe detach while T3 runs continue.
+- **Durable State** — Shared drafts with one editor per conversation, atomic saves, exact operation IDs and explicit recovery. T3 runs continue after detach.
 - **Themes & Links** — `Rex Native` (terminal palette) plus Violet, Cyan, Lime, and [Custom](NATIVE.md#themes); clickable Markdown thread, file, and web links (`Cmd+Y` preview in Rex).
 
 ## In action
@@ -28,13 +28,12 @@ Animated clips: [otishz.com/t3oxide](https://otishz.com/t3oxide/)
 
 ## Quickstart
 
-Requires stable Rust (`>= 1.92`), Node `>= 22.4` on adapter hosts, and existing OpenSSH routes for remote profiles. See [NATIVE.md](NATIVE.md) for installation.
+Requires stable Rust (`>= 1.92`), Node `>= 22.4` on adapter hosts, and existing OpenSSH routes for remote profiles. [Configure a profile](NATIVE.md#reuse-existing-environment-profiles) first.
 
 ```sh
 cargo build --locked --release
 ./target/release/t3oxide envs
 ./target/release/t3oxide
-./target/release/t3oxide rex --env desk --thread THREAD_ID --title "Release hub"
 ```
 
 ## Core shortcuts
@@ -44,7 +43,7 @@ cargo build --locked --release
 | `Ctrl+F` | Switch threads / search T3 |
 | `?` or `F8` | Keybindings (`F8` works while typing) |
 | `F1` or `Ctrl+P` | Actions & Recovery |
-| `F2` or `Ctrl+Y` | Pending questions & requests |
+| `F2` / `Ctrl+Y` | Requests across projects / in this conversation |
 | `F6` | Toggle 32-column context rail |
 | `Ctrl+G` | Attach image (`PNG`, `JPEG`, `GIF`, `WebP`) |
 | `Ctrl+Enter` / `Ctrl+S` | Send draft / stop active run |

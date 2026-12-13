@@ -38,6 +38,11 @@ and synthetic input. [Contract fixtures](rust-contracts.md#verification-fixtures
 
 ## Verification log
 
+- Rex and profile guidance on macOS arm64 passed `scripts/check.sh` and Rust
+  formatting. Offline Clippy lacked the cached `adler2` crate. The SLT fixture
+  stalled on a long paste. All 36 checks passed with the same release tree
+  and a temporary driver that split large pastes into 512-byte writes.
+  This leaves the standard PTY run and physical Rex shortcuts unverified.
 - The release idle test on Linux x86_64 measured 3,865 client context switches
   in 5.002429 s at `e3317bc` (772.625/s), then zero in 5.000932 s with the fix.
   The Node companion measured 14 and 15 switches. Both runs wrote zero idle
