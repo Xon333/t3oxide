@@ -44,7 +44,7 @@ The default profile file remains `~/.config/t3oxide/environments.json`. Preserve
 }
 ```
 
-Use the actual absolute paths and environment identity returned by the host installer. The executable and configuration paths belong to that host. Set `sshDestination` to an existing SSH alias for a remote profile; leave it `null` for a local companion.
+Use the absolute paths and native identity returned by the installer on the adapter host.
 
 | Field | Meaning |
 | --- | --- |
@@ -52,16 +52,17 @@ Use the actual absolute paths and environment identity returned by the host inst
 | `label` | Human-readable name. |
 | `environmentId` | Exact native identity verified during every handshake. |
 | `node`, `adapter`, `hostConfig` | Absolute paths on the adapter host. |
-| `sshDestination` | Existing alias or destination; no command-line options. |
-| `enabled` | Only enabled profiles participate. |
+| `sshDestination` | Existing SSH alias or destination on the machine running t3oxide. Use `null` for a local companion. No command-line options. |
+| `enabled` | Only enabled profiles appear in `envs`. All profiles must validate and have unique profile and native IDs. |
 | `defaultForNew` | Optional explicit creation preference; it does not retarget saved operations. |
-| `webURL` | Optional client-reachable HTTP(S) address, without credentials, query or fragment. |
+| `webURL` | Optional HTTP(S) address for browser links. It must be reachable from the browser and contain no credentials, query or fragment. |
 | `allowedProviderInstanceIds` | Optional nonempty allowlist of exact provider instances. Absence permits the configured native instance; an empty list is rejected. |
 
 New users can start from `config/environments.example.json`, replacing placeholders and enabling only configured sources. The client does not rewrite profiles. Remote connections use batch authentication, strict host-key checking and a bounded connection timeout. Confirm your SSH route and known host key independently; the client does not create an SSH key or configure a VPN.
 
+Run `t3oxide envs` to list enabled profiles. Replace `desk` below with the first column (`id`) for your profile. Use `doctor` to check the native identity and metadata access.
+
 ```sh
-t3oxide envs
 t3oxide doctor --env desk --json
 t3oxide --env desk
 ```
@@ -134,19 +135,17 @@ Other roles are `secondary`, `text`, `text_dim`, `border`, `bg`, `success`,
 
 ## Interaction
 
-Use the A/B buttons or F2 to switch between conversations and actual human questions. Both modes retain the same source identities and drafts. Internal tabs keep conversations available. B is a direct native-question list; local Context and graph surfaces are inactive. The layout adapts to terminal size. Tab and Shift+Tab move focus, and mouse capture supports navigation, scrolling and Unicode-aware editor selection. Use `--no-mouse` or **Toggle mouse** for native terminal text selection.
+Use [Switch, Threads and Needs you](docs/shortcuts.md) to find conversations and requests. Each writable pane has one active conversation. Rex owns tabs, splits and floats. Mouse capture supports navigation, scrolling and Unicode-aware editor selection. Use `--no-mouse` or **Toggle mouse** for native terminal text selection.
 
 **Pin conversation** keeps a source in Pins across reading, runs and settlement. Navigation pins use the native `t3oxide:navigation-pin` tag. Existing native T3 shelf pins retain their separate behavior and are not imported into navigation Pins. Navigation Pin writes require the verified nightly `4179` contract; other server releases remain readable.
 
 Enter inserts a newline. Use Ctrl+Enter, Ctrl+] or the Send button to send explicitly. Ctrl+Enter is the physically verified Rex alternative; the existing Rex Cmd+Enter pane shortcut stays available. Typed slash-command completion consumes Enter when choosing a command. Pasted commands and newlines remain draft text.
 
-On Rex clients configured with **Enter T3oxide Editing**, open View → Command Palette… (Cmd+Shift+P), select that action, then use Cmd+A/C/V in the focused editor. Check that text is visibly selected before copying. This mode applies to the whole Rex client: press Escape to leave it before switching panes or leaving the editor. Ordinary terminal shortcuts resume after exit.
-
-Choose **Edit draft externally** from Commands to use `VISUAL` or `EDITOR`. Edited text returns to the original conversation as a draft. An editor failure preserves the original draft and reports any retained temporary file.
+Choose **Edit draft externally** from Actions to use `VISUAL` or `EDITOR`. Edited text returns to the original conversation as a draft. An editor failure preserves the original draft and reports any retained temporary file.
 
 Saved launch forms, existing batch receipts and exact pending operations remain available for recovery. Removed Context/batch-creation commands do not reactivate those workflows or execute saved inputs. Source/history and existing state are preserved.
 
-See [shortcuts](docs/shortcuts.md) for the supported input contexts.
+See [Rex shortcuts](docs/shortcuts.md#rex) for placement and the optional editing mode.
 
 ## State and migration
 
@@ -166,7 +165,7 @@ When the Rust state file does not exist, the client validates the sibling `go-dr
 
 Compose and launch edits save after a short idle interval and are flushed before leaving the relevant form, changing source or quitting. Each composer draft is limited to 64 KiB and 9,999 lines. Ordinary operation and Stop recovery records are separate. After a save error, correct the filesystem problem and retry leaving the form; a normal Ctrl+Q will not silently discard edits.
 
-A saved uncertain operation may already have taken effect. Open **Recover saved operations**, review its complete original environment, identity and payload, and use **Reconcile original action**. The client never reconnects and silently resends. Clearing a local record is a separate explicit choice after checking the native result; it does not undo T3 work.
+A saved uncertain operation may already have taken effect. Follow [Recovery](docs/shortcuts.md#recovery) to check the original action. Reconnect never resends it. Clearing a local record is a separate explicit choice after checking the native result. It does not undo T3 work.
 
 ## Updates and verification on your hosts
 

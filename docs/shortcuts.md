@@ -39,27 +39,49 @@ or keyword for more actions. Longer choice lists also filter as you type. Open *
 Choose **Apply selection** to save the change. Search for Recovery to inspect
 retained operations.
 
-The Threads panel starts closed in a conversation. In Rex, Details and Activity open as native floats where available.
-Search for **Rex** in Actions to open the highlighted conversation in a tab,
-split or float. Rex focuses an existing writable pane for the same source.
-Close a native tab or pane through Rex. Drafts remain available when reopened.
-
 Typing `/` at the start of the prompt offers matching actions. Use Up or Down
 and Enter to select one. Esc leaves unsent text in place, and `//` sends
 literal slash text. Pasted text stays literal. Search **Enter command** in
 Actions when a command takes arguments.
 
-Rex keeps Cmd+Enter for its pane command. In configured Rex clients, open
-**Enter T3oxide Editing** from the Rex Command Palette to forward Cmd+A and
-Cmd+C to the focused editor. Press Esc before leaving the editor or switching
-panes. Other terminals can use Ctrl+A and Ctrl+C where forwarded.
+## Rex
+
+In the current Rex session, search for **Rex** in Actions to open the
+highlighted conversation in a tab, split or float. The Threads panel starts
+closed in a conversation. Details and Activity open as read-only floats.
+
+From a shell, `t3oxide rex` uses the session named `t3oxide` by default.
+Use `--session LABEL` to choose another name and `--client ID` to show the
+session on a connected Rex client. For a specific conversation, replace
+`desk` with the [profile ID](../NATIVE.md#reuse-existing-environment-profiles)
+and `THREAD_ID` with its native thread ID.
+
+```sh
+t3oxide rex --env desk --thread THREAD_ID --title "Release hub"
+```
+
+The command opens a tab by default. Use `--placement split` or `--placement float`
+to open beside or over the focused pane. Both launch paths first try to focus
+the verified editor for the same native environment and thread in shared state.
+Close a native tab or pane through Rex. Saved drafts remain available when reopened.
+
+Rex keeps Cmd+Enter for its pane command. On configured clients, open the
+Command Palette (Cmd+Shift+P) and choose **Enter T3oxide Editing**. This mode
+forwards Cmd+A and Cmd+C as Ctrl+A and Ctrl+C. Check the selection before
+copying. Cmd+V uses normal terminal paste. The mode applies to the whole client.
+Press Esc before leaving the editor or switching panes. Other terminals can
+use Ctrl+A and Ctrl+C where forwarded.
 
 ## Recovery
 
 A closed client detaches from native work. Only an explicit Stop can request
-interruption. Recovery retains the original operation ID and exact payload.
-Inspect the payload or reconcile the operation before issuing a replacement.
-The Stop lane stays available independently. [State and recovery](state-recovery.md)
+interruption. Stop stays available independently of other pending operations.
+
+For an uncertain action, including Stop, open **Recovery** in Actions. Select
+the saved operation and check its environment, thread and operation ID.
+Choose **Inspect exact payload** before issuing a replacement. To reconcile,
+choose **Check or retry original action**. This uses the saved ID and payload
+on the original environment. [State and recovery](state-recovery.md)
 
 ## From Codex CLI to t3oxide
 

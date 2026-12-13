@@ -66,7 +66,7 @@ The focused editor's command layer uses public SLT `key_presses_when` and `consu
 - The launcher sends direct process arguments to Rex. It checks the native session and block before focusing an existing writer by exact environment and thread. Tabs use `session.new_window`, splits use `session.new_split`, and floats use `session.new_layer`. [Server API](https://www.superlogical.com/rex/docs/automate/server-api)
 - A read-only Threads or Details float can coexist with the writer. Activity inspects the bounded authenticated projection. No companion view claims an editor or publishes a duplicate status record.
 - SLT emits `OSC 7501` for the verified live source. It reports working, done, error, and typed blocked states for supported requests. The Rex client owns the status UI and notification policies. [Program status](https://www.superlogical.com/rex/docs/build/program-status)
-- Ctrl+Enter sends in the SLT pane. Cmd+Enter keeps its Rex action. The optional Fleet editing mode forwards Cmd+A and Cmd+C. [Fleet interaction](https://github.com/Xon333/fleet-terminal/blob/main/dotfiles/shared/rex/interaction.lua)
+- [Rex shortcuts](shortcuts.md#rex) describe the optional [Fleet editing mode](https://github.com/Xon333/fleet-terminal/blob/main/dotfiles/shared/rex/interaction.lua).
 
 ## Presentation and source identity
 
@@ -132,7 +132,7 @@ Before transport admission, the state transaction saves the operation's original
 
 Acknowledgement must match the operation that was sent. One atomic transaction clears the corresponding client pending record and preserves any newer draft generation. Only the submitted edit generation and exact bytes may be retired; even clearing and retyping identical text creates a distinct draft that survives. Draft edits made after dispatch survive. Native launch acknowledgement must identify the generated thread; conflicting thread identity is not accepted as completion. Batch filing advances only the acknowledged human text slice and retains the rest.
 
-Failure leaves the original record available. Recovery first displays the whole saved action, then offers explicit same-ID reconciliation against the original environment. It cannot substitute a new host, change payload fields or invent a new ID. Clearing a record is a separately reviewed local action; it is not native cancellation. Viewing conversations never marks them settled. Native review, pin and snooze operations revalidate the displayed revision.
+An uncertain result leaves the original record available. [Recovery](shortcuts.md#recovery) shows the action identity and offers full payload inspection and explicit same-ID reconciliation against the original environment. It cannot substitute a new host, change payload fields or invent a new ID. Clearing a record is a separately reviewed local action; it is not native cancellation. Viewing conversations never marks them settled. Native review, pin and snooze operations revalidate the displayed revision.
 
 The host journal holds 4,096 operation records per journal directory. Each record
 stores the original operation fingerprint and native payload. An acknowledgement
@@ -150,7 +150,7 @@ prepared record alone gives no acceptance evidence.
 
 ## Durable client state
 
-The Rust state file is exclusively locked for the process lifetime. Updates clone the current value, apply and validate a transaction, write a private temporary file, synchronize it, rename atomically and synchronize the directory. Failures preserve the previous recoverable state; unknown schema fields are retained. Symlink state/lock paths are rejected.
+Compatible panes [share the state file](state-recovery.md#files-and-ownership). Under a transaction lock, the client refreshes the current state and validates changes on a copy. It writes and synchronizes a private temporary file, renames it atomically and synchronizes the directory. Failures preserve the previous recoverable state. Updates retain unknown fields. The client rejects symlinks for state and lock files.
 
 The previous terminal state is imported only when the Rust file is absent, after taking a shared source lock and validating supported drafts, prompt checkpoints and inbox preferences. Its contents and host journals remain unchanged. Existing Rust state, including intentionally empty state, is never overwritten by migration.
 
