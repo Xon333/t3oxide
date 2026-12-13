@@ -181,10 +181,21 @@ Preserve all unresolved client records and `operations-v1/`. Its bounded durable
 
 Run `doctor` for exact identity and metadata access, then open a conversation and observe a live update. Where writes are enabled, use a disposable native conversation to verify send, Stop and requests under that host's offered capabilities. Those checks require the actual local credential and SSH/terminal environment. The [verification record](docs/rust-verification.md) identifies which results were obtained with fixtures and which remain host-local acceptance checks.
 
-The companion reads the T3 environment descriptor and conversation metadata on
-its own host. For an SSH profile, a metadata timeout means the companion
-started and could not finish reading from its T3 service within 20 seconds.
-`doctor` and the interactive navigator share that read. A small list still
-needs the native shell response before the companion can apply its page limit.
-If T3 metadata is slow, check the native service on the companion host and use
-Refresh once it is responsive again.
+### If Browse shows an environment as unavailable
+
+Use your [profile ID](#reuse-existing-environment-profiles) in place of `desk`.
+Run `t3oxide status --env desk` to check the handshake. Then run
+`t3oxide doctor --env desk --json` to check the conversation list.
+Browse and `doctor` request compact metadata on supported hosts. T3 leaves
+out idle children and can omit older settled conversations. Browse also
+skips inactive conversations settled more than seven days ago. Use
+**Search T3** in Switch to find a child by name or **Settled** in
+Conversation filters for older work. These filters leave T3 history intact.
+
+- **Metadata timeout.** The companion started but could not read the list
+  within 20 seconds. Check T3 on the companion host. Use Refresh once it responds.
+- **Response exceeds the host safety limit.** Older companions reject lists
+  over 16 MiB. [Update the companion](#updates-and-verification-on-your-hosts)
+  on the affected host. The current version accepts metadata lists up to
+  32 MiB. Reducing `--limit`
+  only changes the page returned to the client.

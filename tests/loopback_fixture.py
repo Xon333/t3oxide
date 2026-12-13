@@ -286,6 +286,12 @@ async def run_fixture(exercise=None, *, idle=False):
                 'projects': projects, 'more': False, 'cursor': 0, 'nextCursor': None}
             assert state['family_reads'] == ['idle-pin', 'old-pin', 'thread-a', 'missing']
             assert state['shell_reads'] == 1 and state['project_reads'] == 5
+            dashboard = await request('list', browsePriority=True, dashboardPriority=True,
+                                      lifecycle='all', includeChildren=True, includeThreadId='idle-pin')
+            assert [row['id'] for row in dashboard['threads']] == ['thread-a']
+            assert 'knownChildCount' not in dashboard['threads'][0]
+            assert dashboard['sourceThread']['id'] == 'idle-pin'
+            assert state['family_reads'][-1] == 'idle-pin'
             search = await request('list', serverSearch=True, query='search text')
             assert [row['id'] for row in search['threads']] == ['thread-a']
             assert search['threads'][0]['knownChildCount'] == 3

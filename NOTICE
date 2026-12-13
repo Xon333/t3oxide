@@ -72,6 +72,10 @@ packages/shared/src/orchestrationV2BoundedSnapshot.ts and
 orchestrationV2DedupedBodies.ts. This is a narrow MIT-licensed codec adaptation;
 no native runtime is bundled.
 
+adapter/t3.mjs adapts compact shell v1 navigation defaults from
+pingdotgg/t3code 0293139ef5807fcfd61668ca5919dd86ef3eed85,
+packages/contracts/src/orchestrationV2ShellWire.ts (MIT).
+
 adapter/navigation.mjs and src/domain.rs adapt native pin ordering from
 pingdotgg/t3code 66cc44d75b95b76933443b6864054a5354d52c27,
 packages/client-runtime/src/state/threadSort.ts. The Browse regression fixture in

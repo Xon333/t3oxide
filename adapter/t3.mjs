@@ -86,6 +86,10 @@ export async function firstScheduledTasks(rpc, signal) {
 export const SCHEDULING = Object.freeze({ frameMs: 80, structureMs: 120, refreshIntervalMs: 400, probeReceiptMs: 5000 });
 const HTTP_TIMEOUT_MS = 20_000;
 const SHELL_PATH = '/api/orchestration/shell';
+const COMPACT_SHELL_PATH = SHELL_PATH + '?compactShell=1';
+const DASHBOARD_SHELL_PATH = COMPACT_SHELL_PATH + '&omitIdleSubagents=1';
+const RECENT_SHELL_PATH = DASHBOARD_SHELL_PATH + '&omitOlderSettled=1';
+const SHELL_READS = new Set([SHELL_PATH, COMPACT_SHELL_PATH, DASHBOARD_SHELL_PATH, RECENT_SHELL_PATH]);
 
 // The journal fingerprint already binds these values to the original operation.
 // Qualify legacy durable receipts too; never derive an answer from newer controls.
@@ -209,6 +213,10 @@ export class T3 {
     }).finally(() => signal?.removeEventListener('abort', abort))};
   }
   async http(path, method = 'GET', authenticated = true, signal) {
+    // The full metadata snapshot precedes client paging. Never extend the
+    // budget for transcripts, other HTTP resources or WebSocket frames.
+    const shell = authenticated && method === 'GET' && SHELL_READS.has(path);
+    const maxBytes = shell ? LIMIT.shell : LIMIT.upstream;
     signal = this.readSignal(signal);
     const controller = new AbortController(); this.controllers.add(controller);
     const abort = () => controller.abort();
@@ -228,7 +236,12 @@ export class T3 {
       for (;;) {
         const { value, done } = await reader.read(); if (done) break;
         total += value.byteLength;
-        if (total > LIMIT.upstream) { await reader.cancel(); throw new Fault('too_large', 'T3 response exceeds the host safety limit; no full-history fallback was attempted.'); }
+        if (total > maxBytes) {
+          await reader.cancel();
+          throw new Fault('too_large', shell
+            ? `T3 conversation metadata exceeds the ${maxBytes / 1024 / 1024} MiB host safety limit.`
+            : 'T3 response exceeds the host safety limit; no full-history fallback was attempted.');
+        }
         parts.push(value);
       }
       if (signal?.aborted) throw new Fault('cancelled', 'Read was cancelled.');
@@ -240,7 +253,7 @@ export class T3 {
         if (['authorization','identity_mismatch','incompatible'].includes(error.code)) {this.probeReceipt = null;this.providerIdentities.clear();}
         throw error;
       }
-      const resource = path === SHELL_PATH ? 'T3 conversation metadata' :
+      const resource = shell ? 'T3 conversation metadata' :
         path === '/.well-known/t3/environment' ? 'T3 environment verification' : 'T3 request';
       throw new Fault('transport', controller.signal.reason === deadline ?
         `${resource} timed out after ${HTTP_TIMEOUT_MS / 1000} seconds on the companion host.` :
@@ -394,6 +407,36 @@ export class T3 {
     }
     return {...family, projects:projects?.projects ?? []};
   }
+  async browseShell(omitIdle = false) {
+    // Family-capable hosts can still return the plain snapshot. Only the
+    // response marker authorizes v1 defaults. Do not opt into an ID table.
+    const capabilities = this.descriptor.capabilities;
+    let path = capabilities?.shellThreadFamilies === true ? COMPACT_SHELL_PATH : SHELL_PATH;
+    if (omitIdle && capabilities?.shellThreadFamilies === true) {
+      path = capabilities.shellOlderSettled === true ? RECENT_SHELL_PATH : DASHBOARD_SHELL_PATH;
+    }
+    const shell = await this.http(path);
+    if (shell?.compactShell !== true) return shell;
+    // Restore only fields used by navigation and nativeRevision. See NOTICE.
+    requireThat(!Object.hasOwn(shell, 'ids'), 'Unexpected shell ID table.', 'incompatible');
+    if (!Object.hasOwn(shell, 'threads')) shell.threads = [];
+    if (!Object.hasOwn(shell, 'projects')) shell.projects = [];
+    requireThat(Array.isArray(shell.threads) && Array.isArray(shell.projects), 'Unsupported compact shell.', 'incompatible');
+    for (const row of shell.threads) {
+      identifier(row?.id, 'native thread');
+      if (!Object.hasOwn(row, 'status')) row.status = 'idle';
+      if (!Object.hasOwn(row, 'activityRunStatus')) row.activityRunStatus = null;
+      if (!Object.hasOwn(row, 'updatedAt')) row.updatedAt = row.settledAt ?? row.createdAt;
+      if (!Object.hasOwn(row, 'lineage')) row.lineage = {};
+      const lineage = row.lineage;
+      requireThat(lineage && typeof lineage === 'object' && !Array.isArray(lineage),
+        'Unsupported compact thread lineage.', 'incompatible');
+      if (!Object.hasOwn(lineage, 'parentThreadId')) lineage.parentThreadId = null;
+      if (!Object.hasOwn(lineage, 'relationshipToParent')) lineage.relationshipToParent = null;
+      if (!Object.hasOwn(lineage, 'rootThreadId')) lineage.rootThreadId = row.id;
+    }
+    return shell;
+  }
   async list(query = '', options = {}) {
     if (!this.descriptor) await this.probe();
     const localEnvironmentId = this.config.environmentId;
@@ -401,17 +444,18 @@ export class T3 {
       const refs = pinParentRefs(options.pinParentLookup);
       requireThat(refs.every(([environment]) => environment === localEnvironmentId),
         'Pin parents must belong to this environment.');
-      const capabilities = this.descriptor.capabilities;
-      const path = capabilities?.shellThreadFamilies === true
-        ? `${SHELL_PATH}?omitIdleSubagents=1${capabilities.shellOlderSettled === true ? '&omitOlderSettled=1' : ''}`
-        : SHELL_PATH;
-      return {livePinParents: livePinParents(await this.http(path), refs, localEnvironmentId)};
+      return {livePinParents: livePinParents(await this.browseShell(true), refs, localEnvironmentId)};
     }
     const sourceThreadId = options.includeThreadId ? identifier(options.includeThreadId) : undefined;
     const exact = options.threadId && options.serverSearch !== true &&
       (sourceThreadId === undefined || sourceThreadId === options.threadId);
-    // A family read needs an exact ID. Only the complete shell can discover
-    // every pin and attention row and count every family across Browse.
+    // Keep inclusive lists, search, Pins and explicit expansions complete.
+    // Doctor uses the same lightweight read as the launcher's first page.
+    const doctor = options.limit === 1 && options.lifecycle === 'all' && options.includeChildren === undefined;
+    const dashboard = (doctor || options.dashboardPriority === true && options.browsePriority === true) &&
+      !options.navigationPinsOnly && !options.threadId && !options.serverSearch && !String(query).trim() &&
+      !options.expanded?.length && !options.typeFilter;
+    const omitIdle = dashboard && this.descriptor.capabilities?.shellThreadFamilies === true;
     let scan = this.pinParentScan;
     let matched = options.livePinParents === undefined ? [] : pinParentRefs(options.livePinParents);
     if (options.pinParentBatch !== undefined) {
@@ -423,7 +467,7 @@ export class T3 {
     } else {
       this.pinParentScan = scan = null;
     }
-    const shell = scan?.shell ?? (exact ? await this.exactShell(options.threadId, {includeProjects:true}) : await this.http(SHELL_PATH));
+    const shell = scan?.shell ?? (exact ? await this.exactShell(options.threadId, {includeProjects:true}) : await this.browseShell(omitIdle));
     requireThat(Array.isArray(shell?.threads), 'Unsupported T3 shell.', 'incompatible');
     if (!scan && options.resolvePinParents === true && options.livePinParents === undefined) {
       const batches = linkedPinParents(shell, localEnvironmentId);
@@ -439,10 +483,19 @@ export class T3 {
       matched = scan.live;
       this.pinParentScan = null;
     }
-    const pinContext = {localEnvironmentId, livePinParents:matched};
+    const pinContext = {localEnvironmentId, livePinParents:matched, partialChildren:omitIdle};
     let sourceThread;
     if (sourceThreadId) {
-      try { sourceThread=threadSummary(shell,sourceThreadId,this.providerIdentities,pinContext).row; }
+      try {
+        if (omitIdle && !shell.threads.some(row => row.id === sourceThreadId)) {
+          // An already attached idle child can be outside the dashboard.
+          const family = await this.exactShell(sourceThreadId);
+          sourceThread = threadSummary({...family, projects:shell.projects}, sourceThreadId,
+            this.providerIdentities, {...pinContext, partialChildren:false}).row;
+        } else {
+          sourceThread = threadSummary(shell,sourceThreadId,this.providerIdentities,pinContext).row;
+        }
+      }
       catch (error) { if (error.code!=='unavailable') throw error; sourceThread=null; }
     }
     if (options.serverSearch === true) {
@@ -470,7 +523,7 @@ export class T3 {
       return {...projected,sourceThreadId,sourceThread,machineKind:this.machineKind(),query:q,serverSearch:true,
         searchScope:'shell names and native recent message search',searchIncomplete:true};
     }
-    return {...threadList(shell, query, { ...options, ...pinContext, providerIdentities:this.providerIdentities, activeOnly: true }),sourceThreadId,sourceThread,machineKind:this.machineKind()};
+    return {...threadList(shell, query, { ...options, ...pinContext, recentOnly:dashboard, providerIdentities:this.providerIdentities, activeOnly: true }),sourceThreadId,sourceThread,machineKind:this.machineKind()};
   }
   cancelPreview() { ++this.previewGeneration; this.previewController?.abort(); this.previewController=null; }
   async previewThread(a) {
