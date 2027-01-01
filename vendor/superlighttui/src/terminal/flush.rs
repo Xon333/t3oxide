@@ -1,5 +1,3 @@
-//! Buffer diff flushing, cursor placement and SGR style-delta emission.
-
 use super::*;
 
 pub(super) fn flush_buffer_diff(
@@ -23,9 +21,6 @@ pub(super) fn flush_buffer_diff(
     Ok(())
 }
 
-/// Whether `cluster` is an emoji sequence whose rendered width differs
-/// between terminals (VS16, ZWJ, skin-tone modifier or regional-indicator
-/// flag), #441. Plain CJK and ASCII never are.
 #[inline]
 pub(super) fn width_uncertain_cluster(cluster: &str) -> bool {
     let classes = classify_cluster(cluster);
@@ -57,36 +52,12 @@ pub(super) fn flush_buffer_diff_rows(
     forced_rows: &[u32],
     width_policy: WidthPolicy,
 ) -> io::Result<bool> {
-    // Returns whether any cell was emitted (#490: an idle-skipping run loop
-    // stops rendering follow-up frames once a frame changes nothing).
-    //
-    // Run-coalescing: consecutive changed cells in the same row that share
-    // `Style` + `hyperlink` + contiguous x-coordinates are emitted as one text
-    // run after one cursor move and one style delta, so a full redraw costs
-    // O(style-change boundaries) escape sequences rather than O(cells).
-    //
-    // The whole frame is assembled in `run_buf` (caller-owned and reused
-    // across frames, issue #269) and written with a single `write_all`
-    // (#495).
-    //
-    // A run is broken whenever:
-    //   * style, hyperlink, or row changes,
-    //   * the next cell is not at the expected next column (gap from skipped
-    //     cells — unchanged, empty wide-char trailer, or end of row),
-    //   * end-of-row (always flushed before descending to the next row).
     let mut last_style = Style::new();
     let mut first_style = true;
     let mut active_link: Option<&str> = None;
     let mut has_updates = false;
-    // Where we believe the cursor currently sits — lets us skip a redundant
-    // `MoveTo` when a new run starts exactly where the previous one ended
-    // (e.g. split only by a style change on otherwise contiguous columns).
     let mut last_cursor: Option<(u32, u32)> = None;
 
-    // Active run state. `run_next_col` is the column the next cell must
-    // occupy to extend the run; `run_open` guards the rest of the fields.
-    // `run_buf` keeps its capacity across frames, so the hot flush loop
-    // performs no per-frame allocation. Start clean but keep capacity.
     run_buf.clear();
     let mut run_abs_y: u32 = 0;
     let mut run_style: Style = Style::new();
@@ -94,9 +65,6 @@ pub(super) fn flush_buffer_diff_rows(
     let mut run_next_col: u32 = 0;
     let mut run_open = false;
 
-    // Helper: close the currently open run, if any. Its text already follows
-    // the positioning, style and OSC 8 header in `run_buf`; record where the
-    // cursor ends up after it.
     macro_rules! flush_run {
         ($stdout:expr) => {
             if run_open {
@@ -106,11 +74,6 @@ pub(super) fn flush_buffer_diff_rows(
         };
     }
 
-    // Issue #486: rows are compared through the written-span invariant
-    // instead of per-row digests. A row untouched in both buffers with the
-    // same fill is skipped in O(1); otherwise only the columns between the
-    // first and last differing cell are scanned. Forced rows (sprixel
-    // repaints) and buffers without a shared layout scan every column.
     let layout_shared = crate::buffer::same_layout(current, previous);
     let width = current.area.width as usize;
     for y in current.area.y..current.area.bottom() {
@@ -124,7 +87,6 @@ pub(super) fn flush_buffer_diff_rows(
                 None => continue,
             }
         };
-        // `(current, previous)` cells of column `col` on this row.
         let cells_at = |col: usize| -> (&crate::cell::Cell, Option<&crate::cell::Cell>) {
             if layout_shared {
                 let index = row * width + col;
@@ -134,23 +96,17 @@ pub(super) fn flush_buffer_diff_rows(
                 (current.get(x, y), previous.try_get(x, y))
             }
         };
-        // A changed continuation cell is drawn by its leading cell, which may
-        // sit left of the first differing column.
         while lo > 0 && lo < hi && cells_at(lo).0.is_continuation() {
             lo -= 1;
         }
         for col in lo..hi {
             let x = current.area.x + col as u32;
             let (cell, prev) = cells_at(col);
-            // Compare before any symbol work; continuation cells (empty
-            // symbol) are drawn by their leading cell.
             if cell.is_continuation() {
                 flush_run!(stdout);
                 continue;
             }
             let mut unchanged = !force_row && prev == Some(cell);
-            // A leading cell is redrawn when any of its continuation cells
-            // changed, so a stale glyph cannot survive behind it.
             let mut next = col + 1;
             while unchanged && next < width {
                 let (cont, prev_cont) = cells_at(next);
@@ -161,36 +117,24 @@ pub(super) fn flush_buffer_diff_rows(
                 next += 1;
             }
             if unchanged {
-                // Gap — any open run on this row must be flushed.
                 flush_run!(stdout);
                 continue;
             }
             let symbol = cell.emit_symbol();
 
             let abs_y = row_offset + y;
-            // Defense-in-depth: `Cell::hyperlink` is a public field that can
-            // be written directly. `set_string_linked` pre-sanitizes, but a
-            // direct write could still smuggle control bytes into the OSC 8
-            // payload. Validate here before flushing to stdout.
             let cell_link = cell
                 .hyperlink
                 .as_deref()
                 .filter(|u| crate::buffer::is_valid_osc8_url(u));
 
-            // The terminal's Unicode advance (not the ambiguous-wide layout
-            // width); a mismatch only costs an extra cursor move.
             let char_width = if symbol.len() == 1 {
                 1
             } else {
                 crate::width::unicode_width(&symbol).max(1) as u32
             };
-            // #441: a wide emoji cluster (VS16, ZWJ, skin tone, flag) is drawn
-            // one or two columns depending on the terminal. Never trust its
-            // advance: paint the covered columns blank first, then draw the
-            // cluster from its own column and reposition for the next cell.
             let uncertain = char_width > 1 && width_uncertain_cluster(&symbol);
 
-            // Decide whether this cell extends the open run or starts a new one.
             let extends = !uncertain
                 && run_open
                 && run_abs_y == abs_y
@@ -201,9 +145,6 @@ pub(super) fn flush_buffer_diff_rows(
             if !extends {
                 flush_run!(stdout);
 
-                // Begin a new run. Emit positioning + style + OSC 8 header now
-                // (before the Print bytes) so the resulting stream is a valid
-                // SGR sequence exactly matching the per-cell flush.
                 has_updates = true;
 
                 if active_link.is_some() && active_link != cell_link {
@@ -217,7 +158,6 @@ pub(super) fn flush_buffer_diff_rows(
 
                 if cell.style != last_style {
                     if first_style {
-                        // One SGR reset (#489).
                         run_buf.push_str("\x1b[0m");
                         push_style(run_buf, &cell.style, color_depth);
                         first_style = false;
@@ -229,8 +169,6 @@ pub(super) fn flush_buffer_diff_rows(
 
                 if cell_link != active_link {
                     if let Some(url) = cell_link {
-                        // `"\x1b]8;;{url}\x1b\\"` without a per-change `format!`
-                        // (issue #269).
                         run_buf.push_str("\x1b]8;;");
                         run_buf.push_str(url);
                         run_buf.push_str("\x1b\\");
@@ -239,17 +177,11 @@ pub(super) fn flush_buffer_diff_rows(
                 }
 
                 if uncertain {
-                    // Blank the continuation columns in the cell's style, then
-                    // draw the cluster over them from its leading column. A
-                    // two-column terminal overwrites the blanks, a one-column
-                    // terminal keeps one as fill; neither leaves a stale glyph.
                     for _ in 1..char_width {
                         run_buf.push(' ');
                     }
                     push_move_to(run_buf, x, abs_y);
                     push_symbol(run_buf, &symbol, width_policy.text_presentation);
-                    // The real cursor column is unknown: position the next cell
-                    // explicitly.
                     last_cursor = None;
                     continue;
                 }
@@ -260,21 +192,14 @@ pub(super) fn flush_buffer_diff_rows(
                 run_link = cell_link;
             }
 
-            // Append the cell's grapheme cluster (possibly multi-char when it
-            // carries combining marks). Wide chars advance by their column
-            // width so subsequent cells line up.
             push_symbol(run_buf, &symbol, width_policy.text_presentation);
             run_next_col = x + char_width;
-            // #449 conservative mode: after any width-uncertain cluster the
-            // next cell is positioned explicitly instead of trusting the
-            // terminal's advance.
             if width_policy.reposition_after(&symbol) {
                 flush_run!(stdout);
                 last_cursor = None;
             }
         }
 
-        // End of row: flush whatever is buffered before moving to the next row.
         flush_run!(stdout);
     }
 
@@ -282,7 +207,6 @@ pub(super) fn flush_buffer_diff_rows(
         if active_link.is_some() {
             run_buf.push_str("\x1b]8;;\x1b\\");
         }
-        // Single end-of-frame SGR reset (#489).
         run_buf.push_str("\x1b[0m");
     }
 
@@ -292,9 +216,6 @@ pub(super) fn flush_buffer_diff_rows(
     Ok(has_updates)
 }
 
-/// Append `symbol`, without U+FE0F under the tmux < 3.5 VS16 fallback
-/// ([`WidthPolicy::text_presentation`]). A cluster that is nothing but
-/// selectors still paints its cell, so the cursor advance stays one column.
 #[inline]
 fn push_symbol(run_buf: &mut String, symbol: &str, text_presentation: bool) {
     if text_presentation && symbol.contains('\u{FE0F}') {
@@ -340,21 +261,6 @@ pub(super) fn flush_cursor(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Hand-rolled escape writer (#495)
-//
-// The flush builds the whole frame into one reused `String` and hands it to
-// the sink with a single `write_all`. Cursor moves and SGR sequences are
-// formatted here with a small integer writer instead of crossterm `queue!`
-// commands, whose `Attribute::sgr` allocates a `String` per call and whose
-// `fmt` plumbing dominated full-redraw frames. The bytes are identical to
-// the crossterm encodings (`CSI {row+1};{col+1}H`, `CSI {sgr}m`); an oracle
-// test keeps the previous writer for comparison. Every legacy-console path
-// already received raw SGR colour bytes, so nothing relied on crossterm's
-// WinAPI fallback for these sequences.
-// ---------------------------------------------------------------------------
-
-/// SGR parameter codes, as crossterm's `Attribute::sgr` encodes them.
 mod sgr {
     pub(super) const BOLD: u32 = 1;
     pub(super) const DIM: u32 = 2;
@@ -373,7 +279,6 @@ mod sgr {
     pub(super) const NOT_OVER_LINED: u32 = 55;
 }
 
-/// Append the decimal digits of `value`.
 #[inline]
 fn push_uint(out: &mut String, mut value: u32) {
     let mut digits = [0u8; 10];
@@ -391,8 +296,6 @@ fn push_uint(out: &mut String, mut value: u32) {
     }
 }
 
-/// Append `CSI {row};{col}H` for 0-based `(x, y)`, clamped to the `u16`
-/// coordinates crossterm's `MoveTo` takes.
 #[inline]
 pub(super) fn push_move_to(out: &mut String, x: u32, y: u32) {
     out.push_str("\x1b[");
@@ -402,7 +305,6 @@ pub(super) fn push_move_to(out: &mut String, x: u32, y: u32) {
     out.push('H');
 }
 
-/// Append `CSI {code}m`.
 #[inline]
 fn push_sgr(out: &mut String, code: u32) {
     out.push_str("\x1b[");
@@ -410,7 +312,6 @@ fn push_sgr(out: &mut String, code: u32) {
     out.push('m');
 }
 
-/// Append the SGR transition from `old` to `new`.
 pub(super) fn push_style_delta(out: &mut String, old: &Style, new: &Style, depth: ColorDepth) {
     if old.fg != new.fg {
         match new.fg {
@@ -462,9 +363,6 @@ pub(super) fn push_style_delta(out: &mut String, old: &Style, new: &Style, depth
             push_sgr(out, on);
         }
     }
-    // Underline style and color use raw escapes: crossterm cannot express
-    // the `CSI 4:Nm` subparameters or the `SGR 58`/`59` underline color
-    // reliably (its discriminants collide on these terminals).
     if new.modifiers.contains(Modifiers::UNDERLINE)
         && (old.underline_style != new.underline_style
             || (added.contains(Modifiers::UNDERLINE)
@@ -477,7 +375,6 @@ pub(super) fn push_style_delta(out: &mut String, old: &Style, new: &Style, depth
     }
 }
 
-/// Append the full SGR sequence for `style` from a reset state.
 pub(super) fn push_style(out: &mut String, style: &Style, depth: ColorDepth) {
     if let Some(fg) = style.fg {
         push_sgr_color(out, fg, depth, true);
@@ -511,7 +408,6 @@ pub(super) fn push_style(out: &mut String, style: &Style, depth: ColorDepth) {
     }
 }
 
-/// Write the SGR transition from `old` to `new` to `w`.
 #[cfg(test)]
 pub(super) fn apply_style_delta(
     w: &mut impl Write,
@@ -524,7 +420,6 @@ pub(super) fn apply_style_delta(
     w.write_all(out.as_bytes())
 }
 
-/// Write the full SGR sequence for `style` to `w`.
 #[cfg(test)]
 pub(super) fn apply_style(w: &mut impl Write, style: &Style, depth: ColorDepth) -> io::Result<()> {
     let mut out = String::new();
@@ -532,7 +427,6 @@ pub(super) fn apply_style(w: &mut impl Write, style: &Style, depth: ColorDepth) 
     w.write_all(out.as_bytes())
 }
 
-/// Map an [`UnderlineStyle`] to its `CSI 4:Nm` subparameter value.
 pub(super) fn underline_style_param(style: UnderlineStyle) -> u8 {
     match style {
         UnderlineStyle::Straight => 1,
@@ -543,18 +437,12 @@ pub(super) fn underline_style_param(style: UnderlineStyle) -> u8 {
     }
 }
 
-/// Append `CSI 4:{n}m` for `style`.
 fn push_underline_style(out: &mut String, style: UnderlineStyle) {
     out.push_str("\x1b[4:");
     push_uint(out, u32::from(underline_style_param(style)));
     out.push('m');
 }
 
-/// Append the raw `SGR 58` underline-color sequence (or `SGR 59` to reset).
-///
-/// `None` resets the underline color to the foreground (`\x1b[59m`). Otherwise
-/// the color is downsampled to the terminal's depth: true-color emits
-/// `\x1b[58:2::r:g:bm`, while indexed/named colors emit `\x1b[58:5:im`.
 fn push_underline_color(out: &mut String, color: Option<Color>, depth: ColorDepth) {
     let rgb = |out: &mut String, (r, g, b): (u8, u8, u8)| {
         out.push_str("\x1b[58:2::");
@@ -575,14 +463,11 @@ fn push_underline_color(out: &mut String, color: Option<Color>, depth: ColorDept
                 push_uint(out, u32::from(i));
                 out.push('m');
             }
-            // Named colors have no direct SGR-58 form; resolve them to their
-            // RGB equivalent and emit a true-color underline sequence.
             named => rgb(out, named.to_rgb()),
         },
     }
 }
 
-/// Append the SGR sequence selecting `color` as foreground or background.
 fn push_sgr_color(out: &mut String, color: Color, depth: ColorDepth, foreground: bool) {
     match color.downsampled(depth) {
         Color::Reset => push_sgr(out, if foreground { 39 } else { 49 }),

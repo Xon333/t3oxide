@@ -1,6 +1,3 @@
-//! Sprixel (Sixel / iTerm2) graphics emission policy, raw-sequence flushing
-//! and sprixel reblit scheduling.
-
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,13 +95,8 @@ pub(super) fn flush_raw_sequences(
     Ok(())
 }
 
-/// Structural identity key for a [`crate::buffer::SprixelPlacement`], matching
-/// its [`PartialEq`] contract (`content_hash`/`x`/`y`/`cols`/`rows`, damage
-/// matrix excluded). Hashing this lets [`flush_sprixels`] answer "did an equal
-/// placement exist last frame?" in O(1) instead of an O(n·m) linear scan.
 type SprixelKey = (u64, u32, u32, u32, u32);
 
-/// Build the structural identity key for a placement.
 #[inline]
 pub(super) fn sprixel_key(p: &crate::buffer::SprixelPlacement) -> SprixelKey {
     (p.content_hash, p.x, p.y, p.cols, p.rows)
@@ -160,26 +152,6 @@ fn sprixel_intersects_rows(placement: &crate::buffer::SprixelPlacement, rows: &[
     rows.iter().any(|row| *row >= placement.y && *row < end)
 }
 
-/// Decide whether a sprixel placement must be re-blitted this frame, applying
-/// the per-cell damage matrix (issue #265).
-///
-/// Returns `true` when:
-///   * the placement is new or its `(x, y, content_hash, cols, rows)` changed
-///     (its key is absent from `prev_keys`, the precomputed set of last frame's
-///     placement keys), OR
-///   * a text cell inside the footprint was overwritten this frame *and* the
-///     footprint marks that cell as covering graphic ink
-///     ([`SprixelCell::Opaque`] / [`SprixelCell::Mixed`]) — i.e. the cell is
-///     [`SprixelCell::Annihilated`].
-///
-/// A pure text edit landing on a [`SprixelCell::Transparent`] cell never marks
-/// damage, so the graphic is not re-emitted.
-///
-/// The footprint scan short-circuits an entire footprint row when the
-/// written-span comparison proves it identical to the previous frame
-/// ([`crate::buffer::row_diff_range`] returns `None`): no cell in such a row can
-/// have changed, so no ink can have been annihilated. Buffers without a shared
-/// layout always take the per-cell scan.
 fn sprixel_needs_reblit(
     placement: &crate::buffer::SprixelPlacement,
     current: &Buffer,
@@ -189,29 +161,17 @@ fn sprixel_needs_reblit(
 ) -> bool {
     use crate::buffer::SprixelCell;
 
-    // Position / content change: re-blit if no equal placement existed last
-    // frame. The key mirrors `SprixelPlacement: PartialEq` (content_hash/x/y/
-    // cols/rows; damage matrix excluded), so a moved or recolored image
-    // re-blits. O(1) lookup vs the former O(n·m) `iter().any(..)` scan.
     if !prev_keys.contains(&sprixel_key(placement)) {
         return true;
     }
 
-    // Removing another graphic repaints its old footprint rows with text. Any
-    // surviving graphic on those rows must be restored after that repaint.
     if sprixel_intersects_rows(placement, redrawn_rows) {
         return true;
     }
 
-    // Annihilation scan: a covered text cell that changed since last frame and
-    // now shows ink forces a re-blit. `Transparent` cells are skipped so free
-    // text edits in graphic gaps emit zero sprixel bytes.
     let layout_shared = crate::buffer::same_layout(current, previous);
     for row in 0..placement.rows {
         let y = placement.y + row;
-        // Per-row shortcut: a row the written spans prove identical to the
-        // previous frame cannot contain a changed cell, so the whole
-        // footprint row is skipped without per-cell work.
         if layout_shared
             && y >= current.area.y
             && y < current.area.bottom()
@@ -224,23 +184,12 @@ fn sprixel_needs_reblit(
             let idx = (row * placement.cols + col) as usize;
             match placement.cells.get(idx) {
                 Some(SprixelCell::Opaque) | Some(SprixelCell::Mixed) => {}
-                // Transparent / Annihilated / out-of-range: not ink-covering,
-                // so a text write here does not damage the graphic.
                 _ => continue,
             }
             let x = placement.x + col;
-            // A footprint can extend past the buffer edge (a clipped placement,
-            // or `iterm_image_fit` reserving rows beyond the viewport). Use
-            // `try_get` so an out-of-bounds footprint cell is simply skipped
-            // rather than panicking — there is no text there to annihilate it.
             let (Some(cell), Some(prev)) = (current.try_get(x, y), previous.try_get(x, y)) else {
                 continue;
             };
-            // Mirror `flush_buffer_diff`'s write predicate exactly: a cell is
-            // emitted (and thus overwrites graphic ink) iff it changed since
-            // last frame and carries a non-empty symbol. Matching the predicate
-            // keeps the damage matrix in lockstep with what the cell diff
-            // actually paints over the graphic.
             if cell != prev && !cell.symbol.is_empty() {
                 return true;
             }
@@ -250,17 +199,6 @@ fn sprixel_needs_reblit(
     false
 }
 
-/// Flush the sprixel (Sixel / iTerm2) layer with per-cell damage tracking.
-///
-/// Unlike [`flush_raw_sequences`]' all-or-nothing guard, this re-emits each
-/// pixel graphic **only** when [`sprixel_needs_reblit`] reports damage, so a
-/// text edit in a transparent region of a Sixel emits zero passthrough bytes
-/// (issue #265).
-///
-/// The previous frame's placement keys are hashed once up front so the
-/// position/content change check is O(1) per placement (vs the former O(n·m)
-/// linear scan), and the per-row clean+hash shortcut inside
-/// [`sprixel_needs_reblit`] skips untouched footprint rows entirely.
 pub(super) fn flush_sprixels(
     stdout: &mut impl Write,
     current: &Buffer,
@@ -307,8 +245,6 @@ pub(super) fn flush_sprixels_inner(
     mut should_emit: impl FnMut(&crate::buffer::SprixelPlacement) -> bool,
     redrawn_rows: &[u32],
 ) -> io::Result<()> {
-    // Early out: no graphics to emit. Avoids building the key set on the
-    // common text-only frame.
     if current.sprixels.is_empty() {
         return Ok(());
     }
@@ -330,42 +266,20 @@ pub(super) fn flush_sprixels_inner(
     Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Image passes, installed on first use (issue #491)
-// ---------------------------------------------------------------------------
-
-/// Rows a frame repaints with text because a sprixel left them.
 pub(super) type RedrawnRows = smallvec::SmallVec<[u32; 8]>;
 
-/// The image passes of a terminal flush: the Kitty upload / placement pass
-/// and the Sixel / iTerm2 damage-tracked re-blit.
-///
-/// `Terminal::flush` and `InlineTerminal::flush` reach these only through
-/// [`graphics_passes`], and only [`Buffer::kitty_place`] and
-/// [`Buffer::sprixel_place`] install them, so a program that never draws an
-/// image does not link the Kitty encoder, the sprixel damage tracker or
-/// their hash tables. Until the first placement no buffer in the process
-/// holds one, and every pass is a no-op on empty placement lists (the Kitty
-/// pass returns at its unchanged fast path, the sprixel passes at their
-/// empty checks), so skipping them writes the same bytes.
 pub(crate) struct GraphicsPasses {
-    /// Rows previous-frame sprixels covered that this frame must repaint.
     pub(super) redrawn_rows: fn(&Buffer, &Buffer, GraphicsEmissionSupport) -> RedrawnRows,
-    /// Kitty uploads, placements and deletes for `current`.
     pub(super) kitty:
         fn(&mut KittyImageManager, &mut Sink, &[KittyPlacement], u32) -> io::Result<()>,
-    /// Sixel / iTerm2 re-blit of damaged or moved graphics.
     pub(super) sprixels: SprixelPass,
 }
 
-/// `(sink, current, previous, row_offset, support, redrawn_rows)`.
 type SprixelPass =
     fn(&mut Sink, &Buffer, &Buffer, u32, GraphicsEmissionSupport, &[u32]) -> io::Result<()>;
 
 static GRAPHICS_PASSES: std::sync::OnceLock<GraphicsPasses> = std::sync::OnceLock::new();
 
-/// Install the image passes for every terminal in the process. Called by
-/// the placement methods; cheap after the first call.
 pub(crate) fn enable_graphics_passes() {
     GRAPHICS_PASSES.get_or_init(|| GraphicsPasses {
         redrawn_rows: |current, previous, support| {
@@ -380,7 +294,6 @@ pub(crate) fn enable_graphics_passes() {
     });
 }
 
-/// The installed image passes, or `None` while no image was placed.
 #[inline]
 pub(super) fn graphics_passes() -> Option<&'static GraphicsPasses> {
     GRAPHICS_PASSES.get()

@@ -1,51 +1,19 @@
-//! Split-pane container widgets — `split_pane` (horizontal) and
-//! `vsplit_pane` (vertical). Each renders two panes separated by a 1-cell
-//! drag handle. Mouse drag and arrow-key adjustment update the stored ratio.
-//!
-//! Issue #223.
-
 use super::*;
 
-/// Keyboard step applied to `state.ratio` per arrow-key press when the handle is focused.
 const KEY_STEP: f64 = 0.05;
 
-/// Scale factor applied to the `[0.0, 1.0]` ratio to produce a `u16` flexbox
-/// `grow` weight. 1000 gives ~0.1% precision in pane sizes — finer than any
-/// terminal cell can render at typical widths, while staying well below
-/// `u16::MAX` so the two-pane sum can never overflow.
 const RATIO_GROW_SCALE: f64 = 1000.0;
 
-/// Direction of the split. Internal helper — public API is the `split_pane`
-/// (horizontal) / `vsplit_pane` (vertical) entry points.
 #[derive(Debug, Clone, Copy)]
 enum SplitOrientation {
-    /// Horizontal split: left | handle | right.
+    #[doc = " Horizontal split: left | handle | right."]
     Horizontal,
-    /// Vertical split: top / handle / bottom.
+    #[doc = " Vertical split: top / handle / bottom."]
     Vertical,
 }
 
 impl Context {
-    /// Horizontal split container with a draggable handle.
-    ///
-    /// Renders `left | │ | right`, where `│` is a 1-cell wide drag handle.
-    /// The handle is focusable; arrow keys (`Left`/`Right`) adjust the
-    /// ratio by 5% per press, and dragging the handle with the mouse
-    /// updates the ratio proportionally to the cursor's x position.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::SplitPaneState;
-    /// # let mut split = SplitPaneState::new(0.5);
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.split_pane(
-    ///     &mut split,
-    ///     |ui| { ui.text("left pane"); },
-    ///     |ui| { ui.text("right pane"); },
-    /// );
-    /// # });
-    /// ```
+    #[doc = " Horizontal split container with a draggable handle."]
     pub fn split_pane<L, R>(
         &mut self,
         state: &mut SplitPaneState,
@@ -59,25 +27,7 @@ impl Context {
         self.split_pane_impl(SplitOrientation::Horizontal, state, left, right)
     }
 
-    /// Vertical split container with a draggable handle.
-    ///
-    /// Mirrors [`Self::split_pane`] but stacks the panes vertically with a
-    /// 1-row horizontal divider (`─`) between them. The handle is focusable;
-    /// arrow keys (`Up`/`Down`) adjust the ratio by 5% per press.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::SplitPaneState;
-    /// # let mut split = SplitPaneState::new(0.5);
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.vsplit_pane(
-    ///     &mut split,
-    ///     |ui| { ui.text("top pane"); },
-    ///     |ui| { ui.text("bottom pane"); },
-    /// );
-    /// # });
-    /// ```
+    #[doc = " Vertical split container with a draggable handle."]
     pub fn vsplit_pane<T, B>(
         &mut self,
         state: &mut SplitPaneState,
@@ -103,8 +53,6 @@ impl Context {
         B: FnOnce(&mut Context),
     {
         let old_ratio = state.ratio;
-        // Reserve the focusable slot for the handle BEFORE the panes so
-        // tab order stays stable across frames regardless of pane content.
         let handle_focused = self.register_focusable();
         let focus_marker = if matches!(self.commands.last(), Some(Command::FocusMarker(_))) {
             self.commands.pop()
@@ -113,12 +61,10 @@ impl Context {
         };
         let (gained_focus, lost_focus) = self.focus_transitions(handle_focused);
 
-        // Process keyboard input (arrow keys) when the handle is focused.
         if handle_focused {
             self.consume_split_pane_keys(state, orientation);
         }
 
-        // Reserve the divider independently of the number of widgets in either pane.
         let handle_interaction_id = self.reserve_interaction_slot();
         let outer_interaction_id = self.rollback.interaction_count;
         self.consume_split_pane_drag(
@@ -229,8 +175,6 @@ impl Context {
         state: &mut SplitPaneState,
         orientation: SplitOrientation,
     ) {
-        // Hoist the orientation-dependent key codes outside the per-event
-        // loop so the match runs once per call, not once per pending key.
         let (neg, pos) = match orientation {
             SplitOrientation::Horizontal => (KeyCode::Left, KeyCode::Right),
             SplitOrientation::Vertical => (KeyCode::Up, KeyCode::Down),
@@ -246,9 +190,6 @@ impl Context {
                 consumed.push(i);
             }
         }
-        // Use abs/EPSILON instead of `!= 0.0` for clarity; behavior is
-        // unchanged for the realistic input range (delta is a sum of exact
-        // 0.05 increments, so any non-zero result is well above EPSILON).
         if delta.abs() > f64::EPSILON {
             state.set_ratio(state.ratio + delta);
         }
@@ -297,9 +238,6 @@ impl Context {
                 _ => {}
             }
         }
-        // A visible one-cell divider gives an exact previous-frame translation,
-        // even when an ancestor clips the outer pane. The active scroll stack
-        // is the fallback while a captured divider is outside the viewport.
         if let (Some(hit), Some(logical)) = (handle_rect, logical_handle)
             && !hit.is_empty()
         {
@@ -310,8 +248,6 @@ impl Context {
         }
 
         let mut consumed: Vec<usize> = Vec::new();
-        // #442: focus loss and resize end the drag (the release will never
-        // arrive), so they are replayed in order with the mouse events.
         let events: Vec<(usize, Option<crate::event::MouseEvent>)> = self
             .events
             .iter()
@@ -341,8 +277,6 @@ impl Context {
                         state.dragging = true;
                         consumed.push(i);
                     } else {
-                        // A new press elsewhere: any previous drag lost its
-                        // release.
                         state.dragging = false;
                     }
                 }
@@ -376,7 +310,6 @@ impl Context {
                     state.dragging = false;
                     consumed.push(i);
                 }
-                // Motion without a held button: the release was lost.
                 MouseKind::Moved if state.dragging => state.dragging = false,
                 _ => {}
             }

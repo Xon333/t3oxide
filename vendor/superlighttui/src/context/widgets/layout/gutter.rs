@@ -1,45 +1,12 @@
-//! Scrollable container variant with a per-line left gutter and search-style
-//! highlight rendering.
-//!
-//! Issue #235. Companion to the existing `scrollable` /
-//! `scroll_col` / `scroll_row` widgets in `layout.rs` and the `ScrollState`
-//! highlight extensions in `widgets/collections.rs`.
-//!
-//! Options live in a [`GutterOpts<G>`] struct rather than positional args so
-//! callers don't have to remember argument order. The 90% case (line numbers) gets a [`GutterOpts::line_numbers`]
-//! shortcut so most callers never write the closure manually.
-
 use super::*;
 
-/// Options for [`Context::scrollable_with_gutter`].
-///
-/// Carries the bookkeeping arguments together so call sites become readable:
-///
-/// ```no_run
-/// # use slt::{GutterOpts, ScrollState};
-/// # let mut scroll = ScrollState::default();
-/// # slt::run(|ui: &mut slt::Context| {
-/// // 90% case — automatic line numbers.
-/// ui.scrollable_with_gutter(
-///     &mut scroll,
-///     GutterOpts::line_numbers(120, 24),
-///     |ui, line| { ui.text(format!("line {line}")); },
-/// );
-///
-/// // Custom gutter labels.
-/// ui.scrollable_with_gutter(
-///     &mut scroll,
-///     GutterOpts::new(120, 24, |i| if i == 7 { "!".to_string() } else { String::new() }),
-///     |ui, line| { ui.text(format!("line {line}")); },
-/// );
-/// # });
-/// ```
+#[doc = " Options for [`Context::scrollable_with_gutter`]."]
 pub struct GutterOpts<G> {
-    /// Total number of content lines.
+    #[doc = " Total number of content lines."]
     pub total_lines: usize,
-    /// Viewport height in rows.
+    #[doc = " Viewport height in rows."]
     pub viewport_height: u32,
-    /// Closure that returns the gutter label for a given absolute line index.
+    #[doc = " Closure that returns the gutter label for a given absolute line index."]
     pub gutter_fn: G,
 }
 
@@ -47,7 +14,7 @@ impl<G> GutterOpts<G>
 where
     G: Fn(usize) -> String,
 {
-    /// Build options with an explicit gutter labeling closure.
+    #[doc = " Build options with an explicit gutter labeling closure."]
     pub fn new(total_lines: usize, viewport_height: u32, gutter_fn: G) -> Self {
         Self {
             total_lines,
@@ -58,11 +25,7 @@ where
 }
 
 impl GutterOpts<fn(usize) -> String> {
-    /// Shortcut for the 90% case: render 1-based line numbers in the gutter.
-    ///
-    /// Equivalent to `GutterOpts::new(total, viewport, |i| format!("{}", i + 1))`
-    /// but uses a function pointer to avoid forcing the caller to name the
-    /// closure type.
+    #[doc = " Shortcut for the 90% case: render 1-based line numbers in the gutter."]
     pub fn line_numbers(total_lines: usize, viewport_height: u32) -> Self {
         fn label(i: usize) -> String {
             format!("{}", i + 1)
@@ -76,41 +39,7 @@ impl GutterOpts<fn(usize) -> String> {
 }
 
 impl Context {
-    /// Scrollable column with a left gutter rendered per visible line.
-    ///
-    /// `state` is the active scroll state. `opts` carries `total_lines`,
-    /// `viewport_height`, and the gutter labeling closure (use
-    /// [`GutterOpts::line_numbers`] for the common case). `body_fn` is invoked
-    /// for each visible line and renders that line's content. Highlighted
-    /// lines (set via [`ScrollState::set_highlights`]) receive an accent
-    /// background.
-    ///
-    /// Returns a [`GutterResponse`] with the current highlight index and
-    /// total highlight count for callers wiring up `n` / `N` search-result
-    /// navigation keys.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::{GutterOpts, HighlightRange, ScrollState};
-    /// # let mut scroll = ScrollState::new();
-    /// # scroll.set_highlights(&[HighlightRange::line(7), HighlightRange::line(15)]);
-    /// # let lines: Vec<&str> = vec![];
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// let r = ui.scrollable_with_gutter(
-    ///     &mut scroll,
-    ///     GutterOpts::line_numbers(lines.len(), 10),
-    ///     |ui, abs_line| {
-    ///         if let Some(line) = lines.get(abs_line) {
-    ///             ui.text(*line);
-    ///         }
-    ///     },
-    /// );
-    /// if let Some(i) = r.current_highlight {
-    ///     // show "match i of N" status
-    /// }
-    /// # });
-    /// ```
+    #[doc = " Scrollable column with a left gutter rendered per visible line."]
     pub fn scrollable_with_gutter<G, F>(
         &mut self,
         state: &mut ScrollState,
@@ -127,18 +56,15 @@ impl Context {
             gutter_fn,
         } = opts;
 
-        // Sync state's bounds and clamp offset.
         state.set_bounds(total_lines as u32, viewport_height);
         let max_offset = total_lines.saturating_sub(viewport_height as usize);
         state.offset = state.offset.min(max_offset);
 
-        // Wheel scroll consumption — mirror the standard `scrollable` widget.
         let next_id = self.rollback.interaction_count;
         if let Some(rect) = self.prev_hit_map.get(next_id).copied() {
             self.gutter_consume_wheel(rect, state);
         }
 
-        // Compute gutter width across visible lines.
         let visible_count =
             (viewport_height as usize).min(total_lines.saturating_sub(state.offset));
         let mut gutter_w = 1usize;
@@ -156,7 +82,6 @@ impl Context {
         let theme = self.theme;
 
         let response = self.row(|ui| {
-            // Gutter column.
             let _ = ui.container().w(gutter_w as u32 + 1).col(|ui| {
                 for i in 0..visible_count {
                     let abs = state.offset + i;
@@ -182,8 +107,6 @@ impl Context {
                 }
             });
 
-            // Content column. Each visible line is rendered by the closure;
-            // highlights receive a background accent on the entire row.
             let _ = ui.container().grow(1).col(|ui| {
                 for i in 0..visible_count {
                     let abs = state.offset + i;

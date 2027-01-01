@@ -1,11 +1,3 @@
-//! Run loops and the shared frame kernel.
-//!
-//! Private module. The public entry points (`run*`, `RunConfig`, `DebugLayer`
-//! and the async handles) are re-exported from the crate root at their
-//! historical paths. Crate-internal items are glob re-exported here at
-//! `pub(crate)`, and the ones the rest of the crate names through the crate
-//! root are re-exported from `lib.rs`.
-
 mod accessible;
 #[cfg(all(feature = "crossterm", feature = "async"))]
 mod async_run;

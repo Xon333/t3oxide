@@ -1,23 +1,7 @@
-//! Chart widgets: sparkline, candlestick, line chart, scatter and histogram.
-
 use super::*;
 
 impl Context {
-    /// Render a single-line sparkline from numeric data.
-    ///
-    /// Uses the last `width` points (or fewer if the data is shorter) and maps
-    /// each point to one of `▁▂▃▄▅▆▇█`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// let samples = [12.0, 9.0, 14.0, 18.0, 16.0, 21.0, 20.0, 24.0];
-    /// ui.sparkline(&samples, 16);
-    /// # });
-    /// ```
-    ///
-    /// For per-point colors and missing values, see [`sparkline_styled`](Self::sparkline_styled).
+    #[doc = " Render a single-line sparkline from numeric data."]
     pub fn sparkline(&mut self, data: &[f64], width: u32) -> Response {
         const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
@@ -80,25 +64,7 @@ impl Context {
         response
     }
 
-    /// Render a sparkline with per-point colors.
-    ///
-    /// Each point can have its own color via `(f64, Option<Color>)` tuples.
-    /// Use `f64::NAN` for absent values (rendered as spaces).
-    ///
-    /// # Example
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// use slt::Color;
-    /// let data: Vec<(f64, Option<Color>)> = vec![
-    ///     (12.0, Some(Color::Green)),
-    ///     (9.0, Some(Color::Red)),
-    ///     (14.0, Some(Color::Green)),
-    ///     (f64::NAN, None),
-    ///     (18.0, Some(Color::Cyan)),
-    /// ];
-    /// ui.sparkline_styled(&data, 16);
-    /// # });
-    /// ```
+    #[doc = " Render a sparkline with per-point colors."]
     pub fn sparkline_styled(&mut self, data: &[(f64, Option<Color>)], width: u32) -> Response {
         const BLOCKS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 
@@ -272,7 +238,6 @@ impl Context {
             })
             .collect();
 
-        // Braille dot bit masks shared with `chart::braille` (fix #114).
         use crate::chart::{BRAILLE_LEFT_BITS as LEFT_BITS, BRAILLE_RIGHT_BITS as RIGHT_BITS};
 
         let mut grid = vec![vec![0u32; cols]; rows];
@@ -342,7 +307,7 @@ impl Context {
         response
     }
 
-    /// Render an OHLC candlestick chart.
+    #[doc = " Render an OHLC candlestick chart."]
     pub fn candlestick(
         &mut self,
         candles: &[Candle],
@@ -436,11 +401,7 @@ impl Context {
         response
     }
 
-    /// Render a multi-series chart with axes, legend, and auto-scaling.
-    ///
-    /// `width` and `height` must be non-zero. For dynamic sizing, read terminal
-    /// dimensions first (for example via `ui.width()` / `ui.height()`) and pass
-    /// the computed values to this method.
+    #[doc = " Render a multi-series chart with axes, legend, and auto-scaling."]
     pub fn chart(
         &mut self,
         configure: impl FnOnce(&mut ChartBuilder),
@@ -490,9 +451,7 @@ impl Context {
         response
     }
 
-    /// Renders a scatter plot.
-    ///
-    /// Each point is a (x, y) tuple. Uses braille markers.
+    #[doc = " Renders a scatter plot."]
     pub fn scatter(&mut self, data: &[(f64, f64)], width: u32, height: u32) -> Response {
         self.chart(
             |c| {
@@ -504,12 +463,12 @@ impl Context {
         )
     }
 
-    /// Render a histogram from raw data with auto-binning.
+    #[doc = " Render a histogram from raw data with auto-binning."]
     pub fn histogram(&mut self, data: &[f64], width: u32, height: u32) -> Response {
         self.histogram_with(data, |_| {}, width, height)
     }
 
-    /// Render a histogram with configuration options.
+    #[doc = " Render a histogram with configuration options."]
     pub fn histogram_with(
         &mut self,
         data: &[f64],
@@ -559,28 +518,7 @@ impl Context {
         response
     }
 
-    /// Render a candlestick chart with heavy box-drawing and half-block precision.
-    ///
-    /// Uses `┃` for wicks (heavier than `│`) and `▀`/`▄` at body edges for
-    /// sub-cell vertical precision, effectively doubling the price resolution.
-    ///
-    /// Each terminal cell represents two half-cells vertically: the body's open
-    /// and close prices snap to the nearest half-cell, so a body that covers an
-    /// odd number of half-cells terminates with `▀` (top half only) or `▄`
-    /// (bottom half only) rather than rounding to a full cell.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// use slt::{Candle, Color};
-    /// let candles = vec![
-    ///     Candle { open: 100.0, high: 108.0, low: 98.0, close: 105.0 },
-    ///     Candle { open: 105.0, high: 112.0, low: 103.0, close: 110.0 },
-    /// ];
-    /// ui.candlestick_hd(&candles, Color::Rgb(38, 166, 91), Color::Rgb(234, 57, 67));
-    /// # });
-    /// ```
+    #[doc = " Render a candlestick chart with heavy box-drawing and half-block precision."]
     pub fn candlestick_hd(
         &mut self,
         candles: &[Candle],
@@ -626,13 +564,10 @@ impl Context {
                 return;
             }
 
-            // Cell-resolution price-to-row map (used for wicks).
             let map_y = |v: f64| -> usize {
                 let t = if lo == hi { 0.5 } else { unit_ratio(v, lo, hi) };
                 ((1.0 - t) * h.saturating_sub(1) as f64).round() as usize
             };
-            // Half-cell resolution price-to-row map (used for body edges).
-            // Returns half-cell index in [0, 2h-1]; 0 = top of cell 0, 2h-1 = bottom of cell h-1.
             let half_rows = h.saturating_mul(2);
             let map_y_half = |v: f64| -> usize {
                 let t = if lo == hi { 0.5 } else { unit_ratio(v, lo, hi) };
@@ -642,13 +577,11 @@ impl Context {
             let n = candles.len();
 
             for (i, c) in candles.iter().enumerate() {
-                // Distribute candles evenly across full width
                 let x0 = i * w / n;
                 let x1 = ((i + 1) * w / n).saturating_sub(1).max(x0);
                 if x0 >= w {
                     continue;
                 }
-                // Wick at exact center of body range (inclusive)
                 let xm = x0 + (x1 - x0) / 2;
                 let color = if c.close >= c.open {
                     up_color
@@ -656,7 +589,6 @@ impl Context {
                     down_color
                 };
 
-                // Wick (cell-resolution; body draws over wick within its range).
                 let wick_top = map_y(c.high);
                 let wick_bot = map_y(c.low);
                 for row in wick_top..=wick_bot.min(h - 1) {
@@ -668,10 +600,6 @@ impl Context {
                     );
                 }
 
-                // Body uses half-cell precision: each cell covers two half-cells
-                // (top = 2·row, bottom = 2·row + 1). Body extends from
-                // `body_top_half` (highest price) down to `body_bot_half`
-                // (lowest price) inclusive, in half-cell units.
                 let body_top_half = map_y_half(c.open.max(c.close));
                 let body_bot_half = map_y_half(c.open.min(c.close));
                 let row_first = body_top_half / 2;

@@ -29,7 +29,6 @@ test('nested subagents expand independently without conflating forks',()=>{
 });
 test('all four filters preserve authoritative classification and status values',()=>{
  const rows=[thread('main'),thread('a','subagent','main','running'),thread('b','subagent','main','waiting'),thread('c','subagent','main','completed'),thread('d','subagent','main','failed'),thread('fork','fork','main'),{...thread('unknown'),lineage:null}];
- // Running/waiting status requires actual native execution identity.
  for (const row of rows.filter(row=>['running','waiting'].includes(row.status))) row.activeRunId=`run-${row.id}`;
  const data=shell(rows);
  assert.deepEqual(ids(threadList(data,'',{typeFilter:'main',grouped:true})),['main']);
@@ -92,7 +91,6 @@ test('deep collapsed family and search stay bounded without losing ancestor iden
  const r=threadList(data,'child-2499',{grouped:true});assert.ok(r.threads.length<=200);assert.ok(r.threads.every(t=>t.depth<=12));assert.equal(r.more,true);
 });
 
-// B1: project navigation is independent of whether a project has a human question.
 test('project inventory retains zero-thread projects with bounded completeness', () => {
   const source = shell([thread('one')]);
   source.projects.push({id:'empty',title:'Empty project'});

@@ -235,8 +235,6 @@ pub(super) fn draw_modal(
         .any(|(_, key)| key.code == KeyCode::Esc);
     let query_refresh = state.picker_query_refresh.take().as_deref() == Some(&modal.title);
     let ready = !layout_changed && !resuming && !dismissing;
-    // A queued Enter following a query edit needs the freshly ranked results.
-    // A replacement from any other source must paint before it can activate.
     let picker_key_ready = (!layout_changed || query_refresh) && !resuming && !dismissing;
     if layout_changed {
         state.modal_selected = indices
@@ -316,7 +314,6 @@ pub(super) fn draw_modal(
     } else {
         0
     };
-    // A long detail title must stay readable after the launcher shortens it.
     let title_in_body = !has_editor
         && !modal.detail.is_empty()
         && modal.title.width() > width.saturating_sub(7) as usize;
@@ -410,7 +407,6 @@ pub(super) fn draw_modal(
                         }
                     }
                     if local_picker && let Some(Action::ModalChoice(index)) = activation {
-                        // Only the original controller index can dispatch a choice.
                         activation = indices.get(index).copied().map(Action::ModalChoice);
                     }
                 }

@@ -1,66 +1,34 @@
-//! Commanding family state — key chords, command palette, screen stack and
-//! mode state.
-//!
-//! Rendered by `context/widgets/commanding.rs`.
-
-/// Default tick budget (~1s at 60Hz) after which a partially-typed chord
-/// is abandoned. Matches the tick clock used by notifications/animation.
-///
-/// Override per call site with
-/// [`Context::key_chord_timeout`](crate::Context::key_chord_timeout).
+#[doc = " Default tick budget (~1s at 60Hz) after which a partially-typed chord"]
+#[doc = " is abandoned. Matches the tick clock used by notifications/animation."]
 pub const DEFAULT_CHORD_TIMEOUT_TICKS: u64 = 60;
 
-/// Cross-frame partial-sequence buffer for
-/// [`Context::key_chord`](crate::Context::key_chord).
-///
-/// Persisted in `FrameState` across frames (same out/in policy as
-/// `keyed_states`). Holds at most one in-flight chord prefix; a mismatching
-/// key or a timeout clears it. You never construct this directly — SLT owns a
-/// single instance per [`Context`](crate::Context) and threads it through the
-/// frame loop for you.
-///
-/// # Example
-///
-/// ```no_run
-/// slt::run(|ui: &mut slt::Context| {
-///     // The buffer is managed internally; just call `key_chord`.
-///     if ui.key_chord("gg") {
-///         // jump to top
-///     }
-/// });
-/// ```
+#[doc = " Cross-frame partial-sequence buffer for"]
+#[doc = " [`Context::key_chord`](crate::Context::key_chord)."]
 #[derive(Debug, Default, Clone)]
 pub struct ChordState {
-    /// Characters accumulated so far toward some registered chord.
     pub(crate) pending: String,
-    /// Tick of the most recent accepted key; used for timeout expiry.
     pub(crate) last_tick: u64,
 }
 
-/// State for a command palette overlay.
-///
-/// Renders as a modal with a search input and filtered command list.
+#[doc = " State for a command palette overlay."]
 #[derive(Debug, Clone)]
 pub struct CommandPaletteState {
-    /// Available commands.
     commands: Vec<PaletteCommand>,
-    /// Current search query.
+    #[doc = " Current search query."]
     pub input: String,
-    /// Cursor index within `input`.
+    #[doc = " Cursor index within `input`."]
     pub cursor: usize,
-    /// Whether the palette modal is open.
+    #[doc = " Whether the palette modal is open."]
     pub open: bool,
-    /// The last selected command index, set when the user confirms a selection.
-    /// Check this after `response.changed` is true.
+    #[doc = " The last selected command index, set when the user confirms a selection."]
+    #[doc = " Check this after `response.changed` is true."]
     pub last_selected: Option<usize>,
     selected: usize,
-    /// Cached filtered indices for the last `input` value. Avoids running
-    /// `fuzzy_score` twice per frame (clamp + render).
     filter_cache: Option<(String, Vec<usize>)>,
 }
 
 impl CommandPaletteState {
-    /// Create command palette state from a command list.
+    #[doc = " Create command palette state from a command list."]
     pub fn new(commands: Vec<PaletteCommand>) -> Self {
         Self {
             commands,
@@ -73,24 +41,24 @@ impl CommandPaletteState {
         }
     }
 
-    /// Return all available commands.
+    #[doc = " Return all available commands."]
     pub fn commands(&self) -> &[PaletteCommand] {
         &self.commands
     }
 
-    /// Replace all commands and synchronize filter and selection state.
+    #[doc = " Replace all commands and synchronize filter and selection state."]
     pub fn set_commands(&mut self, commands: Vec<PaletteCommand>) {
         self.commands = commands;
         self.synchronize_commands();
     }
 
-    /// Append a command and invalidate the filter cache.
+    #[doc = " Append a command and invalidate the filter cache."]
     pub fn push_command(&mut self, command: PaletteCommand) {
         self.commands.push(command);
         self.synchronize_commands();
     }
 
-    /// Remove and return a command by data index.
+    #[doc = " Remove and return a command by data index."]
     pub fn remove_command(&mut self, index: usize) -> Option<PaletteCommand> {
         if index >= self.commands.len() {
             return None;
@@ -100,7 +68,7 @@ impl CommandPaletteState {
         Some(command)
     }
 
-    /// Remove all commands and reset cache-coupled selection state.
+    #[doc = " Remove all commands and reset cache-coupled selection state."]
     pub fn clear_commands(&mut self) {
         self.commands.clear();
         self.synchronize_commands();
@@ -114,7 +82,7 @@ impl CommandPaletteState {
             .filter(|&index| index < self.commands.len());
     }
 
-    /// Toggle open/closed state and reset input when opening.
+    #[doc = " Toggle open/closed state and reset input when opening."]
     pub fn toggle(&mut self) {
         self.open = !self.open;
         if self.open {
@@ -169,13 +137,6 @@ impl CommandPaletteState {
         Some(score)
     }
 
-    /// Cached variant of [`Self::filtered_indices`].
-    ///
-    /// Reuses the previous result when `self.input` has not changed since the
-    /// last call. `command_palette()` invokes this twice per frame (before key
-    /// handling, to clamp the selection index, and again for render); on idle
-    /// frames the second call is served from cache instead of re-running
-    /// `fuzzy_score` over the full command list.
     pub(crate) fn filtered_indices_cached(&mut self) -> &[usize] {
         let needs_recompute = match &self.filter_cache {
             Some((cached_input, _)) => *cached_input != self.input,
@@ -242,21 +203,19 @@ impl CommandPaletteState {
     }
 }
 
-// ── Command Palette ───────────────────────────────────────────────────
-
-/// A single command entry in the palette.
+#[doc = " A single command entry in the palette."]
 #[derive(Debug, Clone)]
 pub struct PaletteCommand {
-    /// Primary command label.
+    #[doc = " Primary command label."]
     pub label: String,
-    /// Supplemental command description.
+    #[doc = " Supplemental command description."]
     pub description: String,
-    /// Optional keyboard shortcut hint.
+    #[doc = " Optional keyboard shortcut hint."]
     pub shortcut: Option<String>,
 }
 
 impl PaletteCommand {
-    /// Create a new palette command.
+    #[doc = " Create a new palette command."]
     pub fn new(label: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -265,7 +224,7 @@ impl PaletteCommand {
         }
     }
 
-    /// Set a shortcut hint displayed alongside the command.
+    #[doc = " Set a shortcut hint displayed alongside the command."]
     #[must_use]
     pub fn shortcut(mut self, s: impl Into<String>) -> Self {
         self.shortcut = Some(s.into());
@@ -273,27 +232,7 @@ impl PaletteCommand {
     }
 }
 
-/// Navigation stack state for multi-screen apps.
-///
-/// Tracks screen names in a push/pop stack while preserving the root screen.
-/// Each screen gets isolated focus and hook state when used with
-/// [`crate::Context::screen`].
-///
-/// # Example
-///
-/// ```no_run
-/// let mut screens = slt::ScreenState::new("main");
-///
-/// slt::run(|ui| {
-///     let current = screens.current().to_string();
-///     if current == "main" {
-///         if ui.button("Settings").clicked { screens.push("settings"); }
-///     }
-///     if current == "settings" {
-///         if ui.button("Back").clicked { screens.pop(); }
-///     }
-/// });
-/// ```
+#[doc = " Navigation stack state for multi-screen apps."]
 #[derive(Debug)]
 pub struct ScreenState {
     id: u64,
@@ -345,7 +284,7 @@ fn next_screen_state_id() -> u64 {
 }
 
 impl ScreenState {
-    /// Create a screen stack with an initial root screen.
+    #[doc = " Create a screen stack with an initial root screen."]
     pub fn new(initial: impl Into<String>) -> Self {
         Self {
             id: next_screen_state_id(),
@@ -359,11 +298,11 @@ impl ScreenState {
         self.id
     }
 
-    /// Return the current screen name (top of the stack).
-    ///
-    /// # Panics
-    ///
-    /// Panics only if an internal invariant is broken: a [`ScreenState`] always holds at least one screen.
+    #[doc = " Return the current screen name (top of the stack)."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics only if an internal invariant is broken: a [`ScreenState`] always holds at least one screen."]
     pub fn current(&self) -> &str {
         self.stack
             .last()
@@ -371,42 +310,39 @@ impl ScreenState {
             .as_str()
     }
 
-    /// Push a new screen onto the stack.
+    #[doc = " Push a new screen onto the stack."]
     pub fn push(&mut self, name: impl Into<String>) {
         self.stack.push(name.into());
     }
 
-    /// Pop the current screen, preserving the root screen.
+    #[doc = " Pop the current screen, preserving the root screen."]
     pub fn pop(&mut self) {
         if self.can_pop() {
             self.stack.pop();
         }
     }
 
-    /// Return current stack depth.
+    #[doc = " Return current stack depth."]
     pub fn depth(&self) -> usize {
         self.stack.len()
     }
 
-    /// Return `true` if popping is allowed.
+    #[doc = " Return `true` if popping is allowed."]
     pub fn can_pop(&self) -> bool {
         self.stack.len() > 1
     }
 
-    /// Return `true` if `name` is currently present in the navigation stack.
+    #[doc = " Return `true` if `name` is currently present in the navigation stack."]
     pub fn contains(&self, name: &str) -> bool {
         self.stack.iter().any(|screen| screen == name)
     }
 
-    /// Reset to only the root screen.
+    #[doc = " Reset to only the root screen."]
     pub fn reset(&mut self) {
         self.stack.truncate(1);
     }
 
-    /// Remove retained focus state for a screen that is no longer on the stack.
-    ///
-    /// Returns `false` when the screen is still active or stacked, because
-    /// dropping focus for a live screen would make back navigation jumpy.
+    #[doc = " Remove retained focus state for a screen that is no longer on the stack."]
     pub fn remove_inactive(&mut self, name: &str) -> bool {
         self.sync_focus();
         if self.contains(name) {
@@ -419,10 +355,7 @@ impl ScreenState {
         removed
     }
 
-    /// Retain inactive focus-state entries accepted by `keep`.
-    ///
-    /// Screens still present in the stack are always kept. Returns the number
-    /// of focus-state entries removed.
+    #[doc = " Retain inactive focus-state entries accepted by `keep`."]
     pub fn retain_inactive(&mut self, mut keep: impl FnMut(&str) -> bool) -> usize {
         self.sync_focus();
         let before = self.focus_state.len();
@@ -446,15 +379,11 @@ impl ScreenState {
         before - self.focus_state.len()
     }
 
-    /// Number of retained per-screen focus entries.
-    ///
-    /// Diagnostic helper for apps with runtime-generated screen names.
+    #[doc = " Number of retained per-screen focus entries."]
     pub fn focus_state_count(&self) -> usize {
         self.focus_state.len()
     }
 
-    /// Apply a deferred navigation request recorded inside a
-    /// [`crate::Context::screen`] closure (issue #279).
     pub(crate) fn apply_nav(&mut self, nav: ScreenNav) {
         match nav {
             ScreenNav::Push(name) => self.push(name),
@@ -527,37 +456,17 @@ impl ScreenState {
     }
 }
 
-/// A deferred screen-navigation request recorded inside a
-/// [`crate::Context::screen`] closure and applied to the active
-/// [`ScreenState`] after the closure returns (issue #279).
 #[derive(Debug, Clone)]
 pub(crate) enum ScreenNav {
-    /// Push a new screen onto the stack.
+    #[doc = " Push a new screen onto the stack."]
     Push(String),
-    /// Pop the current screen, preserving the root.
+    #[doc = " Pop the current screen, preserving the root."]
     Pop,
-    /// Reset to only the root screen.
+    #[doc = " Reset to only the root screen."]
     Reset,
 }
 
-/// Named mode system with independent screen stacks.
-///
-/// Each mode contains its own [`ScreenState`]. Switching modes preserves
-/// the previous mode's screen stack, focus, and hook state.
-///
-/// # Example
-///
-/// ```no_run
-/// let mut modes = slt::ModeState::new("app", "home");
-/// modes.add_mode("settings", "general");
-///
-/// slt::run(|ui| {
-///     if ui.key('1') { modes.switch_mode("app"); }
-///     if ui.key('2') { modes.switch_mode("settings"); }
-///     let mode = modes.active_mode().to_string();
-///     ui.text(format!("Mode: {}", mode));
-/// });
-/// ```
+#[doc = " Named mode system with independent screen stacks."]
 #[derive(Debug, Clone)]
 pub struct ModeState {
     modes: std::collections::HashMap<String, ScreenState>,
@@ -565,7 +474,7 @@ pub struct ModeState {
 }
 
 impl ModeState {
-    /// Create a mode system with an initial mode and screen.
+    #[doc = " Create a mode system with an initial mode and screen."]
     pub fn new(mode: impl Into<String>, screen: impl Into<String>) -> Self {
         let mode = mode.into();
         let mut modes = std::collections::HashMap::new();
@@ -576,7 +485,7 @@ impl ModeState {
         }
     }
 
-    /// Add a new mode with an initial screen.
+    #[doc = " Add a new mode with an initial screen."]
     pub fn add_mode(&mut self, mode: impl Into<String>, screen: impl Into<String>) {
         let mode = mode.into();
         self.modes
@@ -584,27 +493,20 @@ impl ModeState {
             .or_insert_with(|| ScreenState::new(screen));
     }
 
-    /// Switch to a different mode. The mode must have been added with [`Self::add_mode`].
-    ///
-    /// Panics if the mode does not exist. For a non-panicking variant that
-    /// reports success, use [`Self::try_switch_mode`].
-    ///
-    /// # Panics
-    ///
-    /// Panics if `mode` was never registered with [`ModeState::add_mode`].
+    #[doc = " Switch to a different mode. The mode must have been added with [`Self::add_mode`]."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics if `mode` was never registered with [`ModeState::add_mode`]."]
     pub fn switch_mode(&mut self, mode: impl Into<String>) {
         let mode = mode.into();
         assert!(self.modes.contains_key(&mode), "mode '{mode}' not found");
         self.active = mode;
     }
 
-    /// Switch modes, returning `true` when the mode exists and the switch
-    /// happened, or `false` when the mode has not been registered via
-    /// [`Self::add_mode`].
-    ///
-    /// Prefer this over [`Self::switch_mode`] when the mode name comes from
-    /// user input, key bindings, or anywhere the value could be unexpected
-    /// at runtime — an unknown mode should not crash the host application.
+    #[doc = " Switch modes, returning `true` when the mode exists and the switch"]
+    #[doc = " happened, or `false` when the mode has not been registered via"]
+    #[doc = " [`Self::add_mode`]."]
     pub fn try_switch_mode(&mut self, mode: impl Into<String>) -> bool {
         let mode = mode.into();
         if !self.modes.contains_key(&mode) {
@@ -614,48 +516,44 @@ impl ModeState {
         true
     }
 
-    /// Return the active mode name.
+    #[doc = " Return the active mode name."]
     pub fn active_mode(&self) -> &str {
         &self.active
     }
 
-    /// Get a reference to the active mode's screen state.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if an internal invariant is broken: the active mode is always registered.
+    #[doc = " Get a reference to the active mode's screen state."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics only if an internal invariant is broken: the active mode is always registered."]
     pub fn screens(&self) -> &ScreenState {
         self.modes
             .get(&self.active)
             .expect("active mode must exist")
     }
 
-    /// Get a mutable reference to the active mode's screen state.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if an internal invariant is broken: the active mode is always registered.
+    #[doc = " Get a mutable reference to the active mode's screen state."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics only if an internal invariant is broken: the active mode is always registered."]
     pub fn screens_mut(&mut self) -> &mut ScreenState {
         self.modes
             .get_mut(&self.active)
             .expect("active mode must exist")
     }
 
-    /// Return `true` when a mode has been registered.
+    #[doc = " Return `true` when a mode has been registered."]
     pub fn contains_mode(&self, mode: &str) -> bool {
         self.modes.contains_key(mode)
     }
 
-    /// Number of registered modes.
-    ///
-    /// Diagnostic helper for dynamic mode sets.
+    #[doc = " Number of registered modes."]
     pub fn mode_count(&self) -> usize {
         self.modes.len()
     }
 
-    /// Remove an inactive mode and its retained screen state.
-    ///
-    /// The active mode is preserved and returns `false`.
+    #[doc = " Remove an inactive mode and its retained screen state."]
     pub fn remove_mode(&mut self, mode: &str) -> bool {
         if self.active == mode {
             return false;
@@ -663,9 +561,7 @@ impl ModeState {
         self.modes.remove(mode).is_some()
     }
 
-    /// Retain inactive modes accepted by `keep`.
-    ///
-    /// The active mode is always retained. Returns the number of modes removed.
+    #[doc = " Retain inactive modes accepted by `keep`."]
     pub fn retain_modes(&mut self, mut keep: impl FnMut(&str) -> bool) -> usize {
         let before = self.modes.len();
         let active = self.active.as_str();
@@ -686,7 +582,6 @@ mod mode_state_tests {
         assert!(modes.try_switch_mode("settings"));
         assert_eq!(modes.active_mode(), "settings");
         assert!(!modes.try_switch_mode("nonexistent"));
-        // Active mode must not change when the switch is rejected.
         assert_eq!(modes.active_mode(), "settings");
     }
 

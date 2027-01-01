@@ -1,7 +1,3 @@
-// Tool description/output extraction ported and adapted from t3term
-// d1d33e89ae16dd09a4ff1e2a9f1570b3416a0c1e src/transcript.rs
-// (tool_argument, output_text, tool_output, describe_as). MIT, Krish Garg.
-// See LICENSES/t3term-LICENSE.txt and NOTICE. No T3 projector is copied.
 import { outputText } from './tool-output.mjs';
 import { privateToolReceipt, transcriptToolInput } from './transcript-cards.mjs';
 import { clip, historyAnchor, identifier, requireThat } from './core.mjs';
@@ -73,8 +69,6 @@ export function activityPage(rows, options = {}) {
     hasMore: trimmed || options.hasMore === true, historyCursor: cursor };
 }
 
-// Streaming summaries can grow without another snapshot. Reapply the same
-// finite metadata budget without altering the readable transcript or its cursor.
 export function trimActivity(page, sequence) {
   if (!page) return;
   let bytes = 2; const items = [];
@@ -102,7 +96,6 @@ function fileChanges(item) {
   if (Number.isSafeInteger(item.additions) || Number.isSafeInteger(item.deletions)) {
     lines.push(`+${item.additions ?? 0} −${item.deletions ?? 0}`);
   }
-  // Upstream can omit patches. A failed edit may carry its error in diffStr.
   if (typeof item.diffStr === 'string') lines.push(item.diffStr);
   return lines.join('\n');
 }
@@ -136,8 +129,6 @@ export function activityDetail(item, request) {
       (Array.isArray(item.changes) && item.changes.length > 24) ||
       (item.type === 'todo_list' && Array.isArray(item.items ?? item.steps ?? item.todos) &&
         (item.items ?? item.steps ?? item.todos).length > 24) };
-  // JSON escaping can cost more bytes than the text. Keep the wire frame
-  // finite even for control-heavy output; never clip or rewrite source IDs.
   while (Buffer.byteLength(JSON.stringify(detail)) > ACTIVITY_LIMIT.detailFrame) {
     const field = Buffer.byteLength(JSON.stringify(detail.input)) > Buffer.byteLength(JSON.stringify(detail.output)) ? 'input' : 'output';
     requireThat(detail[field].length > 0, 'Activity identity exceeds the supported detail budget.', 'too_large');

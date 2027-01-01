@@ -207,8 +207,6 @@ test('NDJSON launch selection reaches one journalled native launch and returns i
   });
   const extra={title:' Exact title ',message:'\nFirst message\n',modelSelection:chosen};
   h.send('launch','launch-selected',extra);
-  // The durable journal fsyncs synchronously; one event-loop turn completes the
-  // real adapter's NDJSON lane, catalog validation, journal and receipt path.
   await tick();
   assert.deepEqual(h.reply('launch-selected'),{v:1,environmentId:'env-a',id:'launch-selected',result:{threadId:'launch-selected'}});
   assert.deepEqual(calls.map(c=>c.tag),['server.getConfig','orchestration.launchThread']);

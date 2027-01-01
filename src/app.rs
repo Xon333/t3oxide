@@ -1,5 +1,3 @@
-//! One event-driven client workspace. Background reads never acquire mutation
-//! authority; every write is journaled before it reaches the adapter.
 mod actions;
 mod clipboard;
 mod dashboard;
@@ -84,7 +82,6 @@ fn live_pin_parents(environments: &[Environment], candidates: &Value) -> Vec<(St
         let Ok(value) = connection.request("list", json!({"pinParentLookup": lookup}), None) else {
             continue;
         };
-        // Only accept exact identities requested from this verified environment.
         for id in refs {
             let pair = (&environment.environment_id, id);
             if array(&value, "livePinParents").contains(&json!(pair)) {
@@ -743,8 +740,6 @@ impl App {
         {
             let mut cache = self.draft_cache.lock().unwrap();
             let text = self.text();
-            // An ACK can reach the worker before the UI consumes its event.
-            // Its newer empty cache marker must win over the still drawn editor.
             if let Some((version, cached)) = cache.get(&key)
                 && *version > self.draft_version
                 && cached.is_empty()
@@ -1042,15 +1037,11 @@ impl App {
             .iter()
             .flat_map(|h| h.page.threads.iter().cloned())
             .collect();
-        // Server matches may come from messages, not titles: do not erase them
-        // by applying the loaded-title filter a second time.
         let search = self.server_search;
         let mut expanded = self
             .workspace_expansion()
             .unwrap_or_else(|| self.expanded.clone());
         if search {
-            // Each returned row is an explicit search match, including children
-            // whose parent also matched. Keep browsing expansion independent.
             expanded.extend(self.threads.iter().map(Thread::key));
         }
         let unread = self
@@ -1284,8 +1275,6 @@ impl App {
         self.recents.retain(|(p, t)| *p != profile || t != &thread);
         self.recents.push_front((profile, thread));
         self.recents.truncate(32);
-        // Track a connecting helper immediately so switching sources closes
-        // its handshake even when another foreground read is still retiring.
         let connection = Connection::start(env)?;
         self.active.as_mut().unwrap().connection = Some(connection.clone());
         self.save_ui()?;
@@ -1830,8 +1819,6 @@ impl App {
                 ReadKind::Watch { navigation: token },
             )
         };
-        // History/watch acknowledgements belong to navigation, independently of
-        // temporary menus. Opening Commands must not cancel a live attachment.
         self.read_on(c, op, fields, kind, false)?;
         if let Some(active) = &mut self.active {
             active.status = "Synchronizing".into();
@@ -1948,7 +1935,6 @@ impl App {
             }
             for choice in &d.choices {
                 (&choice.label, &choice.description, choice.checked).hash(&mut identity);
-                // The detail already covers the full workspace patch. Hash only its binding here.
                 if let Intent::Leaf(leaf::ReviewAction::Snapshot(source, _)) = &choice.intent {
                     format!("{source:?}").hash(&mut identity);
                 } else {

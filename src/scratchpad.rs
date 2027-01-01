@@ -1,5 +1,3 @@
-//! Shared scratchpad draft, local backlog and pointer intents.
-
 use crate::state::State;
 use anyhow::Result;
 use serde::Deserialize;
@@ -47,7 +45,6 @@ pub(crate) enum SaveOutcome {
     Recovered,
 }
 
-/// An explicit scratchpad edit, local capture, or read-only navigation request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Intent {
     DraftChanged(String),
@@ -70,7 +67,6 @@ pub(crate) enum Pointer<'a> {
     Empty,
 }
 
-/// Resolve an explicitly activated pointer. Editing and pasting never run commands.
 pub(crate) fn parse(text: &str) -> Pointer<'_> {
     let command = text.trim_start();
     if command.trim_end() == "?" {
@@ -97,7 +93,6 @@ pub(crate) fn parse(text: &str) -> Pointer<'_> {
     }
 }
 
-/// Use a private sibling of the state file. Refuse an existing link or shared directory.
 pub(crate) fn private_directory(path: &std::path::Path) -> Result<()> {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
     match std::fs::DirBuilder::new().mode(0o700).create(path) {
@@ -143,7 +138,6 @@ pub(crate) fn board_path(state: &std::path::Path, name: &str) -> Result<std::pat
     Ok(path)
 }
 
-/// Keeps the last observed revision with the local edit until it reaches disk.
 #[derive(Debug, Default)]
 pub(crate) struct Session {
     pub snapshot: Scratchpad,
@@ -212,8 +206,6 @@ impl Session {
         note: &str,
     ) -> Result<()> {
         let current = &self.snapshot.draft;
-        // A debounce may have committed the staged text while the user reviewed it.
-        // Only this session's own write can advance the staged revision.
         let expected = if self.last_write == Some((staged_revision, current.revision))
             && current.text == source
         {

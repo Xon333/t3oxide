@@ -1,37 +1,28 @@
-//! Animation primitives: tweens, springs, keyframes, sequences, and staggers.
-//!
-//! All animations are tick-based — call the `value()` method each frame with
-//! the current [`Context::tick`](crate::Context::tick) to advance. No timers
-//! or threads involved.
-
 use std::f64::consts::PI;
 
-/// Linear interpolation between `a` and `b` at position `t` (0.0..=1.0).
-///
-/// Values of `t` outside `[0, 1]` are not clamped; use an easing function
-/// first if you need clamping.
+#[doc = " Linear interpolation between `a` and `b` at position `t` (0.0..=1.0)."]
 pub fn lerp(a: f64, b: f64, t: f64) -> f64 {
     a + (b - a) * t
 }
 
-/// Linear easing: constant rate from 0.0 to 1.0.
+#[doc = " Linear easing: constant rate from 0.0 to 1.0."]
 pub fn ease_linear(t: f64) -> f64 {
     clamp01(t)
 }
 
-/// Quadratic ease-in: slow start, fast end.
+#[doc = " Quadratic ease-in: slow start, fast end."]
 pub fn ease_in_quad(t: f64) -> f64 {
     let t = clamp01(t);
     t * t
 }
 
-/// Quadratic ease-out: fast start, slow end.
+#[doc = " Quadratic ease-out: fast start, slow end."]
 pub fn ease_out_quad(t: f64) -> f64 {
     let t = clamp01(t);
     1.0 - (1.0 - t) * (1.0 - t)
 }
 
-/// Quadratic ease-in-out: slow start, fast middle, slow end.
+#[doc = " Quadratic ease-in-out: slow start, fast middle, slow end."]
 pub fn ease_in_out_quad(t: f64) -> f64 {
     let t = clamp01(t);
     if t < 0.5 {
@@ -41,19 +32,19 @@ pub fn ease_in_out_quad(t: f64) -> f64 {
     }
 }
 
-/// Cubic ease-in: slow start, fast end (stronger than quadratic).
+#[doc = " Cubic ease-in: slow start, fast end (stronger than quadratic)."]
 pub fn ease_in_cubic(t: f64) -> f64 {
     let t = clamp01(t);
     t * t * t
 }
 
-/// Cubic ease-out: fast start, slow end (stronger than quadratic).
+#[doc = " Cubic ease-out: fast start, slow end (stronger than quadratic)."]
 pub fn ease_out_cubic(t: f64) -> f64 {
     let t = clamp01(t);
     1.0 - (1.0 - t).powi(3)
 }
 
-/// Cubic ease-in-out: slow start, fast middle, slow end (stronger than quadratic).
+#[doc = " Cubic ease-in-out: slow start, fast middle, slow end (stronger than quadratic)."]
 pub fn ease_in_out_cubic(t: f64) -> f64 {
     let t = clamp01(t);
     if t < 0.5 {
@@ -63,7 +54,7 @@ pub fn ease_in_out_cubic(t: f64) -> f64 {
     }
 }
 
-/// Elastic ease-out: overshoots the target and oscillates before settling.
+#[doc = " Elastic ease-out: overshoots the target and oscillates before settling."]
 pub fn ease_out_elastic(t: f64) -> f64 {
     let t = clamp01(t);
     if t == 0.0 {
@@ -76,7 +67,7 @@ pub fn ease_out_elastic(t: f64) -> f64 {
     }
 }
 
-/// Bounce ease-out: simulates a ball bouncing before coming to rest.
+#[doc = " Bounce ease-out: simulates a ball bouncing before coming to rest."]
 pub fn ease_out_bounce(t: f64) -> f64 {
     let t = clamp01(t);
     let n1 = 7.5625;
@@ -96,25 +87,7 @@ pub fn ease_out_bounce(t: f64) -> f64 {
     }
 }
 
-/// Linear interpolation between two values over a duration, with optional easing.
-///
-/// A `Tween` advances from `from` to `to` over `duration_ticks` render ticks.
-/// Call [`Tween::value`] each frame with the current tick to get the
-/// interpolated value. The tween is inactive until [`Tween::reset`] is called
-/// with a start tick.
-///
-/// # Example
-///
-/// ```
-/// use slt::Tween;
-/// use slt::anim::ease_out_quad;
-///
-/// let mut tween = Tween::new(0.0, 100.0, 20).easing(ease_out_quad);
-/// tween.reset(0);
-///
-/// let v = tween.value(10); // roughly halfway, eased
-/// assert!(v > 50.0);       // ease-out is faster at the start
-/// ```
+#[doc = " Linear interpolation between two values over a duration, with optional easing."]
 #[must_use = "builder methods return a new value; bind or pass it"]
 pub struct Tween {
     from: f64,
@@ -127,11 +100,7 @@ pub struct Tween {
 }
 
 impl Tween {
-    /// Create a new tween from `from` to `to` over `duration_ticks` ticks.
-    ///
-    /// Uses linear easing by default. Call [`Tween::easing`] to change it.
-    /// The tween starts paused; call [`Tween::reset`] with the current tick
-    /// before reading values.
+    #[doc = " Create a new tween from `from` to `to` over `duration_ticks` ticks."]
     pub fn new(from: f64, to: f64, duration_ticks: u64) -> Self {
         Self {
             from,
@@ -144,25 +113,19 @@ impl Tween {
         }
     }
 
-    /// Set the easing function used to interpolate the value.
-    ///
-    /// Any function with signature `fn(f64) -> f64` that maps `[0, 1]` to
-    /// `[0, 1]` works. The nine built-in options are in this module.
+    #[doc = " Set the easing function used to interpolate the value."]
     pub fn easing(mut self, f: fn(f64) -> f64) -> Self {
         self.easing = f;
         self
     }
 
-    /// Register a callback that runs once when the tween completes.
+    #[doc = " Register a callback that runs once when the tween completes."]
     pub fn on_complete(mut self, f: impl FnMut() + 'static) -> Self {
         self.on_complete = Some(Box::new(f));
         self
     }
 
-    /// Return the interpolated value at the given `tick`.
-    ///
-    /// Returns `to` immediately if the tween has finished or `duration_ticks`
-    /// is zero. Marks the tween as done once `tick >= start_tick + duration_ticks`.
+    #[doc = " Return the interpolated value at the given `tick`."]
     pub fn value(&mut self, tick: u64) -> f64 {
         if self.done {
             return self.to;
@@ -191,43 +154,30 @@ impl Tween {
         lerp(self.from, self.to, eased)
     }
 
-    /// Returns `true` if the tween has reached its end value.
+    #[doc = " Returns `true` if the tween has reached its end value."]
     pub fn is_done(&self) -> bool {
         self.done
     }
 
-    /// Restart the tween, treating `tick` as the new start time.
+    #[doc = " Restart the tween, treating `tick` as the new start time."]
     pub fn reset(&mut self, tick: u64) {
         self.start_tick = tick;
         self.done = false;
     }
 }
 
-/// Default animation duration in ticks used by
-/// [`Context::animate_bool`](crate::Context::animate_bool) and
-/// [`Context::animate_value`](crate::Context::animate_value) when no explicit
-/// duration is supplied.
-///
-/// 12 ticks at the default 60 Hz tick rate is roughly 200 ms — short enough
-/// to feel snappy, long enough to read as motion.
+#[doc = " Default animation duration in ticks used by"]
+#[doc = " [`Context::animate_bool`](crate::Context::animate_bool) and"]
+#[doc = " [`Context::animate_value`](crate::Context::animate_value) when no explicit"]
+#[doc = " duration is supplied."]
 pub const DEFAULT_ANIMATE_TICKS: u64 = 12;
 
-/// Internal state used by [`Context::animate_value`] /
-/// [`Context::animate_bool`] to drive an implicit
-/// `Tween` keyed in `Context::named_states`.
-///
-/// Stores the most recently seen `target` so the tween can smoothly retarget
-/// when the caller changes the goal mid-animation. Not part of the public
-/// API; users keying their own animation state should construct a [`Tween`]
-/// directly.
 pub(crate) struct AnimState {
     pub(crate) tween: Tween,
     pub(crate) last_target: f64,
 }
 
 impl AnimState {
-    /// Initialize with the tween already at its target so the first sample
-    /// has no visible animation pop.
     pub(crate) fn new(target: f64, tick: u64) -> Self {
         let mut tween = Tween::new(target, target, 0);
         tween.reset(tick);
@@ -237,14 +187,7 @@ impl AnimState {
         }
     }
 
-    /// Sample the current value, retargeting if the goal changed.
-    ///
-    /// On retarget the new tween starts from the current interpolated value,
-    /// avoiding a visible jump when the target flips mid-flight. A
-    /// `duration_ticks` of 0 snaps to the new target immediately.
     pub(crate) fn sample(&mut self, target: f64, duration_ticks: u64, tick: u64) -> f64 {
-        // Compare bit patterns so two NaNs are treated as equal — avoids
-        // re-resetting forever if a caller threads NaN through.
         if self.last_target.to_bits() != target.to_bits() {
             let current = self.tween.value(tick);
             self.tween = Tween::new(current, target, duration_ticks);
@@ -255,15 +198,15 @@ impl AnimState {
     }
 }
 
-/// Defines how an animation behaves after reaching its end.
+#[doc = " Defines how an animation behaves after reaching its end."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopMode {
-    /// Play once, then stay at the final value.
+    #[doc = " Play once, then stay at the final value."]
     Once,
-    /// Restart from the beginning each cycle.
+    #[doc = " Restart from the beginning each cycle."]
     Repeat,
-    /// Alternate forward and backward each cycle.
+    #[doc = " Alternate forward and backward each cycle."]
     PingPong,
 }
 
@@ -273,31 +216,7 @@ struct KeyframeStop {
     value: f64,
 }
 
-/// Multi-stop keyframe animation over a fixed tick duration.
-///
-/// `Keyframes` is similar to CSS `@keyframes`: define multiple stops in the
-/// normalized `[0.0, 1.0]` timeline, then sample the value with
-/// [`Keyframes::value`] using the current render tick.
-///
-/// Stops are sorted by position when sampled. Each segment between adjacent
-/// stops can use its own easing function.
-///
-/// # Example
-///
-/// ```
-/// use slt::anim::{ease_in_cubic, ease_out_quad, Keyframes, LoopMode};
-///
-/// let mut keyframes = Keyframes::new(60)
-///     .stop(0.0, 0.0)
-///     .stop(0.5, 100.0)
-///     .stop(1.0, 40.0)
-///     .segment_easing(0, ease_out_quad)
-///     .segment_easing(1, ease_in_cubic)
-///     .loop_mode(LoopMode::PingPong);
-///
-/// keyframes.reset(10);
-/// let _ = keyframes.value(40);
-/// ```
+#[doc = " Multi-stop keyframe animation over a fixed tick duration."]
 #[must_use = "builder methods return a new value; bind or pass it"]
 pub struct Keyframes {
     duration_ticks: u64,
@@ -312,11 +231,7 @@ pub struct Keyframes {
 }
 
 impl Keyframes {
-    /// Create a new keyframe animation with total `duration_ticks`.
-    ///
-    /// Uses linear easing by default and [`LoopMode::Once`]. Add stops with
-    /// [`Keyframes::stop`], optionally configure easing, then call
-    /// [`Keyframes::reset`] before sampling.
+    #[doc = " Create a new keyframe animation with total `duration_ticks`."]
     pub fn new(duration_ticks: u64) -> Self {
         Self {
             duration_ticks,
@@ -331,9 +246,7 @@ impl Keyframes {
         }
     }
 
-    /// Add a keyframe stop at normalized `position` with `value`.
-    ///
-    /// `position` is clamped to `[0.0, 1.0]`.
+    #[doc = " Add a keyframe stop at normalized `position` with `value`."]
     pub fn stop(mut self, position: f64, value: f64) -> Self {
         self.stops.push(KeyframeStop {
             position: clamp01(position),
@@ -346,23 +259,14 @@ impl Keyframes {
         self
     }
 
-    /// Set the default easing used for segments without explicit overrides.
-    ///
-    /// Existing segments are updated to this easing, unless you later override
-    /// them with [`Keyframes::segment_easing`].
+    #[doc = " Set the default easing used for segments without explicit overrides."]
     pub fn easing(mut self, f: fn(f64) -> f64) -> Self {
         self.default_easing = f;
         self.segment_easing.fill(f);
         self
     }
 
-    /// Override easing for a specific segment index.
-    ///
-    /// Segment `0` is between the first and second stop, segment `1` between
-    /// the second and third, and so on. Out-of-range indices are ignored in
-    /// release builds; debug builds panic via `debug_assert!` to catch
-    /// builder-order mistakes (call `stop()` to add stops before assigning
-    /// per-segment easing).
+    #[doc = " Override easing for a specific segment index."]
     pub fn segment_easing(mut self, segment_index: usize, f: fn(f64) -> f64) -> Self {
         debug_assert!(
             segment_index < self.segment_easing.len(),
@@ -377,19 +281,19 @@ impl Keyframes {
         self
     }
 
-    /// Set loop behavior used after the first full pass.
+    #[doc = " Set loop behavior used after the first full pass."]
     pub fn loop_mode(mut self, mode: LoopMode) -> Self {
         self.loop_mode = mode;
         self
     }
 
-    /// Register a callback that runs once when the animation completes.
+    #[doc = " Register a callback that runs once when the animation completes."]
     pub fn on_complete(mut self, f: impl FnMut() + 'static) -> Self {
         self.on_complete = Some(Box::new(f));
         self
     }
 
-    /// Return the interpolated keyframe value at `tick`.
+    #[doc = " Return the interpolated keyframe value at `tick`."]
     pub fn value(&mut self, tick: u64) -> f64 {
         if self.stops.is_empty() {
             self.complete_once();
@@ -454,12 +358,12 @@ impl Keyframes {
         end_value
     }
 
-    /// Returns `true` if the animation finished in [`LoopMode::Once`].
+    #[doc = " Returns `true` if the animation finished in [`LoopMode::Once`]."]
     pub fn is_done(&self) -> bool {
         self.done
     }
 
-    /// Restart the keyframe animation from `tick`.
+    #[doc = " Restart the keyframe animation from `tick`."]
     pub fn reset(&mut self, tick: u64) {
         self.start_tick = tick;
         self.done = false;
@@ -485,24 +389,7 @@ struct SequenceSegment {
     easing: fn(f64) -> f64,
 }
 
-/// Sequential timeline that chains multiple animation segments.
-///
-/// Use [`Sequence::then`] to append segments. Sampling automatically advances
-/// through each segment as ticks increase.
-///
-/// # Example
-///
-/// ```
-/// use slt::anim::{ease_in_cubic, ease_out_quad, LoopMode, Sequence};
-///
-/// let mut seq = Sequence::new()
-///     .then(0.0, 100.0, 30, ease_out_quad)
-///     .then(100.0, 50.0, 20, ease_in_cubic)
-///     .loop_mode(LoopMode::Repeat);
-///
-/// seq.reset(0);
-/// let _ = seq.value(25);
-/// ```
+#[doc = " Sequential timeline that chains multiple animation segments."]
 #[must_use = "builder methods return a new value; bind or pass it"]
 pub struct Sequence {
     segments: Vec<SequenceSegment>,
@@ -521,10 +408,7 @@ impl Default for Sequence {
 }
 
 impl Sequence {
-    /// Create an empty sequence.
-    ///
-    /// Defaults to [`LoopMode::Once`]. Add segments with [`Sequence::then`]
-    /// and call [`Sequence::reset`] before sampling.
+    #[doc = " Create an empty sequence."]
     pub fn new() -> Self {
         Self {
             segments: Vec::new(),
@@ -537,7 +421,7 @@ impl Sequence {
         }
     }
 
-    /// Append a segment from `from` to `to` over `duration_ticks` ticks.
+    #[doc = " Append a segment from `from` to `to` over `duration_ticks` ticks."]
     pub fn then(mut self, from: f64, to: f64, duration_ticks: u64, easing: fn(f64) -> f64) -> Self {
         self.total_duration = self.total_duration.saturating_add(duration_ticks);
         self.segments.push(SequenceSegment {
@@ -549,19 +433,19 @@ impl Sequence {
         self
     }
 
-    /// Set loop behavior used after the first full pass.
+    #[doc = " Set loop behavior used after the first full pass."]
     pub fn loop_mode(mut self, mode: LoopMode) -> Self {
         self.loop_mode = mode;
         self
     }
 
-    /// Register a callback that runs once when the sequence completes.
+    #[doc = " Register a callback that runs once when the sequence completes."]
     pub fn on_complete(mut self, f: impl FnMut() + 'static) -> Self {
         self.on_complete = Some(Box::new(f));
         self
     }
 
-    /// Return the sequence value at `tick`.
+    #[doc = " Return the sequence value at `tick`."]
     pub fn value(&mut self, tick: u64) -> f64 {
         if self.segments.is_empty() {
             self.complete_once();
@@ -603,12 +487,12 @@ impl Sequence {
         end_value
     }
 
-    /// Returns `true` if the sequence finished in [`LoopMode::Once`].
+    #[doc = " Returns `true` if the sequence finished in [`LoopMode::Once`]."]
     pub fn is_done(&self) -> bool {
         self.done
     }
 
-    /// Restart the sequence, treating `tick` as the new start time.
+    #[doc = " Restart the sequence, treating `tick` as the new start time."]
     pub fn reset(&mut self, tick: u64) {
         self.start_tick = tick;
         self.done = false;
@@ -626,29 +510,7 @@ impl Sequence {
     }
 }
 
-/// Parallel staggered animation where each item starts after a fixed delay.
-///
-/// `Stagger` applies one tween configuration to many items. The start tick for
-/// each item is `start_tick + delay_ticks * item_index`.
-///
-/// By default the animation plays once ([`LoopMode::Once`]). Use
-/// [`Stagger::loop_mode`] to repeat or ping-pong. The total cycle length
-/// includes the delay of every item, so all items finish before the next
-/// cycle begins.
-///
-/// # Example
-///
-/// ```
-/// use slt::anim::{ease_out_quad, Stagger, LoopMode};
-///
-/// let mut stagger = Stagger::new(0.0, 100.0, 30)
-///     .easing(ease_out_quad)
-///     .delay(5)
-///     .loop_mode(LoopMode::Repeat);
-///
-/// stagger.reset(100);
-/// let _ = stagger.value(120, 3);
-/// ```
+#[doc = " Parallel staggered animation where each item starts after a fixed delay."]
 #[must_use = "builder methods return a new value; bind or pass it"]
 pub struct Stagger {
     from: f64,
@@ -665,9 +527,7 @@ pub struct Stagger {
 }
 
 impl Stagger {
-    /// Create a new stagger animation template.
-    ///
-    /// Uses linear easing, zero delay, and [`LoopMode::Once`] by default.
+    #[doc = " Create a new stagger animation template."]
     pub fn new(from: f64, to: f64, duration_ticks: u64) -> Self {
         Self {
             from,
@@ -684,42 +544,38 @@ impl Stagger {
         }
     }
 
-    /// Set easing for each item's tween.
+    #[doc = " Set easing for each item's tween."]
     pub fn easing(mut self, f: fn(f64) -> f64) -> Self {
         self.easing = f;
         self
     }
 
-    /// Set delay in ticks between consecutive item starts.
+    #[doc = " Set delay in ticks between consecutive item starts."]
     pub fn delay(mut self, ticks: u64) -> Self {
         self.delay_ticks = ticks;
         self
     }
 
-    /// Set loop behavior. [`LoopMode::Repeat`] restarts after all items
-    /// finish; [`LoopMode::PingPong`] reverses direction each cycle.
+    #[doc = " Set loop behavior. [`LoopMode::Repeat`] restarts after all items"]
+    #[doc = " finish; [`LoopMode::PingPong`] reverses direction each cycle."]
     pub fn loop_mode(mut self, mode: LoopMode) -> Self {
         self.loop_mode = mode;
         self
     }
 
-    /// Register a callback that runs once when the sampled item completes.
+    #[doc = " Register a callback that runs once when the sampled item completes."]
     pub fn on_complete(mut self, f: impl FnMut() + 'static) -> Self {
         self.on_complete = Some(Box::new(f));
         self
     }
 
-    /// Set the number of items for cycle length calculation.
-    ///
-    /// When using [`LoopMode::Repeat`] or [`LoopMode::PingPong`], the total
-    /// cycle length is `duration_ticks + delay_ticks * (item_count - 1)`.
-    /// If not set, it is inferred from the highest `item_index` seen.
+    #[doc = " Set the number of items for cycle length calculation."]
     pub fn items(mut self, count: usize) -> Self {
         self.item_count = count;
         self
     }
 
-    /// Return the value for `item_index` at `tick`.
+    #[doc = " Return the value for `item_index` at `tick`."]
     pub fn value(&mut self, tick: u64, item_index: usize) -> f64 {
         if item_index >= self.item_count {
             self.item_count = item_index + 1;
@@ -793,33 +649,12 @@ impl Stagger {
         self.duration_ticks.saturating_add(max_delay)
     }
 
-    /// Returns `true` if the **last-sampled** item reached its end value.
-    ///
-    /// `done` is updated on every [`Stagger::value`] call; sampling
-    /// `value(tick, i)` for a non-final `i` after a later item completed can
-    /// reset this flag to `false`. To check whether the entire stagger has
-    /// finished — independent of which item was sampled last — use
-    /// [`Stagger::is_all_done`].
+    #[doc = " Returns `true` if the **last-sampled** item reached its end value."]
     pub fn is_done(&self) -> bool {
         self.done
     }
 
-    /// Returns `true` if all `item_count` items have passed their end tick.
-    ///
-    /// Independent of which item was sampled last: uses pure tick arithmetic
-    /// against the configured `delay_ticks`, `duration_ticks`, and
-    /// `start_tick`. With [`LoopMode::Repeat`] / [`LoopMode::PingPong`] this
-    /// only reports `true` for the first cycle (loops are re-entered after
-    /// completion).
-    ///
-    /// # Example
-    /// ```
-    /// use slt::Stagger;
-    /// let stagger = Stagger::new(0.0, 100.0, 10).delay(5);
-    /// // 10 items: last item starts at tick 45, ends at tick 55.
-    /// assert!(stagger.is_all_done(60, 10));
-    /// assert!(!stagger.is_all_done(40, 10));
-    /// ```
+    #[doc = " Returns `true` if all `item_count` items have passed their end tick."]
     pub fn is_all_done(&self, tick: u64, item_count: usize) -> bool {
         if item_count == 0 {
             return true;
@@ -831,7 +666,7 @@ impl Stagger {
         tick >= last_start.saturating_add(self.duration_ticks)
     }
 
-    /// Restart stagger timing, treating `tick` as the base start time.
+    #[doc = " Restart stagger timing, treating `tick` as the base start time."]
     pub fn reset(&mut self, tick: u64) {
         self.start_tick = tick;
         self.done = false;
@@ -891,37 +726,7 @@ fn map_loop_tick(
     }
 }
 
-/// Spring physics animation that settles toward a target value.
-///
-/// Models a damped harmonic oscillator. Call [`Spring::set_target`] to change
-/// the goal, then call [`Spring::tick`] once per frame to advance the
-/// simulation. Read the current position with [`Spring::value`].
-///
-/// Tune behavior with `stiffness` (how fast it accelerates toward the target)
-/// and `damping` (velocity multiplier per tick). `damping` must be strictly in
-/// `(0.0, 1.0)` — this is **not** the ODE damping ratio ζ. Values `>= 1.0`
-/// conserve or amplify energy, causing perpetual oscillation or divergence.
-///
-/// Recommended range: `0.80..=0.95`.
-/// - `0.95`: slow settle, noticeable oscillation
-/// - `0.85`: balanced (typical UI spring)
-/// - `0.80`: fast settle, minimal oscillation
-///
-/// # Example
-///
-/// ```
-/// use slt::Spring;
-///
-/// let mut spring = Spring::new(0.0, 0.2, 0.85);
-/// spring.set_target(100.0);
-///
-/// for _ in 0..200 {
-///     spring.tick();
-///     if spring.is_settled() { break; }
-/// }
-///
-/// assert!((spring.value() - 100.0).abs() < 0.01);
-/// ```
+#[doc = " Spring physics animation that settles toward a target value."]
 #[must_use = "builder methods return a new value; bind or pass it"]
 pub struct Spring {
     value: f64,
@@ -934,10 +739,7 @@ pub struct Spring {
 }
 
 impl Spring {
-    /// Create a new spring at `initial` position with the given physics parameters.
-    ///
-    /// - `stiffness`: acceleration per unit of displacement (try `0.1`..`0.5`)
-    /// - `damping`: velocity multiplier per tick, `< 1.0` (try `0.8`..`0.95`)
+    #[doc = " Create a new spring at `initial` position with the given physics parameters."]
     pub fn new(initial: f64, stiffness: f64, damping: f64) -> Self {
         debug_assert!(
             damping > 0.0 && damping < 1.0,
@@ -955,17 +757,13 @@ impl Spring {
         }
     }
 
-    /// Register a callback that runs once when the spring settles.
+    #[doc = " Register a callback that runs once when the spring settles."]
     pub fn on_settle(mut self, f: impl FnMut() + 'static) -> Self {
         self.on_settle = Some(Box::new(f));
         self
     }
 
-    /// Set the target value the spring will move toward.
-    ///
-    /// Restating the same target does not re-arm the settlement callback.
-    /// A changed target already within the settlement tolerance does not
-    /// start a new unsettled transition. Position and velocity are not snapped.
+    #[doc = " Set the target value the spring will move toward."]
     pub fn set_target(&mut self, target: f64) {
         if self.target == target {
             return;
@@ -974,9 +772,7 @@ impl Spring {
         self.settled = self.is_settled();
     }
 
-    /// Advance the spring simulation by one tick.
-    ///
-    /// Call this once per frame before reading [`Spring::value`].
+    #[doc = " Advance the spring simulation by one tick."]
     pub fn tick(&mut self) {
         let displacement = self.target - self.value;
         let spring_force = displacement * self.stiffness;
@@ -995,34 +791,25 @@ impl Spring {
         }
     }
 
-    /// Return the current spring position.
+    #[doc = " Return the current spring position."]
     pub fn value(&self) -> f64 {
         self.value
     }
 
-    /// Returns `true` if the spring has effectively settled at its target.
-    ///
-    /// Settled means both the distance to target and the velocity are below
-    /// `0.01`.
+    #[doc = " Returns `true` if the spring has effectively settled at its target."]
     pub fn is_settled(&self) -> bool {
         (self.target - self.value).abs() < 0.01 && self.velocity.abs() < 0.01
     }
 }
 
 thread_local! {
-    /// Issue #490: set when a running animation is sampled during a frame.
     static ANIMATION_FRAME_REQUESTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Record that a running animation was sampled, so an idle-skipping run loop
-/// renders the next tick (issue #490).
 fn request_animation_frame() {
     ANIMATION_FRAME_REQUESTED.with(|flag| flag.set(true));
 }
 
-/// Return and clear the "a running animation was sampled" flag. The frame
-/// kernel clears it before the closure and turns it into a frame request
-/// after the closure.
 pub(crate) fn take_animation_frame_request() -> bool {
     ANIMATION_FRAME_REQUESTED.with(|flag| flag.replace(false))
 }
@@ -1402,53 +1189,43 @@ mod tests {
         assert!(stagger.is_done());
     }
 
-    /// Regression test for issue #127:
-    /// `is_all_done` reports completion across all items, independent of last sample.
     #[test]
     fn stagger_is_all_done_returns_false_mid_animation() {
         let stagger = Stagger::new(0.0, 100.0, 10).delay(5);
-        // 5 items: item 0 ends at tick 10, item 4 ends at tick 30.
         assert!(!stagger.is_all_done(15, 5), "items still in progress");
     }
 
-    /// Regression test for issue #127: `is_all_done` returns true after last item.
     #[test]
     fn stagger_is_all_done_returns_true_after_last_item() {
         let stagger = Stagger::new(0.0, 100.0, 10).delay(5);
         assert!(stagger.is_all_done(31, 5), "all items done by tick 31");
     }
 
-    /// Regression test for issue #127: `is_done` reflects last sampled item only.
     #[test]
     fn stagger_is_done_reflects_last_sampled_item_only() {
         let mut stagger = Stagger::new(0.0, 100.0, 10).delay(5);
-        stagger.value(100, 4); // item 4 already past end → done = true
+        stagger.value(100, 4);
         assert!(stagger.is_done());
-        // Sample item 2 mid-flight → done resets.
         stagger.value(15, 2);
         assert!(!stagger.is_done(), "is_done reflects last sampled item");
     }
 
-    /// Regression test for issue #127: empty stagger trivially "all done".
     #[test]
     fn stagger_is_all_done_zero_items() {
         let stagger = Stagger::new(0.0, 100.0, 10);
         assert!(stagger.is_all_done(0, 0));
     }
 
-    /// Regression test for issue #130: out-of-range segment_easing panics in debug builds.
     #[cfg(debug_assertions)]
     #[test]
     #[should_panic(expected = "out of range")]
     fn keyframes_segment_easing_oob_panics_in_debug() {
-        // 2 stops → 1 segment (only index 0 valid).
         let _ = Keyframes::new(60)
             .stop(0.0, 0.0)
             .stop(1.0, 100.0)
             .segment_easing(5, ease_linear);
     }
 
-    /// Regression test for issue #130: valid segment_easing index does not panic.
     #[test]
     fn keyframes_segment_easing_valid_index() {
         let kf = Keyframes::new(60)

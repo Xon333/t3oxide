@@ -1,4 +1,3 @@
-//! Cursor-local file completion. A result belongs to one token on one attached host.
 use super::{Action, TextareaState};
 use std::time::{Duration, Instant};
 use unicode_segmentation::UnicodeSegmentation;
@@ -117,7 +116,6 @@ impl FilePopup {
             return None;
         }
         let path = query.paths.get(index)?;
-        // T3 also treats some bare nested paths and decorator calls as plain text.
         let mut mention = if path.contains(|c: char| {
             c.is_whitespace() || matches!(c, '\u{FEFF}' | '@' | '"' | '\\' | '/' | '(')
         }) {
@@ -194,7 +192,6 @@ mod tests {
             (r#"日"本\語.md"#, r#"@"日\"本\\語.md" "#),
             ("日本語.md", "@日本語.md "),
             ("docs/readme.md", "@\"docs/readme.md\" "),
-            // T3 treats the BOM as whitespace in a bare mention.
             ("file\u{FEFF}name.md", "@\"file\u{FEFF}name.md\" "),
         ] {
             let mut editor = super::super::bounded_editor();

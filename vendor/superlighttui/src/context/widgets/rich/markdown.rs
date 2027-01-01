@@ -1,9 +1,5 @@
-//! The `markdown` widget: block parsing (headings, lists, quotes, code,
-//! tables) and inline segments (emphasis, code, links).
-
 use super::*;
 
-/// Inline markdown segment — text, link, or image reference.
 enum MdInline {
     Text(String),
     Link { text: String, url: String },
@@ -11,20 +7,7 @@ enum MdInline {
 }
 
 impl Context {
-    // ── markdown ─────────────────────────────────────────────────────
-
-    /// Render a markdown string with basic formatting.
-    ///
-    /// Supports headers (`#`), bold (`**`), italic (`*`), inline code (`` ` ``),
-    /// unordered lists (`-`/`*`), ordered lists (`1.`), blockquotes (`>`),
-    /// horizontal rules (`---`), links (`[text](url)`), image placeholders
-    /// (`![alt](url)`), code blocks with syntax highlighting, and GFM-style
-    /// pipe tables. Paragraph text auto-wraps to container width.
-    ///
-    /// Links are rendered with [`Context::link`] and follow its rules: only
-    /// `http`, `https` and `mailto` targets are opened on activation, other
-    /// schemes are never launched, and nothing is spawned over SSH/mosh (the
-    /// OSC 8 hyperlink is still emitted for the local terminal).
+    #[doc = " Render a markdown string with basic formatting."]
     pub fn markdown(&mut self, text: &str) -> Response {
         self.commands
             .push(Command::BeginContainer(BeginContainerArgs {
@@ -94,12 +77,10 @@ impl Context {
                 continue;
             }
 
-            // Table row detection — collect lines starting with `|`
             if trimmed.starts_with('|') && trimmed.matches('|').count() >= 2 {
                 table_lines.push(trimmed.to_string());
                 continue;
             }
-            // Flush accumulated table rows when a non-table line is encountered
             if !table_lines.is_empty() {
                 self.render_markdown_table(
                     &table_lines,
@@ -163,7 +144,6 @@ impl Context {
             }
         }
 
-        // Flush any remaining table rows at end of input
         if !table_lines.is_empty() {
             self.render_markdown_table(
                 &table_lines,
@@ -179,7 +159,6 @@ impl Context {
         Response::none()
     }
 
-    /// Render a GFM-style pipe table collected from markdown lines.
     fn render_markdown_table(
         &mut self,
         lines: &[String],
@@ -192,7 +171,6 @@ impl Context {
             return;
         }
 
-        // Separate header, separator, and data rows
         let is_separator = |line: &str| -> bool {
             let inner = line.trim_matches('|').trim();
             !inner.is_empty()
@@ -222,19 +200,16 @@ impl Context {
             }
         }
 
-        // If no separator found, treat first row as header anyway
         if !found_separator && header.is_none() && !data_rows.is_empty() {
             header = Some(data_rows.remove(0));
         }
 
-        // Calculate column count and widths
         let all_rows: Vec<&Vec<String>> = header.iter().chain(data_rows.iter()).collect();
         let col_count = all_rows.iter().map(|r| r.len()).max().unwrap_or(0);
         if col_count == 0 {
             return;
         }
         let mut col_widths = vec![0usize; col_count];
-        // Strip markdown formatting for accurate display-width calculation
         let stripped_rows: Vec<Vec<String>> = all_rows
             .iter()
             .map(|row| row.iter().map(|c| Self::md_strip(c)).collect())
@@ -247,7 +222,6 @@ impl Context {
             }
         }
 
-        // Top border ┌───┬───┐
         let mut top = String::from("┌");
         for (i, &w) in col_widths.iter().enumerate() {
             for _ in 0..w + 2 {
@@ -257,7 +231,6 @@ impl Context {
         }
         self.styled(&top, border_style);
 
-        // Header row │ H1 │ H2 │
         if let Some(ref hdr) = header {
             self.line(|ui| {
                 ui.styled("│", border_style);
@@ -273,7 +246,6 @@ impl Context {
                 }
             });
 
-            // Separator ├───┼───┤
             let mut sep = String::from("├");
             for (i, &w) in col_widths.iter().enumerate() {
                 for _ in 0..w + 2 {
@@ -284,7 +256,6 @@ impl Context {
             self.styled(&sep, border_style);
         }
 
-        // Data rows — render with inline formatting (bold, italic, code, links)
         for row in &data_rows {
             self.line(|ui| {
                 ui.styled("│", border_style);
@@ -301,7 +272,6 @@ impl Context {
             });
         }
 
-        // Bottom border └───┴───┘
         let mut bot = String::from("└");
         for (i, &w) in col_widths.iter().enumerate() {
             for _ in 0..w + 2 {
@@ -318,17 +288,12 @@ impl Context {
         bold: Style,
         code: Style,
     ) -> Vec<(String, Style)> {
-        // All inline markers (`**`, `*`, `` ` ``) are single-byte ASCII, so
-        // byte-index slicing of `text` is safe — multi-byte chars in `inner`
-        // are never split. Avoids the `chars().collect::<Vec<_>>()` allocation
-        // and per-match `String` reconstructions of the prior implementation.
         let mut segments: Vec<(String, Style)> = Vec::new();
         let bytes = text.as_bytes();
         let mut current = String::new();
         let mut i: usize = 0;
 
         while i < bytes.len() {
-            // Bold: **text**
             if bytes[i] == b'*' && i + 1 < bytes.len() && bytes[i + 1] == b'*' {
                 let after_open = i + 2;
                 if let Some(rel_end) = text[after_open..].find("**") {
@@ -343,7 +308,6 @@ impl Context {
                 }
             }
 
-            // Italic: *text* — skipped if part of a `**` run.
             if bytes[i] == b'*'
                 && (i + 1 >= bytes.len() || bytes[i + 1] != b'*')
                 && (i == 0 || bytes[i - 1] != b'*')
@@ -361,7 +325,6 @@ impl Context {
                 }
             }
 
-            // Inline code: `text`
             if bytes[i] == b'`' {
                 let after_open = i + 1;
                 if let Some(rel_end) = text[after_open..].find('`') {
@@ -376,8 +339,6 @@ impl Context {
                 }
             }
 
-            // No marker — append one whole character (possibly multi-byte)
-            // and advance past it.
             let ch = text[i..]
                 .chars()
                 .next()
@@ -392,8 +353,6 @@ impl Context {
         segments
     }
 
-    /// Keep the marker outside the text's wrap area so every line aligns
-    /// with the start of the item, including items with interactive links.
     fn render_md_list_item(
         &mut self,
         marker: &str,
@@ -410,10 +369,6 @@ impl Context {
         });
     }
 
-    /// Render a markdown line with link/image support.
-    ///
-    /// Parses `[text](url)` as clickable OSC 8 links and `![alt](url)` as
-    /// image placeholders, delegating the rest to `parse_inline_segments`.
     fn render_md_inline(
         &mut self,
         text: &str,
@@ -423,7 +378,6 @@ impl Context {
     ) {
         let items = Self::split_md_links(text);
 
-        // Fast path: no links/images found
         if items.len() == 1
             && let MdInline::Text(ref t) = items[0]
         {
@@ -442,7 +396,6 @@ impl Context {
             return;
         }
 
-        // Mixed content — line_wrap collects both Text and Link commands
         self.line_wrap(|ui| {
             for item in &items {
                 match item {
@@ -457,7 +410,6 @@ impl Context {
                         ui.link(text.clone(), url.clone());
                     }
                     MdInline::Image { alt, .. } => {
-                        // Render alt text only — matches md_strip() output for width consistency
                         ui.styled(alt.as_str(), code_style);
                     }
                 }
@@ -465,10 +417,6 @@ impl Context {
         });
     }
 
-    /// Emit inline markdown segments into an existing context.
-    ///
-    /// Unlike `render_md_inline` which wraps in its own `line_wrap`,
-    /// this emits raw commands into `ui` for callers that own cell layout.
     fn render_md_inline_into(
         ui: &mut Context,
         text: &str,
@@ -495,7 +443,6 @@ impl Context {
         }
     }
 
-    /// Split a markdown line into text, link, and image segments.
     fn split_md_links(text: &str) -> Vec<MdInline> {
         let chars: Vec<char> = text.chars().collect();
         let mut items: Vec<MdInline> = Vec::new();
@@ -503,7 +450,6 @@ impl Context {
         let mut i = 0;
 
         while i < chars.len() {
-            // Image: ![alt](url)
             if chars[i] == '!'
                 && i + 1 < chars.len()
                 && chars[i + 1] == '['
@@ -516,7 +462,6 @@ impl Context {
                 i += 1 + consumed;
                 continue;
             }
-            // Link: [text](url)
             if chars[i] == '['
                 && let Some((link_text, url, consumed)) = Self::parse_md_bracket_paren(&chars, i)
             {
@@ -542,13 +487,10 @@ impl Context {
         items
     }
 
-    /// Parse `[text](url)` starting at `chars[start]` which must be `[`.
-    /// Returns `(text, url, chars_consumed)` or `None` if no match.
     fn parse_md_bracket_paren(chars: &[char], start: usize) -> Option<(String, String, usize)> {
         if start >= chars.len() || chars[start] != '[' {
             return None;
         }
-        // Find closing ]
         let mut depth = 0i32;
         let mut bracket_end = None;
         for (j, &ch) in chars.iter().enumerate().skip(start) {
@@ -563,11 +505,9 @@ impl Context {
             }
         }
         let bracket_end = bracket_end?;
-        // Must be followed by (
         if bracket_end + 1 >= chars.len() || chars[bracket_end + 1] != '(' {
             return None;
         }
-        // Find closing )
         let paren_start = bracket_end + 2;
         let mut paren_end = None;
         let mut paren_depth = 1i32;
@@ -595,14 +535,7 @@ impl Context {
         Some((text, url, consumed))
     }
 
-    /// Strip markdown inline formatting, returning plain display text.
-    ///
-    /// `**bold**` → `bold`, `*italic*` → `italic`, `` `code` `` → `code`,
-    /// `[text](url)` → `text`, `![alt](url)` → `alt`.
     fn md_strip(text: &str) -> String {
-        // Bracket/paren parsing for links/images still uses a `Vec<char>`
-        // because the helper takes a char-slice; pre-build it once and reuse
-        // the precomputed char→byte mapping for both code paths.
         let chars: Vec<char> = text.chars().collect();
         let char_to_byte = {
             let mut v = Vec::with_capacity(chars.len() + 1);
@@ -619,7 +552,6 @@ impl Context {
         let mut ci: usize = 0;
 
         while ci < chars.len() {
-            // Image: ![alt](url) — char-based bracket scanner is reused as-is.
             if chars[ci] == '!'
                 && ci + 1 < chars.len()
                 && chars[ci + 1] == '['
@@ -629,7 +561,6 @@ impl Context {
                 ci += 1 + consumed;
                 continue;
             }
-            // Link: [text](url)
             if chars[ci] == '['
                 && let Some((link_text, _, consumed)) = Self::parse_md_bracket_paren(&chars, ci)
             {
@@ -640,7 +571,6 @@ impl Context {
 
             let bi = char_to_byte[ci];
 
-            // Bold: **text**
             if bytes[bi] == b'*' && bi + 1 < bytes.len() && bytes[bi + 1] == b'*' {
                 let after_open = bi + 2;
                 if let Some(rel_end) = text[after_open..].find("**") {
@@ -652,7 +582,6 @@ impl Context {
                 }
             }
 
-            // Italic: *text* — skipped inside a `**` run.
             if bytes[bi] == b'*'
                 && (bi + 1 >= bytes.len() || bytes[bi + 1] != b'*')
                 && (bi == 0 || bytes[bi - 1] != b'*')
@@ -667,7 +596,6 @@ impl Context {
                 }
             }
 
-            // Inline code: `text`
             if bytes[bi] == b'`' {
                 let after_open = bi + 1;
                 if let Some(rel_end) = text[after_open..].find('`') {

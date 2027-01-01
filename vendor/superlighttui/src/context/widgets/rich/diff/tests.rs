@@ -1,5 +1,3 @@
-//! Unit and property tests for the diff view widget.
-
 use super::*;
 use crate::test_utils::{EventBuilder, TestBackend};
 use crate::widgets::HunkId;
@@ -24,7 +22,6 @@ fn two_hunks() -> DiffState {
     DiffState::from_unified(TWO_HUNKS).unwrap()
 }
 
-/// Render one frame with `events`, returning the response.
 fn frame(
     tb: &mut TestBackend,
     state: &mut DiffState,
@@ -90,7 +87,6 @@ fn split_falls_back_to_unified_below_threshold() {
     tb.render(|ui| {
         let _ = ui.diff(&mut state).layout(DiffLayout::Split).show();
     });
-    // Default threshold is 80 cells: the 40-cell area renders unified.
     let mut unified = TestBackend::new(40, 12);
     let mut state2 = two_hunks();
     unified.render(|ui| {
@@ -109,7 +105,6 @@ fn added_and_removed_rows_use_diff_backgrounds() {
     });
     let added_bg = theme.success.blend_f64(theme.surface, LINE_BG_ALPHA);
     let removed_bg = theme.error.blend_f64(theme.surface, LINE_BG_ALPHA);
-    // Row 4 is `+ BETA`, row 3 is `- beta`; check a padding cell far right.
     assert_eq!(tb.buffer().get(39, 4).style.bg, Some(added_bg));
     assert_eq!(tb.buffer().get(39, 3).style.bg, Some(removed_bg));
     assert_eq!(tb.buffer().get(39, 2).style.bg, None);
@@ -143,11 +138,9 @@ fn bracket_moves_to_next_hunk_and_accept_reports_once() {
     assert_eq!(state.decision(second), Some(HunkDecision::Accepted));
     tb.assert_contains("✓ accepted");
 
-    // Next frame without input reports nothing; the decision is stored.
     let r = frame(&mut tb, &mut state, vec![], |v| v);
     assert!(r.hunk_actions.is_empty());
     assert!(!r.changed);
-    // Re-accepting an accepted hunk is not a new action.
     let r = frame(
         &mut tb,
         &mut state,
@@ -156,7 +149,6 @@ fn bracket_moves_to_next_hunk_and_accept_reports_once() {
     );
     assert!(r.hunk_actions.is_empty());
 
-    // `[` goes back; `r` rejects the first hunk.
     let r = frame(
         &mut tb,
         &mut state,
@@ -215,7 +207,6 @@ fn clicking_a_hunk_header_toggles_it() {
     assert_eq!(r.toggled, vec![second]);
     assert_eq!(r.focused_hunk, Some(second));
     tb.assert_not_contains("inserted");
-    // Clicking a body line moves the cursor without toggling.
     let (_, y) = tb.find_text("BETA").expect("body line");
     let r = frame(
         &mut tb,
@@ -249,8 +240,6 @@ fn custom_keys_replace_defaults() {
     assert_eq!(r.hunk_actions.len(), 1);
 }
 
-/// A single-hunk patch with `steps` steps alternating a `-`/`+` pair and a
-/// context line.
 fn large_patch(steps: usize) -> String {
     let mut body = String::new();
     let mut side_count = 0;
@@ -280,14 +269,12 @@ fn large_patch_emits_commands_only_for_visible_rows() {
             let _ = ui.diff(&mut state).layout(layout).h(30).show();
             emitted = ui.commands.len() - before;
         });
-        // 30 row commands + container begin/end + focus/interaction markers.
         assert!(
             (30..=36).contains(&emitted),
             "{layout:?}: emitted {emitted} commands for a 30-row viewport"
         );
     }
 
-    // Scrolling to the end stays bounded too.
     let mut tb = TestBackend::new(120, 40);
     let _ = frame(&mut tb, &mut state, vec![], |v| v.h(30));
     let mut emitted = 0;
@@ -302,8 +289,6 @@ fn large_patch_emits_commands_only_for_visible_rows() {
 
 #[test]
 fn cjk_and_wide_graphemes_truncate_at_grapheme_boundaries() {
-    // `한` is 2 cells wide; with a 1-cell remainder the next one must be
-    // dropped whole, never split. The flag emoji is one grapheme.
     let patch = "--- a/k.txt\n+++ b/k.txt\n@@ -1 +1 @@\n-한글한글한글한글한글한글한글한글\n+🇰🇷🇰🇷🇰🇷🇰🇷🇰🇷🇰🇷🇰🇷🇰🇷🇰🇷🇰🇷🇰🇷\n";
     for (layout, width) in [(DiffLayout::Unified, 21u32), (DiffLayout::Split, 43u32)] {
         let mut state = DiffState::from_unified(patch).unwrap();
@@ -327,7 +312,6 @@ fn cjk_and_wide_graphemes_truncate_at_grapheme_boundaries() {
                 "{layout:?} split a grapheme: {line:?}"
             );
         }
-        // Each wide cell pair is intact: no orphan half of a CJK glyph.
         tb.assert_contains("한글");
         tb.assert_contains("🇰🇷");
     }
@@ -341,9 +325,7 @@ fn unified_row_width_is_exact_after_truncation() {
     tb.render(|ui| {
         let _ = ui.diff(&mut state).line_numbers(false).show();
     });
-    // Row 2: "- " + 18 content cells -> 9 Hangul syllables exactly.
     assert_eq!(tb.line(2), "- 가나다라마바사아자");
-    // Odd budget: 19 cells for content would split the 10th syllable.
     let mut tb = TestBackend::new(21, 5);
     let mut state = DiffState::from_unified(patch).unwrap();
     tb.render(|ui| {
@@ -453,10 +435,8 @@ fn rust_files_are_syntax_highlighted() {
         let _ = ui.diff(&mut state).line_numbers(false).show();
     });
     let theme = crate::Theme::dark();
-    // `fn` keyword on the context line uses the syntax palette, not plain text.
     let (x, y) = tb.find_text("fn main").expect("context line");
     assert_ne!(tb.buffer().get(x, y).style.fg, Some(theme.text));
-    // Forcing an unknown language falls back to plain text.
     let mut tb = TestBackend::new(40, 6);
     tb.render(|ui| {
         let _ = ui.diff(&mut state).line_numbers(false).lang("none").show();

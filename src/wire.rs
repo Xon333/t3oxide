@@ -1,4 +1,3 @@
-//! Bounded companion-v1 NDJSON transport. A connection owns only its adapter process.
 use crate::config::{Environment, valid_id};
 use crate::operation::Mutation;
 use anyhow::{Context, Result};
@@ -211,9 +210,7 @@ impl Connection {
             .stderr
             .take()
             .context("adapter diagnostics pipe missing")?;
-        // Nonblocking writes allow a deadline even when a helper stops consuming stdin.
         let descriptor = input.as_raw_fd();
-        // SAFETY: descriptor is a live, owned ChildStdin and F_GETFL/F_SETFL do not take pointers.
         let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
         if flags < 0
             || unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
@@ -241,7 +238,6 @@ impl Connection {
         let writer_started = thread::Builder::new()
             .name("t3oxide-adapter-write".into())
             .spawn(move || {
-                // Keep the child with the writer so shutdown can reap it without a shared lock.
                 let child = writer
                     .lock_transport()
                     .child
@@ -320,7 +316,6 @@ impl Connection {
         self.request("hello", json!({}), None)
     }
 
-    /// Never retries. Mutation callers must first commit the exact packet to State.
     pub fn request(&self, op: &str, fields: Value, id: Option<&str>) -> Reply {
         self.request_with_timeout(op, fields, id, REQUEST_TIMEOUT)
     }
@@ -445,7 +440,6 @@ impl Connection {
                 ));
             }
             transport.state.check_access(op, mutation)?;
-            // A queued worker can reach admission after the composer has changed.
             if cancelled.is_some_and(|flag| flag.load(Ordering::Acquire)) {
                 return Err(Fault::new("cancelled", "File search dismissed.", false));
             }
@@ -559,8 +553,6 @@ impl Connection {
         let Some(pending) = queues.pending.get(id).filter(|pending| pending.cancellable) else {
             return;
         };
-        // A stalled remote read must not occupy a foreground worker after the
-        // human dismisses it. Never release or cancel a mutation/hello waiter.
         let _ = pending.reply.try_send(Err(Fault::new(
             "cancelled",
             "read dismissed; no native mutation was cancelled",
@@ -597,7 +589,6 @@ fn finish(inner: &Inner, fault: Fault) {
         let _ = pending.reply.try_send(Err(failure));
     }
     let _ = inner.wake.try_send(());
-    // End the event stream after buffered frames, even if public handles remain.
     let events = inner
         .events
         .lock()
@@ -607,7 +598,6 @@ fn finish(inner: &Inner, fault: Fault) {
 }
 
 fn reap_adapter(mut child: Child) {
-    // Only the adapter child belongs to this connection. Native T3 runs keep their owner.
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -659,7 +649,6 @@ fn write_input(inner: &Inner, mut input: ChildStdin, awake: Receiver<()>) {
                         events: libc::POLLOUT,
                         revents: 0,
                     };
-                    // SAFETY: one live descriptor, valid pointer to one pollfd, finite 50ms wait.
                     unsafe {
                         libc::poll(&mut descriptor, 1, 50);
                     }
@@ -757,7 +746,6 @@ fn parse_output_frame(
         .ok_or_else(invalid)? as usize;
     let body = envelope["body"].as_str().ok_or_else(invalid)?;
     let compressed = STANDARD.decode(body).map_err(|_| invalid())?;
-    // The destination imposes a hard output limit even if the claimed size lies.
     let mut decoded = vec![0; size];
     let mut inflater = Decompress::new(true);
     let status = inflater
@@ -773,7 +761,6 @@ fn parse_output_frame(
     if !matches!(packet["event"].as_str(), Some("view" | "delta")) || packet.get("id").is_some() {
         return Err(invalid());
     }
-    // Charge decoded bytes against the existing event queue limit.
     Ok((packet, size.max(frame.len())))
 }
 
@@ -1051,8 +1038,6 @@ for await (const line of readline.createInterface({input:process.stdin})) {
             .map(|p| p.join("node"))
             .find(|p| p.is_file())
             .expect("Node is required for adapter tests");
-        // Configuration is an opaque host path to the transport; the test helper
-        // uses its basename as a scenario selector and never reads user state.
         let mode_path = directory.join(mode);
         let env = Environment {
             id: "test-profile".into(),
@@ -1067,7 +1052,6 @@ for await (const line of readline.createInterface({input:process.stdin})) {
             default_for_new: false,
             allowed_provider_instance_ids: None,
         };
-        // Normalize the absolute --config argument to the scenario name.
         let script_text = fs::read_to_string(&script).unwrap().replace(
             "process.argv.at(-1);",
             "process.argv.at(-1).split('/').at(-1);",

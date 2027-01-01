@@ -1,8 +1,5 @@
-// Output extraction adapted from t3term, under the MIT license. See NOTICE.
 const OUTPUT_KEYS = ['text', 'content', 'stdout', 'output', 'result', 'file'];
 
-// Text, nested file results, and MCP text-content blocks share this extraction.
-// Bound recursion and visited nodes before constructing an inspection response.
 export function outputText(value, budget = { nodes: 4096, depth: 0 }, structuredFallback = true) {
   if (--budget.nodes < 0 || budget.depth > 32) { budget.truncated = true; return '…'; }
   if (typeof value === 'string') return value;

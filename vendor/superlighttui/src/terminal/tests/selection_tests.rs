@@ -1,5 +1,3 @@
-//! Text selection state and overlay tests.
-
 use super::*;
 
 fn pair(r: Rect) -> (Rect, Rect) {
@@ -221,13 +219,8 @@ fn apply_selection_overlay_reverses_cells() {
 
 #[test]
 fn extract_selection_text_skips_border_cells() {
-    // Simulate two bordered columns side by side:
-    // Col1: full=(0,0,20,5) content=(1,1,18,3)
-    // Col2: full=(20,0,20,5) content=(21,1,18,3)
-    // Parent widget_rect covers both: (0,0,40,5)
     let area = Rect::new(0, 0, 40, 5);
     let mut buf = Buffer::empty(area);
-    // Col1 border characters
     buf.set_string(0, 0, "╭", Style::default());
     buf.set_string(0, 1, "│", Style::default());
     buf.set_string(0, 2, "│", Style::default());
@@ -238,7 +231,6 @@ fn extract_selection_text_skips_border_cells() {
     buf.set_string(19, 2, "│", Style::default());
     buf.set_string(19, 3, "│", Style::default());
     buf.set_string(19, 4, "╯", Style::default());
-    // Col2 border characters
     buf.set_string(20, 0, "╭", Style::default());
     buf.set_string(20, 1, "│", Style::default());
     buf.set_string(20, 2, "│", Style::default());
@@ -249,10 +241,8 @@ fn extract_selection_text_skips_border_cells() {
     buf.set_string(39, 2, "│", Style::default());
     buf.set_string(39, 3, "│", Style::default());
     buf.set_string(39, 4, "╯", Style::default());
-    // Content inside Col1
     buf.set_string(1, 1, "Hello Col1", Style::default());
     buf.set_string(1, 2, "Line2 Col1", Style::default());
-    // Content inside Col2
     buf.set_string(21, 1, "Hello Col2", Style::default());
     buf.set_string(21, 2, "Line2 Col2", Style::default());
 
@@ -261,7 +251,6 @@ fn extract_selection_text_skips_border_cells() {
         (Rect::new(20, 0, 20, 5), Rect::new(21, 1, 18, 3)),
     ];
 
-    // Select across both columns, rows 1-2
     let sel = SelectionState {
         anchor: Some((0, 1)),
         current: Some((39, 2)),
@@ -270,11 +259,9 @@ fn extract_selection_text_skips_border_cells() {
         ..SelectionState::default()
     };
     let text = extract_selection_text(&buf, &sel, &content_map);
-    // Should NOT contain border characters (│, ╭, ╮, etc.)
     assert!(!text.contains('│'), "Border char │ found in: {text}");
     assert!(!text.contains('╭'), "Border char ╭ found in: {text}");
     assert!(!text.contains('╮'), "Border char ╮ found in: {text}");
-    // Should contain actual content
     assert!(
         text.contains("Hello Col1"),
         "Missing Col1 content in: {text}"
@@ -304,7 +291,6 @@ fn apply_selection_overlay_skips_border_cells() {
         ..SelectionState::default()
     };
     apply_selection_overlay(&mut buf, &sel, &content_map);
-    // Border cells at x=0 and x=19 should NOT be reversed
     assert!(
         !buf.get(0, 0).style.modifiers.contains(Modifiers::REVERSED),
         "Left border cell should not be reversed"
@@ -313,7 +299,6 @@ fn apply_selection_overlay_skips_border_cells() {
         !buf.get(19, 0).style.modifiers.contains(Modifiers::REVERSED),
         "Right border cell should not be reversed"
     );
-    // Content cells should be reversed
     assert!(buf.get(1, 0).style.modifiers.contains(Modifiers::REVERSED));
     assert!(buf.get(2, 0).style.modifiers.contains(Modifiers::REVERSED));
     assert!(buf.get(3, 0).style.modifiers.contains(Modifiers::REVERSED));

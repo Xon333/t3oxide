@@ -1,5 +1,3 @@
-//! Kitty and sprixel graphics flush tests.
-
 use super::*;
 
 #[test]
@@ -61,7 +59,6 @@ fn kitty_failed_output_invalidates_uploads() {
     assert!(String::from_utf8_lossy(&bytes).contains("a=t,"));
 }
 
-/// Build `n` distinct 8x8 RGBA placements for kitty-flush golden tests.
 fn kitty_placements(n: usize) -> Vec<KittyPlacement> {
     (0..n)
         .map(|i| {
@@ -106,22 +103,15 @@ fn captured_sink_suppresses_kitty_graphics_bytes() {
     );
 }
 
-/// Issue #269: replacing the two per-frame `HashSet`s in
-/// `KittyImageManager::flush` with reused `SmallVec` dedup scratch must not
-/// change the emitted escape stream for the small placement counts (0, 1, 5)
-/// the path actually sees. We assert structural invariants of the byte
-/// stream rather than an opaque golden blob so the test documents intent.
 #[test]
 fn kitty_flush_smallvec_dedup_matches_for_small_n() {
     for n in [0usize, 1, 5] {
         let placements = kitty_placements(n);
         let mut mgr = KittyImageManager::new();
 
-        // Frame 1: nothing previously placed → upload + place each image.
         let mut frame1: Vec<u8> = Vec::new();
         mgr.flush(&mut frame1, &placements, 0).unwrap();
         let s1 = String::from_utf8_lossy(&frame1);
-        // One transmit (`a=t`) and one placement (`a=p`) per image.
         assert_eq!(
             s1.matches("a=t,").count(),
             n,
@@ -133,7 +123,6 @@ fn kitty_flush_smallvec_dedup_matches_for_small_n() {
             "n={n}: expected {n} placements in frame 1: {s1:?}"
         );
 
-        // Frame 2: identical placements → fast path, zero output.
         let mut frame2: Vec<u8> = Vec::new();
         mgr.flush(&mut frame2, &placements, 0).unwrap();
         assert!(
@@ -142,9 +131,6 @@ fn kitty_flush_smallvec_dedup_matches_for_small_n() {
             frame2.len()
         );
 
-        // Frame 3: clear all placements → one delete (`a=d,d=i`) per image,
-        // deduped by the reused SmallVec, plus image-data cleanup
-        // (`a=d,d=I`) for every now-unused upload.
         let mut frame3: Vec<u8> = Vec::new();
         mgr.flush(&mut frame3, &[], 0).unwrap();
         let s3 = String::from_utf8_lossy(&frame3);
@@ -161,11 +147,8 @@ fn kitty_flush_smallvec_dedup_matches_for_small_n() {
     }
 }
 
-// ---- #265 sprixel damage matrix ----------------------------------------
-
 use crate::buffer::{SprixelCell, SprixelPlacement};
 
-/// Build a 2×2-cell sprixel at (1, 1) with the given footprint states.
 fn make_sprixel(cells: Vec<SprixelCell>) -> SprixelPlacement {
     SprixelPlacement {
         content_hash: 0xABCD,
@@ -303,7 +286,6 @@ fn checked_sprixel_flush_allows_mux_with_probe_ack() {
 
 #[test]
 fn sprixel_no_text_change_emits_zero_bytes() {
-    // A frame identical to the previous one must emit no sprixel bytes.
     let area = Rect::new(0, 0, 10, 5);
     let placement = make_sprixel(vec![SprixelCell::Opaque; 4]);
 
@@ -319,7 +301,6 @@ fn sprixel_no_text_change_emits_zero_bytes() {
 
 #[test]
 fn sprixel_first_frame_blits_once() {
-    // No previous placement -> the graphic must be emitted exactly once.
     let area = Rect::new(0, 0, 10, 5);
     let mut current = Buffer::empty(area);
     current
@@ -335,13 +316,11 @@ fn sprixel_first_frame_blits_once() {
 
 #[test]
 fn sprixel_text_in_opaque_cell_reblits_once() {
-    // A text write over an opaque footprint cell annihilates the graphic.
     let area = Rect::new(0, 0, 10, 5);
     let placement = make_sprixel(vec![SprixelCell::Opaque; 4]);
 
     let mut current = Buffer::empty(area);
     current.sprixels.push(placement.clone());
-    // Write a glyph over the top-left footprint cell (1, 1).
     current.set_char(1, 1, 'X', Style::new());
 
     let mut previous = Buffer::empty(area);
@@ -359,14 +338,12 @@ fn sprixel_text_in_opaque_cell_reblits_once() {
 
 #[test]
 fn sprixel_text_in_transparent_cell_does_not_reblit() {
-    // The footprint marks (1, 1) transparent; a text write there must NOT
-    // re-blit the graphic (the core #265 win).
     let area = Rect::new(0, 0, 10, 5);
     let cells = vec![
-        SprixelCell::Transparent, // (1, 1)
-        SprixelCell::Opaque,      // (2, 1)
-        SprixelCell::Opaque,      // (1, 2)
-        SprixelCell::Opaque,      // (2, 2)
+        SprixelCell::Transparent,
+        SprixelCell::Opaque,
+        SprixelCell::Opaque,
+        SprixelCell::Opaque,
     ];
     let placement = make_sprixel(cells);
 
@@ -387,13 +364,11 @@ fn sprixel_text_in_transparent_cell_does_not_reblit() {
 
 #[test]
 fn sprixel_text_outside_footprint_does_not_reblit() {
-    // A text write adjacent to (but outside) the footprint is free.
     let area = Rect::new(0, 0, 10, 5);
     let placement = make_sprixel(vec![SprixelCell::Opaque; 4]);
 
     let mut current = Buffer::empty(area);
     current.sprixels.push(placement.clone());
-    // (5, 0) is well outside the (1,1)-(2,2) footprint.
     current.set_char(5, 0, 'Z', Style::new());
 
     let mut previous = Buffer::empty(area);
@@ -409,7 +384,6 @@ fn sprixel_text_outside_footprint_does_not_reblit() {
 
 #[test]
 fn sprixel_position_change_reblits() {
-    // Moving the graphic (same content, new x/y) must re-blit.
     let area = Rect::new(0, 0, 10, 5);
     let mut moved = make_sprixel(vec![SprixelCell::Opaque; 4]);
     let original = moved.clone();
@@ -428,7 +402,6 @@ fn sprixel_position_change_reblits() {
 
 #[test]
 fn sprixel_content_change_reblits() {
-    // Same position, different content hash -> re-blit.
     let area = Rect::new(0, 0, 10, 5);
     let mut recolored = make_sprixel(vec![SprixelCell::Opaque; 4]);
     let original = recolored.clone();
@@ -448,9 +421,6 @@ fn sprixel_content_change_reblits() {
 
 #[test]
 fn sprixel_reblit_count_invariant_over_single_cell_writes() {
-    // Invariant (issue #265 proptest spirit, exhaustive here): for a write
-    // to a single footprint cell, the number of re-emitted sprixels is 0
-    // iff that cell is Transparent, else 1.
     let area = Rect::new(0, 0, 10, 5);
     for (idx, (col, row)) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)]
         .into_iter()
@@ -488,18 +458,8 @@ fn sprixel_reblit_count_invariant_over_single_cell_writes() {
     }
 }
 
-// ---- Sprixel reblit-scan optimization regression -----------------------
-//
-// These drive the hashed-key position lookup and the per-row written-span
-// shortcut (#486), proving the optimization preserves the exact #265 re-blit
-// semantics.
-
 #[test]
 fn sprixel_unchanged_with_span_shortcut_emits_zero_bytes() {
-    // Regression: a steady frame (identical to previous) with per-row
-    // digests refreshed must NOT re-blit. This exercises the per-row
-    // clean+hash shortcut: every footprint row is clean and hash-matched, so
-    // the per-cell scan is skipped and nothing is emitted.
     let area = Rect::new(0, 0, 10, 5);
     let placement = make_sprixel(vec![SprixelCell::Opaque; 4]);
 
@@ -508,8 +468,6 @@ fn sprixel_unchanged_with_span_shortcut_emits_zero_bytes() {
     let mut previous = Buffer::empty(area);
     previous.sprixels.push(placement);
 
-    // Sanity: the footprint rows are provably identical, so the shortcut is
-    // the path actually taken.
     assert!(crate::buffer::same_layout(&current, &previous));
     assert_eq!(crate::buffer::row_diff_range(&current, &previous, 1), None);
     assert_eq!(crate::buffer::row_diff_range(&current, &previous, 2), None);
@@ -524,10 +482,6 @@ fn sprixel_unchanged_with_span_shortcut_emits_zero_bytes() {
 
 #[test]
 fn sprixel_changed_text_with_span_shortcut_reblits_once() {
-    // Regression: a text write over an opaque footprint cell must still
-    // re-blit exactly once even with digests refreshed. The touched row is
-    // dirty (or hash-mismatched), so the shortcut correctly does NOT skip it
-    // and the per-cell annihilation scan fires.
     let area = Rect::new(0, 0, 10, 5);
     let placement = make_sprixel(vec![SprixelCell::Opaque; 4]);
 
@@ -537,7 +491,6 @@ fn sprixel_changed_text_with_span_shortcut_reblits_once() {
     let mut previous = Buffer::empty(area);
     previous.sprixels.push(placement);
 
-    // The footprint's top row differs from the previous frame.
     assert_eq!(
         crate::buffer::row_diff_range(&current, &previous, 1),
         Some((1, 2))
@@ -555,16 +508,12 @@ fn sprixel_changed_text_with_span_shortcut_reblits_once() {
 
 #[test]
 fn sprixel_changed_text_in_transparent_cell_with_span_shortcut_does_not_reblit() {
-    // Regression edge case: even though the touched row is dirty/hash-mismatched
-    // (so the per-row shortcut does NOT skip it), a write landing only on a
-    // Transparent footprint cell must still emit zero bytes — the per-cell
-    // damage matrix governs, exactly as in the unoptimized path.
     let area = Rect::new(0, 0, 10, 5);
     let cells = vec![
-        SprixelCell::Transparent, // (1, 1)
-        SprixelCell::Opaque,      // (2, 1)
-        SprixelCell::Opaque,      // (1, 2)
-        SprixelCell::Opaque,      // (2, 2)
+        SprixelCell::Transparent,
+        SprixelCell::Opaque,
+        SprixelCell::Opaque,
+        SprixelCell::Opaque,
     ];
     let placement = make_sprixel(cells);
 
@@ -584,9 +533,6 @@ fn sprixel_changed_text_in_transparent_cell_with_span_shortcut_does_not_reblit()
 
 #[test]
 fn sprixel_key_matches_partial_eq_contract() {
-    // The hashed identity key must agree with `SprixelPlacement: PartialEq`:
-    // equal placements share a key; any field the PartialEq compares
-    // produces a distinct key.
     let base = make_sprixel(vec![SprixelCell::Opaque; 4]);
     assert_eq!(sprixel_key(&base), sprixel_key(&base.clone()));
 
@@ -598,7 +544,6 @@ fn sprixel_key_matches_partial_eq_contract() {
     recolored.content_hash = 0x9999;
     assert_ne!(sprixel_key(&base), sprixel_key(&recolored));
 
-    // The damage matrix is excluded from both PartialEq and the key.
     let mut annihilated = base.clone();
     annihilated.cells = vec![SprixelCell::Annihilated; 4];
     assert_eq!(sprixel_key(&base), sprixel_key(&annihilated));
@@ -607,9 +552,6 @@ fn sprixel_key_matches_partial_eq_contract() {
 
 #[test]
 fn sprixel_multi_placement_only_changed_one_reblits() {
-    // With several stacked sprixels, moving one must re-blit only that one;
-    // the others (clean, hash-matched) stay silent. Exercises the hash-set
-    // position lookup across multiple placements.
     let area = Rect::new(0, 0, 10, 9);
     let mut current = Buffer::empty(area);
     let mut previous = Buffer::empty(area);
@@ -626,7 +568,6 @@ fn sprixel_multi_placement_only_changed_one_reblits() {
         current.sprixels.push(p.clone());
         previous.sprixels.push(p);
     }
-    // Move only the middle sprixel.
     current.sprixels[1].x = 5;
 
     let mut out: Vec<u8> = Vec::new();
@@ -643,9 +584,6 @@ fn sprixel_multi_placement_only_changed_one_reblits() {
 
 #[test]
 fn bench_sprixel_fixture_steady_state_emits_nothing() {
-    // The bench fixture must represent a steady frame (no re-blit) so it
-    // measures the no-damage scan cost. Guards against the wrapper silently
-    // emitting work.
     let fixture = __bench_new_sprixel_fixture(4);
     assert_eq!(fixture.len(), 4);
     assert!(!fixture.is_empty());
@@ -657,10 +595,6 @@ fn bench_sprixel_fixture_steady_state_emits_nothing() {
     );
 }
 
-/// Issue #491: `Terminal::flush` skips the image passes until the first
-/// placement installs them. That is byte-identical only while every pass
-/// writes nothing (and repaints no rows) for empty placement lists, even
-/// on a terminal that supports and forces every protocol.
 #[test]
 fn issue_491_image_passes_write_nothing_without_placements() {
     enable_graphics_passes();

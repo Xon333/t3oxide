@@ -20,8 +20,6 @@ BLOCKS = re.compile(
 )
 CODE_SPANS = re.compile(r"(?<!\x60)(\x60+)(?!\x60).*?(?<!\x60)\1(?!\x60)", re.S)
 
-# Common Markdown links, images and reference definitions. Angle brackets
-# allow spaces, and bare destinations can contain escaped or paired parentheses.
 DESTINATION = r"<(?P<angle>[^>\n]+)>|(?P<bare>(?:\\[^\n]|[^\s()\\]|[(][^\s()]*[)])+)"
 INLINE_LINK = re.compile(
     r"(?<!\\)\[(?P<label>(?:\\.|[^\[\]\\]|\[[^\[\]]*\])*)\]\(\s*(?:"

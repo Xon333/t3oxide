@@ -17,7 +17,6 @@ pub(super) fn read_scheduled_tasks(
 }
 
 impl App {
-    /// Iterate over the cached task feed for each configured environment profile.
     pub fn scheduled_task_feeds(&self) -> impl Iterator<Item = (usize, &ScheduledTaskFeed)> {
         self.hosts
             .iter()
@@ -25,7 +24,6 @@ impl App {
             .map(|(profile, host)| (profile, &host.schedule))
     }
 
-    /// Find a hub only when the task names its exact pinned conversation.
     pub fn scheduled_task_hub(&self, profile: usize, task: &domain::ScheduledTask) -> Option<&str> {
         let environment = self.environments.get(profile)?;
         let thread_id = task.thread_id.as_deref()?;
@@ -284,7 +282,6 @@ impl App {
                 if l.selection.is_null() {
                     l.selection = value["modelSelection"].clone();
                 }
-                // A staged selection is kept only on its original provider. No account fallback.
                 ensure!(
                     l.selection["instanceId"] == value["modelSelection"]["instanceId"],
                     "Native provider changed; review the new defaults before using this saved selection"
@@ -345,8 +342,6 @@ impl App {
                     .iter()
                     .rev()
                     .map(|item| {
-                        // As in Loupe, routine activity stays quiet. The exact
-                        // source and its full summary remain available through Inspect.
                         let title = string(item, "title");
                         let label = match item["status"].as_str() {
                             Some("running" | "in_progress") => format!("{title} · Running"),
@@ -563,8 +558,6 @@ impl App {
     }
     pub(super) fn preserve_form_edit(&mut self, target: &InputTarget, text: &str) -> Result<()> {
         if text.len() > MAX_DRAFT_BYTES || text.split('\n').count() > MAX_EDITOR_LINES {
-            // A legacy launch message may have one extra logical row. Its exact
-            // saved bytes need no write when the user leaves the editor.
             ensure!(
                 matches!(target, InputTarget::LaunchMessage)
                     && self.launch.as_ref().is_some_and(|launch| {

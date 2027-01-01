@@ -12,7 +12,6 @@ class Socket extends EventTarget {
     this.listeners.get(type)?.delete(listener); super.removeEventListener(type, listener);
   }
   send(data) { const frame = JSON.parse(data); this.sent.push(frame); this.onSend?.(frame); }
-  // Deliberately no close event: a stalled closing handshake must not hold cleanup.
   close() { this.closes++; this.readyState = 3; }
   incoming(frame) { this.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(frame) })); }
   eof() { this.readyState = 3; this.dispatchEvent(new Event('close')); }

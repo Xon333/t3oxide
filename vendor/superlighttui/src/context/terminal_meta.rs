@@ -1,50 +1,23 @@
-//! Terminal metadata requests recorded by [`Context`]: window title, taskbar
-//! progress, program status and cursor shape (issue #468), plus the
-//! clipboard delivery status of the previous frame (issue #446).
-//!
-//! Setters only record the desired state. The built-in terminal backends
-//! compare it with what they last emitted and write escape sequences only on
-//! change, so an idle frame adds no bytes. Custom backends and
-//! [`crate::TestBackend`] never emit anything; the getters below expose the
-//! recorded state for tests.
-
 use super::Context;
 
-/// Key in `named_states` holding the desired [`TerminalMeta`].
 pub(crate) const TERMINAL_META_KEY: &str = "__slt_terminal_meta";
-/// Key in `named_states` holding the previous frame's [`ClipboardStatus`].
 pub(crate) const CLIPBOARD_STATUS_KEY: &str = "__slt_clipboard_status";
 
-/// Taskbar / tab progress indicator, reported through `OSC 9;4`.
-///
-/// Fractions are clamped to `0.0..=1.0` and rounded to whole percent; `NaN`
-/// is treated as `0.0`. Emitted only on terminals known to implement the
-/// sequence (Windows Terminal, Ghostty, ConEmu, iTerm2 3.6+) or when
-/// `SLT_FORCE_PROGRESS=1` is set, because older terminals treat `OSC 9` as a
-/// desktop notification.
-///
-/// # Example
-///
-/// ```no_run
-/// # slt::run(|ui: &mut slt::Context| {
-/// ui.set_progress(Some(slt::Progress::Normal(0.4)));
-/// # });
-/// ```
+#[doc = " Taskbar / tab progress indicator, reported through `OSC 9;4`."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Progress {
-    /// Normal progress at the given fraction (`OSC 9;4;1;<percent>`).
+    #[doc = " Normal progress at the given fraction (`OSC 9;4;1;<percent>`)."]
     Normal(f32),
-    /// Error state at the given fraction (`OSC 9;4;2;<percent>`).
+    #[doc = " Error state at the given fraction (`OSC 9;4;2;<percent>`)."]
     Error(f32),
-    /// Busy without a known fraction (`OSC 9;4;3`).
+    #[doc = " Busy without a known fraction (`OSC 9;4;3`)."]
     Indeterminate,
-    /// Paused / warning state at the given fraction (`OSC 9;4;4;<percent>`).
+    #[doc = " Paused / warning state at the given fraction (`OSC 9;4;4;<percent>`)."]
     Paused(f32),
 }
 
 impl Progress {
-    /// `(state, percent)` parameters of the `OSC 9;4` sequence.
     #[cfg(feature = "crossterm")]
     pub(crate) fn osc_params(self) -> (u8, u8) {
         fn percent(fraction: f32) -> u8 {
@@ -60,40 +33,28 @@ impl Progress {
     }
 }
 
-/// Hardware cursor shape, set through DECSCUSR (`CSI <n> SP q`).
-///
-/// [`CursorShape::Default`] restores the terminal's configured shape; it is
-/// also what SLT writes when the session ends.
-///
-/// # Example
-///
-/// ```no_run
-/// # slt::run(|ui: &mut slt::Context| {
-/// ui.set_cursor_shape(slt::CursorShape::SteadyBar);
-/// # });
-/// ```
+#[doc = " Hardware cursor shape, set through DECSCUSR (`CSI <n> SP q`)."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum CursorShape {
-    /// The terminal's configured default shape (`CSI 0 SP q`).
+    #[doc = " The terminal's configured default shape (`CSI 0 SP q`)."]
     #[default]
     Default,
-    /// Blinking block (`CSI 1 SP q`).
+    #[doc = " Blinking block (`CSI 1 SP q`)."]
     BlinkingBlock,
-    /// Steady block (`CSI 2 SP q`).
+    #[doc = " Steady block (`CSI 2 SP q`)."]
     SteadyBlock,
-    /// Blinking underline (`CSI 3 SP q`).
+    #[doc = " Blinking underline (`CSI 3 SP q`)."]
     BlinkingUnderline,
-    /// Steady underline (`CSI 4 SP q`).
+    #[doc = " Steady underline (`CSI 4 SP q`)."]
     SteadyUnderline,
-    /// Blinking vertical bar (`CSI 5 SP q`).
+    #[doc = " Blinking vertical bar (`CSI 5 SP q`)."]
     BlinkingBar,
-    /// Steady vertical bar (`CSI 6 SP q`).
+    #[doc = " Steady vertical bar (`CSI 6 SP q`)."]
     SteadyBar,
 }
 
 impl CursorShape {
-    /// DECSCUSR parameter for this shape.
     #[cfg(feature = "crossterm")]
     pub(crate) fn decscusr(self) -> u8 {
         match self {
@@ -108,19 +69,19 @@ impl CursorShape {
     }
 }
 
-/// State reported through the program-status protocol (`OSC 7501`).
+#[doc = " State reported through the program-status protocol (`OSC 7501`)."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProgramState {
-    /// Waiting for input or work.
+    #[doc = " Waiting for input or work."]
     Idle,
-    /// Actively working; may carry a progress percentage.
+    #[doc = " Actively working; may carry a progress percentage."]
     Working,
-    /// Blocked on the user (permission, question, authentication).
+    #[doc = " Blocked on the user (permission, question, authentication)."]
     Blocked,
-    /// Finished successfully. The terminal keeps this record after exit.
+    #[doc = " Finished successfully. The terminal keeps this record after exit."]
     Done,
-    /// Finished with an error. The terminal keeps this record after exit.
+    #[doc = " Finished with an error. The terminal keeps this record after exit."]
     Error,
 }
 
@@ -137,15 +98,15 @@ impl ProgramState {
     }
 }
 
-/// What the user needs to provide before a blocked program can continue.
+#[doc = " What the user needs to provide before a blocked program can continue."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ProgramKind {
-    /// Authorize an action.
+    #[doc = " Authorize an action."]
     Permission,
-    /// Answer a question.
+    #[doc = " Answer a question."]
     Question,
-    /// Provide authentication.
+    #[doc = " Provide authentication."]
     Auth,
 }
 
@@ -160,44 +121,27 @@ impl ProgramKind {
     }
 }
 
-/// Program status record for the `OSC 7501` protocol
-/// (<https://www.superlogical.com/rex/docs/build/program-status>).
-///
-/// SLT reports the root record only. Terminals that do not implement the
-/// protocol ignore the sequence; it is never sent under tmux / screen /
-/// zellij or to `TERM=dumb`.
-///
-/// # Example
-///
-/// ```no_run
-/// use slt::{ProgramState, ProgramStatus};
-/// # slt::run(|ui: &mut slt::Context| {
-/// ui.set_status(Some(
-///     ProgramStatus::new(ProgramState::Working)
-///         .progress(40)
-///         .message("compiling"),
-/// ));
-/// # });
-/// ```
+#[doc = " Program status record for the `OSC 7501` protocol"]
+#[doc = " (<https://www.superlogical.com/rex/docs/build/program-status>)."]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ProgramStatus {
-    /// Reported state.
+    #[doc = " Reported state."]
     pub state: ProgramState,
-    /// Percentage `0..=100`, meaningful with [`ProgramState::Working`] and
-    /// [`ProgramState::Blocked`]. `None` means indeterminate.
+    #[doc = " Percentage `0..=100`, meaningful with [`ProgramState::Working`] and"]
+    #[doc = " [`ProgramState::Blocked`]. `None` means indeterminate."]
     pub progress: Option<u8>,
-    /// One human-readable line. Control characters are replaced and the text
-    /// is truncated to the protocol's 2048-byte limit before encoding.
+    #[doc = " One human-readable line. Control characters are replaced and the text"]
+    #[doc = " is truncated to the protocol's 2048-byte limit before encoding."]
     pub message: Option<String>,
-    /// Stable program ID used by the terminal for grouping and display.
+    #[doc = " Stable program ID used by the terminal for grouping and display."]
     pub app: Option<String>,
-    /// The required input when the program is blocked.
+    #[doc = " The required input when the program is blocked."]
     pub kind: Option<ProgramKind>,
 }
 
 impl ProgramStatus {
-    /// Create a status record with no progress and no message.
+    #[doc = " Create a status record with no progress and no message."]
     pub fn new(state: ProgramState) -> Self {
         Self {
             state,
@@ -208,28 +152,28 @@ impl ProgramStatus {
         }
     }
 
-    /// Attach a progress percentage (clamped to `100`).
+    #[doc = " Attach a progress percentage (clamped to `100`)."]
     #[must_use]
     pub fn progress(mut self, percent: u8) -> Self {
         self.progress = Some(percent.min(100));
         self
     }
 
-    /// Attach a one-line message.
+    #[doc = " Attach a one-line message."]
     #[must_use]
     pub fn message(mut self, message: impl Into<String>) -> Self {
         self.message = Some(message.into());
         self
     }
 
-    /// Set the program ID. The wire format accepts 1–32 ASCII alphanumeric or `_.+-` bytes.
+    #[doc = " Set the program ID. The wire format accepts 1–32 ASCII alphanumeric or `_.+-` bytes."]
     #[must_use]
     pub fn app(mut self, app: impl Into<String>) -> Self {
         self.app = Some(app.into());
         self
     }
 
-    /// Set the type of required input for a blocked program.
+    #[doc = " Set the type of required input for a blocked program."]
     #[must_use]
     pub fn kind(mut self, kind: ProgramKind) -> Self {
         self.kind = Some(kind);
@@ -237,51 +181,42 @@ impl ProgramStatus {
     }
 }
 
-/// Outcome of the most recent clipboard write (`OSC 52`), visible for one
-/// frame through [`Context::clipboard_status`].
-///
-/// `OSC 52` has no acknowledgement: [`ClipboardStatus::Sent`] means the
-/// sequence was written to the terminal, not that the host clipboard
-/// received it (tmux with `set-clipboard external`, for example, drops it).
+#[doc = " Outcome of the most recent clipboard write (`OSC 52`), visible for one"]
+#[doc = " frame through [`Context::clipboard_status`]."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ClipboardStatus {
-    /// The sequence was written and flushed.
+    #[doc = " The sequence was written and flushed."]
     Sent,
-    /// The UTF-8 payload exceeded [`crate::RunConfig::clipboard_max_bytes`]
-    /// and nothing was written.
+    #[doc = " The UTF-8 payload exceeded [`crate::RunConfig::clipboard_max_bytes`]"]
+    #[doc = " and nothing was written."]
     TooLarge {
-        /// Payload size in bytes.
+        #[doc = " Payload size in bytes."]
         bytes: usize,
-        /// Configured limit in bytes.
+        #[doc = " Configured limit in bytes."]
         max: usize,
     },
-    /// Writing or flushing the sequence failed.
+    #[doc = " Writing or flushing the sequence failed."]
     WriteFailed(std::io::ErrorKind),
 }
 
-/// Desired terminal metadata recorded by the `Context` setters.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TerminalMeta {
     pub(crate) title: Option<String>,
     pub(crate) progress: Option<Progress>,
     pub(crate) status: Option<ProgramStatus>,
     pub(crate) cursor_shape: CursorShape,
-    /// OSC 22 pointer shape for this frame, `None` for the default pointer
-    /// (#452). Derived from the hovered slot, not a sticky setter.
     pub(crate) pointer_shape: Option<crate::PointerShape>,
 }
 
 type NamedStates = std::collections::HashMap<&'static str, Box<dyn std::any::Any>>;
 
-/// Read the desired metadata recorded in `named_states`, if any.
 pub(crate) fn terminal_meta(named_states: &NamedStates) -> Option<&TerminalMeta> {
     named_states
         .get(TERMINAL_META_KEY)
         .and_then(|boxed| boxed.downcast_ref::<TerminalMeta>())
 }
 
-/// Replace the clipboard status surfaced to the next frame.
 pub(crate) fn store_clipboard_status(
     named_states: &mut NamedStates,
     status: Option<ClipboardStatus>,
@@ -310,22 +245,7 @@ impl Context {
             .expect("terminal meta slot holds TerminalMeta")
     }
 
-    /// Set the terminal window / tab title (`OSC 2`).
-    ///
-    /// The title persists until changed and replaces
-    /// [`RunConfig::title`](crate::RunConfig::title). It is written only when it
-    /// differs from the last emitted title, with control and C1 characters
-    /// replaced. The original title is saved on the first change (XTWINOPS 22)
-    /// and restored when the session ends (XTWINOPS 23) on terminals that
-    /// keep a title stack.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.set_title("agent: running 3/10");
-    /// # });
-    /// ```
+    #[doc = " Set the terminal window / tab title (`OSC 2`)."]
     pub fn set_title(&mut self, title: impl Into<String>) {
         let title = title.into();
         let meta = self.terminal_meta_mut();
@@ -334,37 +254,12 @@ impl Context {
         }
     }
 
-    /// Set or clear the taskbar / tab progress indicator (`OSC 9;4`).
-    ///
-    /// The value persists until changed; `None` removes the indicator. The
-    /// indicator is also removed when the session ends. See [`Progress`] for
-    /// which terminals receive the sequence.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.set_progress(Some(slt::Progress::Indeterminate));
-    /// # });
-    /// ```
+    #[doc = " Set or clear the taskbar / tab progress indicator (`OSC 9;4`)."]
     pub fn set_progress(&mut self, progress: Option<Progress>) {
         self.terminal_meta_mut().progress = progress;
     }
 
-    /// Set or clear the program status record (`OSC 7501`).
-    ///
-    /// `None` clears the record. On exit a `working`, `blocked` or `idle`
-    /// record is cleared; `done` and `error` records are left for the
-    /// terminal to keep, as the protocol intends.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::{ProgramState, ProgramStatus};
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.set_status(Some(ProgramStatus::new(ProgramState::Done)));
-    /// # });
-    /// ```
+    #[doc = " Set or clear the program status record (`OSC 7501`)."]
     pub fn set_status(&mut self, status: Option<ProgramStatus>) {
         let meta = self.terminal_meta_mut();
         if meta.status != status {
@@ -372,62 +267,34 @@ impl Context {
         }
     }
 
-    /// Set the hardware cursor shape (DECSCUSR).
-    ///
-    /// The shape persists until changed and is reset to
-    /// [`CursorShape::Default`] when the session ends.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.set_cursor_shape(slt::CursorShape::BlinkingBar);
-    /// # });
-    /// ```
+    #[doc = " Set the hardware cursor shape (DECSCUSR)."]
     pub fn set_cursor_shape(&mut self, shape: CursorShape) {
         self.terminal_meta_mut().cursor_shape = shape;
     }
 
-    /// Title recorded by [`set_title`](Self::set_title), if any.
+    #[doc = " Title recorded by [`set_title`](Self::set_title), if any."]
     pub fn terminal_title(&self) -> Option<&str> {
         terminal_meta(&self.named_states).and_then(|meta| meta.title.as_deref())
     }
 
-    /// Progress recorded by [`set_progress`](Self::set_progress).
+    #[doc = " Progress recorded by [`set_progress`](Self::set_progress)."]
     pub fn terminal_progress(&self) -> Option<Progress> {
         terminal_meta(&self.named_states).and_then(|meta| meta.progress)
     }
 
-    /// Status recorded by [`set_status`](Self::set_status).
+    #[doc = " Status recorded by [`set_status`](Self::set_status)."]
     pub fn program_status(&self) -> Option<&ProgramStatus> {
         terminal_meta(&self.named_states).and_then(|meta| meta.status.as_ref())
     }
 
-    /// Cursor shape recorded by [`set_cursor_shape`](Self::set_cursor_shape).
+    #[doc = " Cursor shape recorded by [`set_cursor_shape`](Self::set_cursor_shape)."]
     pub fn cursor_shape(&self) -> CursorShape {
         terminal_meta(&self.named_states)
             .map(|meta| meta.cursor_shape)
             .unwrap_or_default()
     }
 
-    /// Outcome of the clipboard write performed after the previous frame.
-    ///
-    /// `Some` for exactly one frame after a [`copy_to_clipboard`] call or a
-    /// mouse-selection copy, `None` otherwise. Custom backends and
-    /// [`crate::TestBackend`] never write the clipboard, so this stays `None`
-    /// there.
-    ///
-    /// [`copy_to_clipboard`]: Self::copy_to_clipboard
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// if let Some(slt::ClipboardStatus::TooLarge { .. }) = ui.clipboard_status() {
-    ///     ui.notify("selection too large to copy", slt::ToastLevel::Warning);
-    /// }
-    /// # });
-    /// ```
+    #[doc = " Outcome of the clipboard write performed after the previous frame."]
     pub fn clipboard_status(&self) -> Option<ClipboardStatus> {
         self.named_states
             .get(CLIPBOARD_STATUS_KEY)

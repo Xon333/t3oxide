@@ -1,8 +1,6 @@
-// Narrow T3 control/view adaptation. Upstream provenance and MIT notice: ../NOTICE.
 import { createHash } from 'node:crypto';
 import { multiFileChange, transcriptCard } from './transcript-cards.mjs';
 
-// Native status is execution evidence; a retained run/provider identity alone is not.
 const EXECUTING = new Set(['preparing','starting','running']);
 const LIVE = new Set([...EXECUTING,'waiting']);
 const ACTIVE = new Set([...LIVE,'queued']);
@@ -11,15 +9,11 @@ const KNOWN = new Set([...ACTIVE,'idle','completed','failed','cancelled','interr
 export const isActiveRunStatus = status => ACTIVE.has(status);
 export const isLiveRunStatus = status => LIVE.has(status);
 
-// Native commands/monitors may be persistent servers. Only an explicit wait
-// or a native subagent/background task holds the owner's completion.
 function backgroundHolds(tasks) {
   return Array.isArray(tasks) && tasks.some(task => task?.awaited === true ||
     ['subagent','background_task'].includes(task?.kind));
 }
 
-// The bounded projection carries native provider rosters and active work rows.
-// Apply the native settled-run gate; persistent commands alone never hold it.
 function projectionBackgroundHolds(p) {
   const last = p.runs.at(-1);
   const watched = (p.thread.pullRequests ?? []).some(link => link.watch !== undefined && link.source !== 'stack-dismissed');
@@ -56,7 +50,6 @@ export function childRunLive(t) {
   return isLiveRunStatus(t.activityRunStatus === undefined ? t.status : t.activityRunStatus);
 }
 
-// Mirror T3's snooze wake rules using the authoritative shell fields.
 export function effectiveSnoozeUntil(t, childRequest, now) {
   const wake = Date.parse(t.snoozedUntil);
   if (!(wake > now)) return '';
@@ -70,7 +63,6 @@ export function effectiveSnoozeUntil(t, childRequest, now) {
       (t.snoozedAt == null || Date.parse(failedAt) > Date.parse(t.snoozedAt))) return '';
   return t.snoozedUntil;
 }
-// T3-owned navigation intent is independent of native shelf disposition.
 export const NAVIGATION_PIN_TAG = 't3oxide:navigation-pin';
 export const navigationPinned = t => Array.isArray(t.tags) && t.tags.includes(NAVIGATION_PIN_TAG);
 
@@ -85,8 +77,6 @@ export function requireThat(ok, message, code = 'invalid_request') {
   if (!ok) throw new Fault(code, message);
 }
 export function identifier(value, name = 'id') {
-  // Native T3 item/run identities embed escaped thread and request identities.
-  // Real delegated-thread responses exceed 256 bytes; keep them intact.
   requireThat(typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= 4096 && !/[\x00-\x1f]/u.test(value), `Invalid ${name}.`);
   return value;
 }
@@ -180,8 +170,6 @@ function projectedPage(rows, budget, subagents, includeCards = true) {
     if (result.length >= budget.items) { omitted = true; break; }
     const row = fitRow(candidate);
     const cost = Buffer.byteLength(JSON.stringify(row)) + 1;
-    // The page target must not shorten a single row beyond its existing cap:
-    // there is no continuation cursor for the remainder of a message.
     if (result.length && bytes + cost > budget.view) { omitted = true; break; }
     result.unshift(row); bytes += cost;
   }
@@ -190,9 +178,6 @@ function projectedPage(rows, budget, subagents, includeCards = true) {
 export function boundedRows(rows, budget = latestBudget) {
   return projectedPage(rows, budget).items;
 }
-// Adapted from pinned upstream threadHistoryPaging.ts encodeThreadHistoryCursor.
-// Only this host compatibility boundary constructs anchors; clients treat them
-// as opaque. Identity is authoritative (page positions are renumbered upstream).
 export function historyAnchor(row, sequence) {
   requireThat(Number.isSafeInteger(sequence) && sequence >= 0, 'Missing history sequence.', 'incompatible');
   return Buffer.from(JSON.stringify({ v: 1, seq: sequence, st: row.sourceThreadId,
@@ -216,8 +201,6 @@ export function trimView(v, encodings) {
 }
 export function pageRows(rows, sequence, cursor, hasMore, budget = latestBudget, subagents, includeCards = true) {
   const {items, omitted:trimmed, bytes} = projectedPage(rows, budget, subagents, includeCards);
-  // The native page can end in more tool calls than the whole client budget.
-  // Carry one preceding receipt as context, outside the paged row identities.
   let precedingTurn;
   if (trimmed && includeCards && items.every(row => row.card?.kind === 'tool')) {
     const source = items[0].sourceThreadId;
@@ -251,8 +234,6 @@ export function requests(p) {
   const hidden = thread?.archivedAt || thread?.deletedAt || thread?.settledOverride === 'settled' ||
     (thread && effectiveSnoozeUntil(thread, false, Date.now()));
   const nested = thread?.lineage?.relationshipToParent === 'subagent' || thread?.lineage?.sideChat || thread?.delegatedFrom;
-  // Share the previous eight-offer byte budget across the page. A single large
-  // question can use spare capacity without growing the transport frame.
   const pending = p.runtimeRequests.filter(r => r.status === 'pending').slice(0, 8);
   const reservedPerOffer = 12 * 1024;
   let formBudget = 8 * reservedPerOffer;
@@ -273,7 +254,6 @@ export function requests(p) {
     const available = formBudget - (pending.length - index - 1) * reservedPerOffer;
     const tooLarge = formBytes > Math.min(LIMIT.prompt, available);
     if (!tooLarge) formBudget -= formBytes;
-    // A clipped preview can still point to the full prompt on its question page.
     const missingPrompt = short.truncated && !(item?.type === 'user_input_request' && body === firstQuestion);
     const safeOptions = options.filter(o => DECISIONS.has(o.decision)).map(o => ({ decision: o.decision, label: o.label, ...(o.warning ? {warning: o.warning} : {}) }));
     return { id: r.id, revision: hash(complete), kind: item?.type ?? r.kind,
@@ -286,8 +266,6 @@ export function requests(p) {
         missingPrompt || tooLarge ? 'Full request exceeds this compact view; review in T3.' : null };
   });
 }
-// Native provider children do not necessarily own an app run. Display their
-// correlated provider activity without inventing a run ID or Stop capability.
 export function activity(p) {
   const active = [...p.runs].reverse().find(r => ['preparing', 'starting', 'running', 'waiting'].includes(r.status));
   if (active && active.status !== 'waiting') return { status: active.status, activeRunId: active.id, source: 'app-run' };
@@ -331,8 +309,6 @@ export function pullRequests(t) {
 export function view(snapshot, expected, includeCards = true) {
   const p = targetThread(snapshot, expected);
   const path = p.thread.worktreePath;
-  // Display the same authoritative binding launch() uses. Never clip a path
-  // into a different apparent workspace or turn malformed data into root.
   const workspace = path === null ? 'root' : typeof path === 'string' && path.length > 0 &&
     Buffer.byteLength(path) <= 4096 && !/[\x00-\x1f\x7f]/u.test(path) ? path : null;
   const currentActivity = activity(p);
@@ -373,8 +349,6 @@ function sendImages(input, d) {
   requireThat(images.reduce((size,image) => size + image.sizeBytes, 0) <= 80 * 1024 * 1024, 'Image total exceeds 80 MiB.');
   return images;
 }
-// Commands adapted from T3 packages/client-runtime/src/operations/commands.ts.
-// Never route user prompts through agent MCP or inject provider-native commands.
 export function command(op, a, p, d) {
   const id = identifier(a.id, 'operation id'), threadId = identifier(a.threadId, 'thread id');
   requireThat(p.thread.id === threadId, 'Thread mismatch.', 'identity_mismatch');
@@ -390,7 +364,6 @@ export function command(op, a, p, d) {
       ...(mode === 'queue' ? {} : { deliveryIntent: mode }) };
   }
   if (op === 'stop') {
-    // Match the ordinary client's active-turn Stop, including queue hold.
     const run = [...p.runs].reverse().find(r => ['preparing', 'starting', 'running', 'waiting'].includes(r.status));
     requireThat(run && run.id === a.runId, 'The active turn changed. Review its current state before stopping.', 'stale');
     return { type: 'run.interrupt', commandId: id, threadId, runId: run.id, holdQueue: true };
@@ -427,13 +400,9 @@ export function launch(a, p, modelSelection = p.thread?.modelSelection) {
     initialMessage: { messageId: `${id}:message`, text: message, attachments: [] } };
 }
 
-// Narrow adaptation of native T3 bounded snapshot restoration (MIT).
-// Source: pingdotgg/t3code a773dc38ac75177b6cd133d27df00ca0a83f9480,
-// orchestrationV2{IdTable,BoundedSnapshot,DedupedBodies}.ts. See NOTICE/LICENSES.
 const snapshotObject = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 const snapshotCheck = (ok) => requireThat(ok, 'Malformed compact bounded snapshot.', 'incompatible');
 
-// Decode only native record boundaries, never arbitrary tool/user JSON.
 export function restoreBoundedSnapshot(snapshot) {
   snapshotCheck(snapshotObject(snapshot) && snapshotObject(snapshot.projection));
   const p = snapshot.projection;
@@ -467,7 +436,6 @@ export function restoreBoundedSnapshot(snapshot) {
     p.turnItems = [...p.visibleTurnItems.filter(local).map(row => row.item), ...p.turnItems];
     delete snapshot.turnItemsOmitLocalVisible;
   }
-  // Lazy indexes keep ordinary snapshots on the existing path.
   const indexes = new Map();
   const source = (name, id) => {
     if (!indexes.has(name)) {
@@ -501,7 +469,7 @@ export function restoreBoundedSnapshot(snapshot) {
     mapped.set(item, out); return out;
   };
   p.visibleTurnItems = p.visibleTurnItems.map(row => {
-    if (!local(row)) return row; // Inherited records live in their source thread.
+    if (!local(row)) return row;
     const item = restore(row.item); return item === row.item ? row : {...row,item};
   });
   if (p.turnItems) p.turnItems = p.turnItems.map(restore);

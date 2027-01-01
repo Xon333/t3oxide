@@ -1,4 +1,3 @@
-//! Regression boundary for the maintained SLT activation policy, independent of T3.
 use slt::{EventBuilder, KeyCode, KeyModifiers, RunConfig, TestBackend, TextareaState};
 
 #[test]

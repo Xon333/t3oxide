@@ -1,30 +1,7 @@
-//! Scoped builders for the colorable status widgets (#460): [`Badge`],
-//! [`Stat`] and [`Help`].
-//!
-//! Like [`Text`](crate::Text), each widget is recorded when its builder is
-//! created and its [`Response`] is final; `.color(..)` / `.key_color(..)` /
-//! `.text_color(..)` restyle the recorded text in place. The builders replace
-//! the 0.25 `badge_colored` / `stat_colored` / `help_colored` variants and
-//! dereference to their `Response`, so `ui.badge("x").hovered` and
-//! `ui.badge("x").on_hover(ui, ..)` keep working.
-
 use super::*;
 
 impl Context {
-    /// Render a help bar showing keybinding hints.
-    ///
-    /// `bindings` is a slice of `(key, action)` pairs. Keys are rendered bold
-    /// in the theme's primary color; actions and the `·` separators in the
-    /// dim text color. Chain [`key_color`](Help::key_color) /
-    /// [`text_color`](Help::text_color) to override them.
-    ///
-    /// ```
-    /// # use slt::*;
-    /// # TestBackend::new(40, 2).render(|ui| {
-    /// ui.help(&[("q", "quit"), ("?", "help")]);
-    /// ui.help(&[("q", "quit")]).key_color(Color::Yellow).text_color(Color::White);
-    /// # });
-    /// ```
+    #[doc = " Render a help bar showing keybinding hints."]
     pub fn help(&mut self, bindings: &[(&str, &str)]) -> Help<'_> {
         if bindings.is_empty() {
             return Help {
@@ -77,7 +54,7 @@ impl Context {
         }
     }
 
-    /// Render a help bar with custom key/description colors.
+    #[doc = " Render a help bar with custom key/description colors."]
     #[deprecated(
         since = "0.26.0",
         note = "use `ui.help(bindings).key_color(key).text_color(text)`"
@@ -94,30 +71,13 @@ impl Context {
             .show()
     }
 
-    /// Render a small badge (pill) with the theme's primary background.
-    ///
-    /// The foreground is auto-selected for contrast via
-    /// [`Color::contrast_fg`]. Chain [`color`](Badge::color) for another
-    /// background. The [`Response`] carries real `hovered` / `right_clicked`
-    /// state for the badge's rect, so callers can attach `.on_hover(...)`
-    /// tooltips.
-    ///
-    /// ```
-    /// # use slt::*;
-    /// # TestBackend::new(40, 2).render(|ui| {
-    /// ui.badge("NEW");
-    /// let r = ui.badge("ALPHA").color(Color::Magenta).show();
-    /// if r.hovered { /* attach a tooltip */ }
-    /// # });
-    /// ```
+    #[doc = " Render a small badge (pill) with the theme's primary background."]
     pub fn badge(&mut self, label: &str) -> Badge<'_> {
         let color = self.theme.primary;
         let mut label_text = String::with_capacity(label.len() + 2);
         label_text.push(' ');
         label_text.push_str(label);
         label_text.push(' ');
-        // Reserve the interaction slot *before* the text so the marker
-        // attaches to the badge's rect (same pattern as `spinner` / `gauge`).
         let response = self.interaction();
         self.text(label_text)
             .fg(Color::contrast_fg(color))
@@ -130,30 +90,13 @@ impl Context {
         }
     }
 
-    /// Render a badge with a custom background color.
+    #[doc = " Render a badge with a custom background color."]
     #[deprecated(since = "0.26.0", note = "use `ui.badge(label).color(color)`")]
     pub fn badge_colored(&mut self, label: &str, color: Color) -> Response {
         self.badge(label).color(color).show()
     }
 
-    /// Render a label-value stat pair.
-    ///
-    /// Renders as a column: a dim label above a bold value. Chain
-    /// [`color`](Stat::color) to color the value. Pair multiple stats in a
-    /// [`row`](Self::row) for a compact dashboard strip. The [`Response`]
-    /// carries real `hovered` / `clicked` / `right_clicked` state for the
-    /// stat's column rect.
-    ///
-    /// ```
-    /// # use slt::*;
-    /// # TestBackend::new(40, 4).render(|ui| {
-    /// ui.row(|ui| {
-    ///     let r = ui.stat("Users", "1.2k").show();
-    ///     if r.hovered { /* attach a tooltip */ }
-    ///     ui.stat("Errors", "0").color(Color::Green);
-    /// });
-    /// # });
-    /// ```
+    #[doc = " Render a label-value stat pair."]
     pub fn stat(&mut self, label: &str, value: &str) -> Stat<'_> {
         let mut value_idx = 0;
         let response = self.col(|ui| {
@@ -168,21 +111,17 @@ impl Context {
         }
     }
 
-    /// Render a stat pair with a custom value color.
+    #[doc = " Render a stat pair with a custom value color."]
     #[deprecated(since = "0.26.0", note = "use `ui.stat(label, value).color(color)`")]
     pub fn stat_colored(&mut self, label: &str, value: &str, color: Color) -> Response {
         self.stat(label, value).color(color).show()
     }
 }
 
-/// Scoped builder for one help bar, returned by [`Context::help`].
-///
-/// Already recorded when created; the color methods restyle it in place.
-/// Dereferences to its [`Response`]; [`show`](Self::show) returns it.
+#[doc = " Scoped builder for one help bar, returned by [`Context::help`]."]
 pub struct Help<'a> {
     ctx: &'a mut Context,
     response: Response,
-    /// Index of the first text command and how many follow it.
     first: usize,
     len: usize,
 }
@@ -192,19 +131,19 @@ pub struct Help<'a> {
     reason = "the widget call already recorded the element (or renders on drop); modifiers edit it in place, so a statement-terminated chain is the intended use"
 )]
 impl Help<'_> {
-    /// Color of the key labels (kept bold).
+    #[doc = " Color of the key labels (kept bold)."]
     #[inline]
     pub fn key_color(self, color: Color) -> Self {
         self.restyle(true, color)
     }
 
-    /// Color of the action descriptions and the `·` separators.
+    #[doc = " Color of the action descriptions and the `·` separators."]
     #[inline]
     pub fn text_color(self, color: Color) -> Self {
         self.restyle(false, color)
     }
 
-    /// Return the help bar's [`Response`].
+    #[doc = " Return the help bar's [`Response`]."]
     #[inline]
     pub fn show(self) -> Response {
         self.response
@@ -213,7 +152,6 @@ impl Help<'_> {
     fn restyle(self, keys: bool, color: Color) -> Self {
         let end = self.first + self.len;
         for (pos, idx) in (self.first..end).enumerate() {
-            // Sequence: key, action, then (·, key, action) per extra binding.
             let is_key = pos == 0 || (pos >= 2 && (pos - 2) % 3 == 1);
             if is_key == keys
                 && let Some(Command::Text { style, .. }) = self.ctx.commands.get_mut(idx)
@@ -234,10 +172,7 @@ impl std::ops::Deref for Help<'_> {
     }
 }
 
-/// Scoped builder for one badge, returned by [`Context::badge`].
-///
-/// Already recorded when created; [`color`](Self::color) restyles it in
-/// place. Dereferences to its [`Response`]; [`show`](Self::show) returns it.
+#[doc = " Scoped builder for one badge, returned by [`Context::badge`]."]
 pub struct Badge<'a> {
     ctx: &'a mut Context,
     response: Response,
@@ -249,7 +184,7 @@ pub struct Badge<'a> {
     reason = "the widget call already recorded the element (or renders on drop); modifiers edit it in place, so a statement-terminated chain is the intended use"
 )]
 impl Badge<'_> {
-    /// Background color; the foreground follows [`Color::contrast_fg`].
+    #[doc = " Background color; the foreground follows [`Color::contrast_fg`]."]
     #[inline]
     pub fn color(self, color: Color) -> Self {
         if let Some(Command::Text { style, .. }) = self.ctx.commands.get_mut(self.idx) {
@@ -259,7 +194,7 @@ impl Badge<'_> {
         self
     }
 
-    /// Return the badge's [`Response`].
+    #[doc = " Return the badge's [`Response`]."]
     #[inline]
     pub fn show(self) -> Response {
         self.response
@@ -275,11 +210,7 @@ impl std::ops::Deref for Badge<'_> {
     }
 }
 
-/// Scoped builder for one stat pair, returned by [`Context::stat`].
-///
-/// Already recorded when created; [`color`](Self::color) restyles the value
-/// in place. Dereferences to its [`Response`]; [`show`](Self::show) returns
-/// it.
+#[doc = " Scoped builder for one stat pair, returned by [`Context::stat`]."]
 pub struct Stat<'a> {
     ctx: &'a mut Context,
     response: Response,
@@ -291,7 +222,7 @@ pub struct Stat<'a> {
     reason = "the widget call already recorded the element (or renders on drop); modifiers edit it in place, so a statement-terminated chain is the intended use"
 )]
 impl Stat<'_> {
-    /// Color of the value line (kept bold).
+    #[doc = " Color of the value line (kept bold)."]
     #[inline]
     pub fn color(self, color: Color) -> Self {
         if let Some(Command::Text { style, .. }) = self.ctx.commands.get_mut(self.value_idx) {
@@ -300,7 +231,7 @@ impl Stat<'_> {
         self
     }
 
-    /// Return the stat's [`Response`].
+    #[doc = " Return the stat's [`Response`]."]
     #[inline]
     pub fn show(self) -> Response {
         self.response

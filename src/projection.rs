@@ -1,4 +1,3 @@
-//! Atomic, bounded transcript projections. Revisions belong to one adapter lifetime.
 use crate::config::valid_id;
 use crate::state::validate_selection;
 use crate::wire::MAX_FRAME_BYTES;

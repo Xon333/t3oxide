@@ -1,97 +1,20 @@
-//! Gauge / line_gauge widgets — block-fill and single-line progress indicators
-//! with optional inline labels.
-//!
-//! Issue #224. Complements the unlabeled
-//! `Context::progress_bar` / `Context::progress` (`textarea_progress.rs`).
-//!
-//! Callers use a chainable builder pattern
-//! (`ui.gauge(0.5).label("CPU").width(48)`). Auto-renders on `Drop`; call
-//! `.show()` to get a [`GaugeResponse`] back. Ratios are `f64` to match
-//! `animate_value`, chart APIs, and `progress_bar` — no more `f32` outliers.
-
 use super::*;
 
-/// Default width for `gauge` and `line_gauge` when no explicit width is set.
 const DEFAULT_GAUGE_WIDTH: u32 = 20;
 
 impl Context {
-    /// Begin building a block-fill progress bar with optional centered label.
-    ///
-    /// `ratio` is clamped to `0.0..=1.0`. The returned [`Gauge`] auto-renders
-    /// when dropped, so a bare `ui.gauge(0.5);` produces a default-width bar.
-    /// Chain `.label(...)`, `.width(...)`, or `.color(...)` to customize.
-    /// Call `.show()` (instead of dropping) to capture a [`GaugeResponse`].
-    ///
-    /// Color tiers follow theme colors: `success` below 50%, `warning` 50–80%,
-    /// `error` at or above 80%. Override per-call with `.color(...)`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.gauge(0.6).label("60%");
-    /// let r = ui.gauge(0.42).label("CPU").width(48).show();
-    /// if r.hovered { /* attach tooltip */ }
-    /// # });
-    /// ```
-    ///
-    /// # Family
-    ///
-    /// The gauge family covers ratio-based progress indicators:
-    ///
-    /// - [`gauge`](Self::gauge) — block-fill bar with a centered label (this method).
-    /// - [`line_gauge`](Self::line_gauge) — single-line bar with a trailing label
-    ///   and configurable fill/empty chars.
-    /// - [`progress_bar`](Self::progress_bar) / [`progress`](Self::progress) —
-    ///   unlabeled progress bars.
+    #[doc = " Begin building a block-fill progress bar with optional centered label."]
     pub fn gauge(&mut self, ratio: f64) -> Gauge<'_> {
         Gauge::new(self, ratio)
     }
 
-    /// Begin building a single-line gauge with configurable fill/empty chars.
-    ///
-    /// `ratio` is clamped to `0.0..=1.0`. Chain `.label(...)`, `.width(...)`,
-    /// `.filled(...)`, `.empty(...)` to customize. Auto-renders on `Drop`;
-    /// call `.show()` to capture a [`GaugeResponse`].
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.line_gauge(0.6).label("60%").width(24);
-    /// ui.line_gauge(0.78).label("Memory").width(48).filled('━');
-    /// # });
-    /// ```
-    ///
-    /// # Family
-    ///
-    /// The gauge family covers ratio-based progress indicators:
-    ///
-    /// - [`line_gauge`](Self::line_gauge) — single-line bar with a trailing
-    ///   label (this method).
-    /// - [`gauge`](Self::gauge) — block-fill bar with a centered label.
-    /// - [`progress_bar`](Self::progress_bar) / [`progress`](Self::progress) —
-    ///   unlabeled progress bars.
+    #[doc = " Begin building a single-line gauge with configurable fill/empty chars."]
     pub fn line_gauge(&mut self, ratio: f64) -> LineGauge<'_> {
         LineGauge::new(self, ratio)
     }
 }
 
-/// Block-fill gauge builder. Auto-renders on `Drop`.
-///
-/// Constructed via [`Context::gauge`]. Chainable `.label`, `.width`, `.color`
-/// methods configure the gauge before it renders. Drop the value to render
-/// without capturing a response, or call [`Self::show`] to render and obtain
-/// a [`GaugeResponse`].
-///
-/// `Drop` is intentional: `ui.gauge(0.5).label("CPU");` is the idiomatic form
-/// when the response isn't needed, mirroring egui's `ui.add(...)`. Use
-/// [`Self::show`] when you need the response.
-///
-/// # Family
-///
-/// Use [`LineGauge`] for a compact single-line bar with a trailing label, or
-/// [`Context::progress_bar`] / [`Context::progress`] for an unlabeled bar.
+#[doc = " Block-fill gauge builder. Auto-renders on `Drop`."]
 pub struct Gauge<'a> {
     ctx: Option<&'a mut Context>,
     ratio: f64,
@@ -115,11 +38,7 @@ impl<'a> Gauge<'a> {
         }
     }
 
-    /// Set the centered inline label. Empty string is treated as "no label".
-    ///
-    /// Accepts both `&str` and owned `String` via `impl Into<String>` so
-    /// callers with already-owned strings (e.g. `format!(...)`) don't pay a
-    /// redundant clone.
+    #[doc = " Set the centered inline label. Empty string is treated as \"no label\"."]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         let label = label.into();
         if label.is_empty() {
@@ -130,23 +49,21 @@ impl<'a> Gauge<'a> {
         self
     }
 
-    /// Set the bar width in terminal cells (default: 20).
+    #[doc = " Set the bar width in terminal cells (default: 20)."]
     pub fn width(mut self, w: u32) -> Self {
         self.width = Some(w);
         self
     }
 
-    /// Override the auto-tiered color with a fixed color.
+    #[doc = " Override the auto-tiered color with a fixed color."]
     pub fn color(mut self, c: Color) -> Self {
         self.color = Some(c);
         self
     }
 
-    /// Render now and return the [`GaugeResponse`].
+    #[doc = " Render now and return the [`GaugeResponse`]."]
     pub fn show(mut self) -> GaugeResponse {
         let Some(ctx) = self.ctx.take() else {
-            // `show` consumes the builder, so safe code cannot reach this
-            // branch. Stay defensive if the internal invariant changes.
             return GaugeResponse::default();
         };
         render_gauge(
@@ -173,19 +90,7 @@ impl Drop for Gauge<'_> {
     }
 }
 
-/// Single-line gauge builder. Auto-renders on `Drop`.
-///
-/// Constructed via [`Context::line_gauge`]. Chainable methods configure the
-/// gauge before it renders. Drop to render without capturing a response, or
-/// call [`Self::show`] to render and obtain a [`GaugeResponse`].
-///
-/// `Drop` is intentional: `ui.line_gauge(0.5).filled('━');` is the idiomatic
-/// form when the response isn't needed.
-///
-/// # Family
-///
-/// Use [`Gauge`] for a block-fill bar with a centered label, or
-/// [`Context::progress_bar`] / [`Context::progress`] for an unlabeled bar.
+#[doc = " Single-line gauge builder. Auto-renders on `Drop`."]
 pub struct LineGauge<'a> {
     ctx: Option<&'a mut Context>,
     ratio: f64,
@@ -211,11 +116,7 @@ impl<'a> LineGauge<'a> {
         }
     }
 
-    /// Set the trailing label, appended after the bar.
-    ///
-    /// Accepts both `&str` and owned `String` via `impl Into<String>` so
-    /// callers with already-owned strings (e.g. `format!(...)`) don't pay a
-    /// redundant clone.
+    #[doc = " Set the trailing label, appended after the bar."]
     pub fn label(mut self, label: impl Into<String>) -> Self {
         let label = label.into();
         if label.is_empty() {
@@ -226,29 +127,27 @@ impl<'a> LineGauge<'a> {
         self
     }
 
-    /// Set the bar width in terminal cells (default: 20).
+    #[doc = " Set the bar width in terminal cells (default: 20)."]
     pub fn width(mut self, w: u32) -> Self {
         self.width = Some(w);
         self
     }
 
-    /// Set the filled character (default: `'━'`).
+    #[doc = " Set the filled character (default: `'━'`)."]
     pub fn filled(mut self, ch: char) -> Self {
         self.filled = ch;
         self
     }
 
-    /// Set the empty character (default: `'─'`).
+    #[doc = " Set the empty character (default: `'─'`)."]
     pub fn empty(mut self, ch: char) -> Self {
         self.empty = ch;
         self
     }
 
-    /// Render now and return the [`GaugeResponse`].
+    #[doc = " Render now and return the [`GaugeResponse`]."]
     pub fn show(mut self) -> GaugeResponse {
         let Some(ctx) = self.ctx.take() else {
-            // `show` consumes the builder, so safe code cannot reach this
-            // branch. Stay defensive if the internal invariant changes.
             return GaugeResponse::default();
         };
         render_line_gauge(
@@ -277,7 +176,6 @@ impl Drop for LineGauge<'_> {
     }
 }
 
-/// Internal rendering for a block-fill gauge.
 fn render_gauge(
     ctx: &mut Context,
     ratio: f64,
@@ -297,7 +195,6 @@ fn render_gauge(
     }
 }
 
-/// Internal rendering for a single-line gauge.
 fn render_line_gauge(
     ctx: &mut Context,
     ratio: f64,
@@ -326,9 +223,6 @@ fn finite_gauge_ratio(ratio: f64) -> f64 {
     }
 }
 
-/// Pick a color from the theme based on the current ratio.
-///
-/// `success` < 50%, `warning` 50–80%, `error` >= 80%.
 fn gauge_color_for(ctx: &Context, ratio: f64) -> Color {
     if ratio >= 0.80 {
         ctx.theme.error
@@ -339,30 +233,20 @@ fn gauge_color_for(ctx: &Context, ratio: f64) -> Color {
     }
 }
 
-/// How a label is positioned relative to the bar cells.
 enum LabelMode<'a> {
-    /// Overlay the label on top of the bar, centered. If the bar is too narrow
-    /// to fit `label_w + 2`, the label is omitted entirely (not truncated).
+    #[doc = " Overlay the label on top of the bar, centered. If the bar is too narrow"]
+    #[doc = " to fit `label_w + 2`, the label is omitted entirely (not truncated)."]
     Centered(&'a str),
-    /// Append the label after the bar, separated by a single space. Empty or
-    /// missing labels emit nothing.
+    #[doc = " Append the label after the bar, separated by a single space. Empty or"]
+    #[doc = " missing labels emit nothing."]
     Trailing(Option<&'a str>),
 }
 
-/// Compute the filled-cell count for `ratio`, clamped to `[0, width]`.
-///
-/// Internal math runs in `f64` (the public ratio type) and only crosses to
-/// `u32` at this boundary — keeps `compose_*_bar` precision-stable.
 fn filled_cells(ratio: f64, width: u32) -> u32 {
     let count = (ratio * f64::from(width)).round() as u32;
     count.min(width)
 }
 
-/// Shared bar-composition core for `compose_block_bar` / `compose_line_bar`.
-///
-/// Builds `width` cells (filled or empty) and overlays/appends the label
-/// according to `mode`. Unicode width is honored for centered overlays so
-/// multi-byte labels (e.g. CJK) line up correctly.
 fn compose_bar(
     ratio: f64,
     width: u32,
@@ -378,7 +262,6 @@ fn compose_bar(
     {
         let label_w = crate::width::unicode_width(label);
         if label_w + 2 <= width_usize {
-            // Build the bar then overlay the centered label.
             let mut cells: Vec<String> = Vec::with_capacity(width_usize);
             for i in 0..width {
                 cells.push(if i < filled {
@@ -393,7 +276,6 @@ fn compose_bar(
         }
     }
 
-    // Plain bar (no label, label too wide, or trailing mode).
     let trailing = match mode {
         LabelMode::Trailing(Some(lbl)) if !lbl.is_empty() => Some(lbl),
         _ => None,
@@ -415,15 +297,10 @@ fn compose_bar(
     out
 }
 
-/// Build a block-style bar (`█` filled, `░` empty) of `width` cells with an
-/// optional centered `label`. The label is omitted (not truncated) when the
-/// bar is too narrow to fit it.
 fn compose_block_bar(ratio: f64, width: u32, label: &str) -> String {
     compose_bar(ratio, width, '█', '░', LabelMode::Centered(label))
 }
 
-/// Build a single-line bar with configurable fill/empty chars and optional
-/// label appended after the bar (not centered inside).
 fn compose_line_bar(
     ratio: f64,
     width: u32,
@@ -448,7 +325,6 @@ mod tests {
     fn block_bar_with_label() {
         let bar = compose_block_bar(0.5, 12, "50%");
         assert!(bar.contains("50%"), "label visible: {bar}");
-        // The label sits on the bar — total cells unchanged.
         assert_eq!(UnicodeWidthStr::width(bar.as_str()), 12);
     }
 
@@ -461,7 +337,6 @@ mod tests {
 
     #[test]
     fn block_bar_omits_label_when_too_narrow() {
-        // "12345" is 5 wide; bar of 6 has only 4 free cells (need label_w + 2).
         let bar = compose_block_bar(0.5, 6, "12345");
         assert!(!bar.contains("12345"));
         assert_eq!(UnicodeWidthStr::width(bar.as_str()), 6);
@@ -481,11 +356,8 @@ mod tests {
 
     #[test]
     fn block_bar_f64_precision() {
-        // Ratios that f32 rounds differently from f64 still produce stable
-        // block counts — confirms internal math runs in f64.
         let bar = compose_block_bar(1.0 / 3.0, 30, "");
         let filled = bar.chars().filter(|&c| c == '█').count();
-        // (1/3 * 30).round() == 10
         assert_eq!(filled, 10);
     }
 

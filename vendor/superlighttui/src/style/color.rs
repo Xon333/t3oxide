@@ -1,51 +1,44 @@
-//! [`Color`] (named, 256-color indexed and RGB), luminance, contrast and
-//! blending helpers, and color-depth downsampling.
-
-/// Terminal color.
-///
-/// Covers the standard 16 named colors, 256-color palette indices, and
-/// 24-bit RGB true color. Use [`Color::Reset`] to restore the terminal's
-/// default foreground or background.
+#[doc = " Terminal color."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Color {
-    /// Reset to the terminal's default color.
+    #[doc = " Reset to the terminal's default color."]
     Reset,
-    /// Standard black (color index 0).
+    #[doc = " Standard black (color index 0)."]
     Black,
-    /// Standard red (color index 1).
+    #[doc = " Standard red (color index 1)."]
     Red,
-    /// Standard green (color index 2).
+    #[doc = " Standard green (color index 2)."]
     Green,
-    /// Standard yellow (color index 3).
+    #[doc = " Standard yellow (color index 3)."]
     Yellow,
-    /// Standard blue (color index 4).
+    #[doc = " Standard blue (color index 4)."]
     Blue,
-    /// Standard magenta (color index 5).
+    #[doc = " Standard magenta (color index 5)."]
     Magenta,
-    /// Standard cyan (color index 6).
+    #[doc = " Standard cyan (color index 6)."]
     Cyan,
-    /// Standard white (color index 7).
+    #[doc = " Standard white (color index 7)."]
     White,
-    /// Bright black / dark gray (color index 8).
+    #[doc = " Bright black / dark gray (color index 8)."]
     DarkGray,
-    /// Bright red (color index 9).
+    #[doc = " Bright red (color index 9)."]
     LightRed,
-    /// Bright green (color index 10).
+    #[doc = " Bright green (color index 10)."]
     LightGreen,
-    /// Bright yellow (color index 11).
+    #[doc = " Bright yellow (color index 11)."]
     LightYellow,
-    /// Bright blue (color index 12).
+    #[doc = " Bright blue (color index 12)."]
     LightBlue,
-    /// Bright magenta (color index 13).
+    #[doc = " Bright magenta (color index 13)."]
     LightMagenta,
-    /// Bright cyan (color index 14).
+    #[doc = " Bright cyan (color index 14)."]
     LightCyan,
-    /// Bright white (color index 15).
+    #[doc = " Bright white (color index 15)."]
     LightWhite,
-    /// 24-bit true color.
+    #[doc = " 24-bit true color."]
     Rgb(u8, u8, u8),
-    /// 256-color palette index.
+    #[doc = " 256-color palette index."]
     Indexed(u8),
 }
 
@@ -59,10 +52,6 @@ fn to_linear(c: f64) -> f64 {
 }
 
 impl Color {
-    /// Resolve to `(r, g, b)` for luminance and blending operations.
-    ///
-    /// Named colors map to their typical terminal palette values.
-    /// [`Color::Reset`] maps to black; [`Color::Indexed`] maps to the xterm-256 palette.
     pub(crate) fn to_rgb(self) -> (u8, u8, u8) {
         match self {
             Color::Rgb(r, g, b) => (r, g, b),
@@ -87,23 +76,7 @@ impl Color {
         }
     }
 
-    /// Compute relative luminance using ITU-R BT.709 coefficients.
-    ///
-    /// Returns a value in `[0.0, 1.0]` where 0 is darkest and 1 is brightest.
-    /// Use this to determine whether text on a given background should be
-    /// light or dark.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// let dark = Color::Rgb(30, 30, 46);
-    /// assert!(dark.luminance_f64() < 0.15);
-    ///
-    /// let light = Color::Rgb(205, 214, 244);
-    /// assert!(light.luminance_f64() > 0.6);
-    /// ```
+    #[doc = " Compute relative luminance using ITU-R BT.709 coefficients."]
     pub fn luminance_f64(self) -> f64 {
         let (r, g, b) = self.to_rgb();
         let rf = to_linear(f64::from(r) / 255.0);
@@ -112,21 +85,7 @@ impl Color {
         0.2126 * rf + 0.7152 * gf + 0.0722 * bf
     }
 
-    /// Return a contrasting foreground color for the given background.
-    ///
-    /// Uses the WCAG 2.1 relative luminance threshold (0.179) to decide
-    /// between white and black text. For theme-aware contrast, prefer using
-    /// this over hardcoding `theme.bg` as the foreground.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// let bg = Color::Rgb(189, 147, 249); // Dracula purple
-    /// let fg = Color::contrast_fg(bg);
-    /// // Dracula purple → white (WCAG luminance 0.385 < 0.179 threshold)
-    /// ```
+    #[doc = " Return a contrasting foreground color for the given background."]
     pub fn contrast_fg(bg: Color) -> Color {
         if bg.luminance_f64() > 0.179 {
             Color::Rgb(0, 0, 0)
@@ -135,21 +94,7 @@ impl Color {
         }
     }
 
-    /// Blend this color over another with the given alpha.
-    ///
-    /// `alpha` is in `[0.0, 1.0]` where 0.0 returns `other` unchanged and
-    /// 1.0 returns `self` unchanged. Both colors are resolved to RGB.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// let white = Color::Rgb(255, 255, 255);
-    /// let black = Color::Rgb(0, 0, 0);
-    /// let gray = white.blend_f64(black, 0.5);
-    /// // ≈ Rgb(128, 128, 128)
-    /// ```
+    #[doc = " Blend this color over another with the given alpha."]
     #[must_use]
     pub fn blend_f64(self, other: Color, alpha: f64) -> Color {
         let alpha = if alpha.is_finite() {
@@ -171,58 +116,32 @@ impl Color {
         Color::Rgb(r, g, b)
     }
 
-    /// Lighten this color by the given amount (0.0–1.0).
-    ///
-    /// Blends toward white. `amount = 0.0` returns the original color;
-    /// `amount = 1.0` returns white.
+    #[doc = " Lighten this color by the given amount (0.0–1.0)."]
     #[must_use]
     pub fn lighten_f64(self, amount: f64) -> Color {
         Color::Rgb(255, 255, 255).blend_f64(self, amount)
     }
 
-    /// Darken this color by the given amount (0.0–1.0).
-    ///
-    /// Blends toward black. `amount = 0.0` returns the original color;
-    /// `amount = 1.0` returns black.
+    #[doc = " Darken this color by the given amount (0.0–1.0)."]
     #[must_use]
     pub fn darken_f64(self, amount: f64) -> Color {
         Color::Rgb(0, 0, 0).blend_f64(self, amount)
     }
 
-    /// Compute the WCAG 2.1 contrast ratio between two colors.
-    ///
-    /// Returns a value >= 1.0. A ratio >= 4.5 meets WCAG AA for normal text;
-    /// >= 3.0 meets AA for large text.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// let ratio = Color::contrast_ratio_f64(Color::White, Color::Black);
-    /// assert!(ratio > 15.0);
-    /// ```
+    #[doc = " Compute the WCAG 2.1 contrast ratio between two colors."]
     pub fn contrast_ratio_f64(a: Color, b: Color) -> f64 {
         let la = a.luminance_f64() + 0.05;
         let lb = b.luminance_f64() + 0.05;
         if la > lb { la / lb } else { lb / la }
     }
 
-    /// Returns `true` if the contrast ratio between two colors meets WCAG AA
-    /// for normal text (ratio >= 4.5).
+    #[doc = " Returns `true` if the contrast ratio between two colors meets WCAG AA"]
+    #[doc = " for normal text (ratio >= 4.5)."]
     pub fn meets_contrast_aa(fg: Color, bg: Color) -> bool {
         Self::contrast_ratio_f64(fg, bg) >= 4.5
     }
 
-    /// Downsample this color to fit the given color depth.
-    ///
-    /// - `TrueColor`: returns self unchanged.
-    /// - `EightBit`: converts `Rgb` to the nearest `Indexed` color.
-    /// - `Basic`: converts `Rgb` and `Indexed` to the nearest named color.
-    /// - `NoColor`: returns [`Color::Reset`] — emit no ANSI color at all.
-    ///
-    /// Named colors (`Red`, `Green`, etc.) and `Reset` pass through at
-    /// depths other than `NoColor`.
+    #[doc = " Downsample this color to fit the given color depth."]
     #[must_use]
     pub fn downsampled(self, depth: ColorDepth) -> Color {
         match depth {
@@ -243,22 +162,7 @@ impl Color {
         }
     }
 
-    /// Parse a hex string (`#rgb` or `#rrggbb`) into [`Color::Rgb`].
-    ///
-    /// The leading `#` is required. Short form `#rgb` expands each nibble
-    /// (`#abc` → `Rgb(0xaa, 0xbb, 0xcc)`). Returns `None` for any malformed
-    /// input (wrong length, non-hex digits, missing `#`).
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// assert_eq!(Color::from_hex("#ff6b6b"), Some(Color::Rgb(255, 107, 107)));
-    /// assert_eq!(Color::from_hex("#abc"), Some(Color::Rgb(170, 187, 204)));
-    /// assert_eq!(Color::from_hex("ff6b6b"), None); // missing '#'
-    /// assert_eq!(Color::from_hex("#xyz"), None); // non-hex
-    /// ```
+    #[doc = " Parse a hex string (`#rgb` or `#rrggbb`) into [`Color::Rgb`]."]
     #[doc(alias = "parse")]
     pub fn from_hex(s: &str) -> Option<Color> {
         let hex = s.strip_prefix('#')?;
@@ -271,7 +175,6 @@ impl Color {
                 let r = it.next()??;
                 let g = it.next()??;
                 let b = it.next()??;
-                // Expand each nibble: 0xa -> 0xaa.
                 Some(Color::Rgb((r * 17) as u8, (g * 17) as u8, (b * 17) as u8))
             }
             6 => {
@@ -284,77 +187,25 @@ impl Color {
         }
     }
 
-    /// Format an `Rgb` color as a `#rrggbb` hex string.
-    ///
-    /// Non-`Rgb` variants are first resolved to their RGB equivalent via the
-    /// internal palette, so the result is always a valid `#rrggbb` token.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// assert_eq!(Color::Rgb(255, 107, 107).to_hex(), "#ff6b6b");
-    /// ```
+    #[doc = " Format an `Rgb` color as a `#rrggbb` hex string."]
     pub fn to_hex(self) -> String {
         let (r, g, b) = self.to_rgb();
         format!("#{r:02x}{g:02x}{b:02x}")
     }
 
-    /// Construct an [`Color::Rgb`] from HSL components.
-    ///
-    /// `h` is the hue in degrees (wrapped into `0..360`), `s` is the
-    /// saturation and `l` the lightness, both clamped to `[0.0, 1.0]`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// assert_eq!(Color::from_hsl_f64(0.0, 1.0, 0.5), Color::Rgb(255, 0, 0));
-    /// assert_eq!(Color::from_hsl_f64(120.0, 1.0, 0.5), Color::Rgb(0, 255, 0));
-    /// assert_eq!(Color::from_hsl_f64(240.0, 1.0, 0.5), Color::Rgb(0, 0, 255));
-    /// ```
+    #[doc = " Construct an [`Color::Rgb`] from HSL components."]
     pub fn from_hsl_f64(h: f64, s: f64, l: f64) -> Color {
         let (r, g, b) = hsl_to_rgb(h, s.clamp(0.0, 1.0), l.clamp(0.0, 1.0));
         Color::Rgb(r, g, b)
     }
 
-    /// Construct an [`Color::Rgb`] from HSV (a.k.a. HSB) components.
-    ///
-    /// `h` is the hue in degrees (wrapped into `0..360`), `s` is the
-    /// saturation and `v` the value/brightness, both clamped to `[0.0, 1.0]`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// assert_eq!(Color::from_hsv_f64(0.0, 1.0, 1.0), Color::Rgb(255, 0, 0));
-    /// assert_eq!(Color::from_hsv_f64(120.0, 1.0, 1.0), Color::Rgb(0, 255, 0));
-    /// assert_eq!(Color::from_hsv_f64(0.0, 0.0, 1.0), Color::Rgb(255, 255, 255));
-    /// ```
+    #[doc = " Construct an [`Color::Rgb`] from HSV (a.k.a. HSB) components."]
     pub fn from_hsv_f64(h: f64, s: f64, v: f64) -> Color {
         let (r, g, b) = hsv_to_rgb(h, s.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
         Color::Rgb(r, g, b)
     }
 
-    /// Rotate the hue of this color by `degrees` around the HSL color wheel.
-    ///
-    /// The color is resolved to RGB, converted to HSL, rotated, and converted
-    /// back to [`Color::Rgb`]. Positive values rotate forward (red → green →
-    /// blue); negative values rotate backward. The result is always an
-    /// `Rgb` color regardless of the input variant — named and indexed colors
-    /// are first resolved via the internal palette.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// // Rotating pure red by 120° lands on pure green.
-    /// assert_eq!(Color::Rgb(255, 0, 0).rotate_hue_f64(120.0), Color::Rgb(0, 255, 0));
-    /// ```
+    #[doc = " Rotate the hue of this color by `degrees` around the HSL color wheel."]
     #[must_use]
     pub fn rotate_hue_f64(self, degrees: f64) -> Color {
         let (r, g, b) = self.to_rgb();
@@ -365,31 +216,18 @@ impl Color {
 }
 
 impl From<(u8, u8, u8)> for Color {
-    /// Construct an [`Color::Rgb`] from an `(r, g, b)` tuple.
     fn from((r, g, b): (u8, u8, u8)) -> Color {
         Color::Rgb(r, g, b)
     }
 }
 
 impl From<[u8; 3]> for Color {
-    /// Construct an [`Color::Rgb`] from an `[r, g, b]` array.
     fn from([r, g, b]: [u8; 3]) -> Color {
         Color::Rgb(r, g, b)
     }
 }
 
 impl From<u32> for Color {
-    /// Construct an [`Color::Rgb`] from a packed `0xRRGGBB` integer.
-    ///
-    /// The high byte (alpha / `0xAA______`) is ignored.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// assert_eq!(Color::from(0xff6b6b), Color::Rgb(255, 107, 107));
-    /// ```
     fn from(value: u32) -> Color {
         let r = ((value >> 16) & 0xff) as u8;
         let g = ((value >> 8) & 0xff) as u8;
@@ -398,28 +236,16 @@ impl From<u32> for Color {
     }
 }
 
-/// Error returned when [`Color`] fails to parse from a string.
-///
-/// Produced by the [`std::str::FromStr`] implementation for [`Color`].
-///
-/// # Example
-///
-/// ```
-/// use slt::Color;
-///
-/// let err = "#zz0011".parse::<Color>().unwrap_err();
-/// // Display renders a human-readable reason.
-/// assert!(err.to_string().contains("non-hex digit"));
-/// ```
+#[doc = " Error returned when [`Color`] fails to parse from a string."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ColorParseError {
-    /// The input had a hex form (`#…` or all hex-looking) but the wrong
-    /// number of digits (only 3 or 6 are accepted).
+    #[doc = " The input had a hex form (`#…` or all hex-looking) but the wrong"]
+    #[doc = " number of digits (only 3 or 6 are accepted)."]
     InvalidLength,
-    /// The input contained a character that is not a valid hex digit.
+    #[doc = " The input contained a character that is not a valid hex digit."]
     InvalidHexDigit,
-    /// The input did not match any known hex form or named color.
+    #[doc = " The input did not match any known hex form or named color."]
     Unknown,
 }
 
@@ -441,35 +267,9 @@ impl core::error::Error for ColorParseError {}
 impl std::str::FromStr for Color {
     type Err = ColorParseError;
 
-    /// Parse a color from a string.
-    ///
-    /// Accepts hex (`#rgb`, `#rrggbb`, or bare `rrggbb` / `rgb` without the
-    /// leading `#`) and case-insensitive named colors (`"red"`, `"lightblue"`,
-    /// `"darkgray"`, `"reset"`, …).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ColorParseError`] when the input matches no known form:
-    /// [`ColorParseError::InvalidLength`] for a hex token of the wrong
-    /// length, [`ColorParseError::InvalidHexDigit`] for non-hex digits in a
-    /// `#`-prefixed token, and [`ColorParseError::Unknown`] otherwise.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Color;
-    ///
-    /// assert_eq!("#ff6b6b".parse::<Color>(), Ok(Color::Rgb(255, 107, 107)));
-    /// assert_eq!("ff6b6b".parse::<Color>(), Ok(Color::Rgb(255, 107, 107)));
-    /// assert_eq!("#abc".parse::<Color>(), Ok(Color::Rgb(170, 187, 204)));
-    /// assert_eq!("cyan".parse::<Color>(), Ok(Color::Cyan));
-    /// assert!("nope".parse::<Color>().is_err());
-    /// ```
     fn from_str(s: &str) -> Result<Color, ColorParseError> {
         let trimmed = s.trim();
 
-        // Named colors take priority over the no-`#` hex path so that a name
-        // like "red" is never mistaken for a hex token.
         if let Some(c) = named_color(trimmed) {
             return Ok(c);
         }
@@ -507,19 +307,12 @@ impl std::str::FromStr for Color {
                     .map_err(|_| ColorParseError::InvalidHexDigit)?;
                 Ok(Color::Rgb(r, g, b))
             }
-            // A `#`-prefixed token that isn't 3 or 6 digits is clearly a
-            // malformed hex token; an unprefixed token of an odd length is
-            // simply an unknown name.
             _ if had_hash => Err(ColorParseError::InvalidLength),
             _ => Err(ColorParseError::Unknown),
         }
     }
 }
 
-/// Resolve a case-insensitive named color token (no `#`, no `indexed:`).
-///
-/// Returns `None` for anything that is not one of the 16 standard names plus
-/// the common aliases (`grey`, `default`).
 fn named_color(s: &str) -> Option<Color> {
     let lower = s.to_ascii_lowercase();
     Some(match lower.as_str() {
@@ -544,10 +337,6 @@ fn named_color(s: &str) -> Option<Color> {
     })
 }
 
-/// Convert HSL (`h` in degrees, `s`/`l` in `[0.0, 1.0]`) to `(r, g, b)`.
-///
-/// The hue is wrapped into `0..360`. Inputs are assumed already clamped by
-/// the caller.
 fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (u8, u8, u8) {
     let h = wrap_hue(h);
     let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
@@ -561,10 +350,6 @@ fn hsl_to_rgb(h: f64, s: f64, l: f64) -> (u8, u8, u8) {
     )
 }
 
-/// Convert HSV (`h` in degrees, `s`/`v` in `[0.0, 1.0]`) to `(r, g, b)`.
-///
-/// The hue is wrapped into `0..360`. Inputs are assumed already clamped by
-/// the caller.
 fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
     let h = wrap_hue(h);
     let c = v * s;
@@ -578,8 +363,6 @@ fn hsv_to_rgb(h: f64, s: f64, v: f64) -> (u8, u8, u8) {
     )
 }
 
-/// Convert `(r, g, b)` to HSL with `h` in degrees `[0, 360)` and `s`/`l` in
-/// `[0.0, 1.0]`.
 fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
     let rf = f64::from(r) / 255.0;
     let gf = f64::from(g) / 255.0;
@@ -590,7 +373,6 @@ fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
     let l = (max + min) / 2.0;
 
     if delta <= f64::EPSILON {
-        // Achromatic: hue is undefined, conventionally 0.
         return (0.0, 0.0, l);
     }
 
@@ -612,8 +394,6 @@ fn rgb_to_hsl(r: u8, g: u8, b: u8) -> (f64, f64, f64) {
     (wrap_hue(h), s, l)
 }
 
-/// Map a hue (already wrapped into `0..360`) and chroma components onto the
-/// six RGB sextants, returning the un-offset `(r, g, b)` floats.
 #[inline]
 fn hue_sextant(h: f64, c: f64, x: f64) -> (f64, f64, f64) {
     match h {
@@ -626,14 +406,12 @@ fn hue_sextant(h: f64, c: f64, x: f64) -> (f64, f64, f64) {
     }
 }
 
-/// Wrap a hue in degrees into the half-open range `[0.0, 360.0)`.
 #[inline]
 fn wrap_hue(h: f64) -> f64 {
     let h = h % 360.0;
     if h < 0.0 { h + 360.0 } else { h }
 }
 
-/// Scale a `[0.0, 1.0]` channel to a rounded, clamped `u8`.
 #[inline]
 fn round_channel(v: f64) -> u8 {
     (v * 255.0).round().clamp(0.0, 255.0) as u8
@@ -641,7 +419,6 @@ fn round_channel(v: f64) -> u8 {
 
 #[cfg(feature = "serde")]
 impl Color {
-    /// Serialized token for a named color, or `None` for non-named variants.
     fn named_token(self) -> Option<&'static str> {
         Some(match self {
             Color::Reset => "reset",
@@ -665,11 +442,6 @@ impl Color {
         })
     }
 
-    /// Parse a color from a human-friendly token used in theme files.
-    ///
-    /// Accepts `#rgb` / `#rrggbb` hex, named colors (case-insensitive, e.g.
-    /// `"cyan"`, `"lightblue"`, `"darkgray"`, `"reset"`), and `indexed:N`
-    /// palette indices (`0..=255`).
     fn from_token(s: &str) -> Option<Color> {
         if let Some(c) = Color::from_hex(s) {
             return Some(c);
@@ -700,17 +472,12 @@ impl Color {
         })
     }
 
-    /// The canonical serialized token for this color.
-    ///
-    /// Named colors emit their lowercase name, `Rgb` emits `#rrggbb`,
-    /// `Indexed(n)` emits `indexed:n`. This is the inverse of [`Color::from_token`].
     fn to_token(self) -> String {
         if let Some(name) = self.named_token() {
             return name.to_string();
         }
         match self {
             Color::Indexed(n) => format!("indexed:{n}"),
-            // `Rgb` and any other true-color variant.
             other => other.to_hex(),
         }
     }
@@ -718,8 +485,6 @@ impl Color {
 
 #[cfg(feature = "serde")]
 impl serde::Serialize for Color {
-    /// Serialize as a human-friendly string token (`#rrggbb`, a named color,
-    /// or `indexed:N`) so theme files stay hand-editable and round-trip.
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
@@ -730,8 +495,6 @@ impl serde::Serialize for Color {
 
 #[cfg(feature = "serde")]
 impl<'de> serde::Deserialize<'de> for Color {
-    /// Deserialize from a token string: `#rgb`/`#rrggbb`, a named color
-    /// (case-insensitive), or `indexed:N`.
     fn deserialize<D>(deserializer: D) -> Result<Color, D::Error>
     where
         D: serde::Deserializer<'de>,
@@ -761,25 +524,21 @@ impl<'de> serde::Deserialize<'de> for Color {
     }
 }
 
-/// Terminal color depth capability.
-///
-/// Determines the maximum number of colors a terminal can display.
-/// Use [`ColorDepth::detect`] for automatic detection via environment
-/// variables, or specify explicitly in [`crate::RunConfig`].
+#[doc = " Terminal color depth capability."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ColorDepth {
-    /// 24-bit true color (16 million colors).
+    #[doc = " 24-bit true color (16 million colors)."]
     TrueColor,
-    /// 256-color palette (xterm-256color).
+    #[doc = " 256-color palette (xterm-256color)."]
     EightBit,
-    /// 16 basic ANSI colors.
+    #[doc = " 16 basic ANSI colors."]
     Basic,
-    /// No color output — every color is downsampled to [`Color::Reset`] and
-    /// the terminal emits no SGR color codes. Selected automatically by
-    /// [`ColorDepth::detect`] when the `NO_COLOR` environment variable is
-    /// set to any non-empty value, per <https://no-color.org>.
+    #[doc = " No color output — every color is downsampled to [`Color::Reset`] and"]
+    #[doc = " the terminal emits no SGR color codes. Selected automatically by"]
+    #[doc = " [`ColorDepth::detect`] when the `NO_COLOR` environment variable is"]
+    #[doc = " set to any non-empty value, per <https://no-color.org>."]
     NoColor,
 }
 
@@ -802,46 +561,14 @@ mod color_depth_tests {
 }
 
 impl ColorDepth {
-    /// Detect the terminal's color depth from environment variables only.
-    ///
-    /// Order of precedence (first match wins):
-    /// 1. `NO_COLOR` (any non-empty value) → [`ColorDepth::NoColor`]
-    /// 2. `TERM=dumb` → [`ColorDepth::NoColor`]
-    /// 3. `COLORTERM=truecolor|24bit` → [`ColorDepth::TrueColor`]
-    /// 4. Truecolor terminal identity: `TERM` is `xterm-kitty`,
-    ///    `xterm-ghostty` or `wezterm`, or `TERM_PROGRAM` is `iTerm.app`,
-    ///    `WezTerm`, `ghostty` or `vscode` → [`ColorDepth::TrueColor`]
-    /// 5. Windows Terminal (`WT_SESSION` set) → [`ColorDepth::TrueColor`]
-    /// 6. `TERM` contains `256color` → [`ColorDepth::EightBit`]
-    /// 7. Fallback → [`ColorDepth::Basic`] (16 colors)
-    ///
-    /// The run loops use `ColorDepth::resolve` instead, which also consults
-    /// the startup terminal probe. An explicit [`crate::RunConfig::color_depth`]
-    /// always wins over both.
+    #[doc = " Detect the terminal's color depth from environment variables only."]
     pub fn detect() -> Self {
         let env = ColorEnv::from_process();
         resolve_color_depth(&env.view(), false)
     }
 
-    /// Resolve the color depth from the environment plus the negotiated
-    /// terminal [`Capabilities`](crate::Capabilities).
-    ///
-    /// Same chain as [`ColorDepth::detect`], with two extra positive signals
-    /// for [`ColorDepth::TrueColor`]: a probe-confirmed XTGETTCAP `Tc` reply
-    /// (`caps.truecolor`, for example over SSH where `COLORTERM` is not
-    /// forwarded), and on Windows a console with virtual-terminal processing
-    /// enabled (Windows 10+). `NO_COLOR` and `TERM=dumb` still resolve to
-    /// [`ColorDepth::NoColor`] first.
-    ///
-    /// The built-in run loops call this when [`crate::RunConfig::color_depth`]
-    /// is `None`; an explicit depth is never replaced.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// let depth = slt::ColorDepth::resolve(&slt::capabilities());
-    /// # let _ = depth;
-    /// ```
+    #[doc = " Resolve the color depth from the environment plus the negotiated"]
+    #[doc = " terminal [`Capabilities`](crate::Capabilities)."]
     #[cfg(feature = "crossterm")]
     #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
     pub fn resolve(caps: &crate::Capabilities) -> Self {
@@ -851,8 +578,6 @@ impl ColorDepth {
     }
 }
 
-/// Whether the Windows console accepts VT sequences (Windows 10+ with virtual
-/// terminal processing). Always `false` elsewhere.
 #[cfg(feature = "crossterm")]
 fn windows_vt_enabled() -> bool {
     #[cfg(windows)]
@@ -865,7 +590,6 @@ fn windows_vt_enabled() -> bool {
     }
 }
 
-/// Owned snapshot of the environment inputs to color-depth resolution.
 #[derive(Debug, Default)]
 struct ColorEnv {
     no_color: bool,
@@ -879,12 +603,10 @@ impl ColorEnv {
     fn from_process() -> Self {
         let var = |name: &str| std::env::var(name).unwrap_or_default();
         Self {
-            // https://no-color.org — ANY non-empty value disables color.
             no_color: !var("NO_COLOR").is_empty(),
             colorterm: var("COLORTERM"),
             term: var("TERM"),
             term_program: var("TERM_PROGRAM"),
-            // Windows Terminal always runs a VT-enabled ConPTY host.
             windows_vt: cfg!(windows) && std::env::var_os("WT_SESSION").is_some(),
         }
     }
@@ -900,8 +622,6 @@ impl ColorEnv {
     }
 }
 
-/// Injected environment for [`resolve_color_depth`], so the precedence chain
-/// is testable without mutating process env.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct ColorEnvView<'a> {
     pub(crate) no_color: bool,
@@ -911,18 +631,9 @@ pub(crate) struct ColorEnvView<'a> {
     pub(crate) windows_vt: bool,
 }
 
-/// `TERM` values of terminals that always render 24-bit color.
 const TRUECOLOR_TERMS: &[&str] = &["xterm-kitty", "xterm-ghostty", "wezterm"];
-/// `TERM_PROGRAM` values (lowercased) of terminals that always render 24-bit color.
 const TRUECOLOR_TERM_PROGRAMS: &[&str] = &["iterm.app", "wezterm", "ghostty", "vscode"];
 
-/// Auto-detected color depth (issue #447). Explicit configuration is applied
-/// by the caller and never reaches this function.
-///
-/// Precedence: `NO_COLOR` / `TERM=dumb` → `NoColor`; `COLORTERM` or a
-/// probe-confirmed `Tc` → `TrueColor`; truecolor terminal identity →
-/// `TrueColor`; a VT-enabled Windows console → `TrueColor`; `TERM` containing
-/// `256color` → `EightBit`; otherwise `Basic`.
 pub(crate) fn resolve_color_depth(env: &ColorEnvView<'_>, probe_truecolor: bool) -> ColorDepth {
     let term = env.term.to_ascii_lowercase();
     if env.no_color || term == "dumb" {
@@ -947,8 +658,6 @@ pub(crate) fn resolve_color_depth(env: &ColorEnvView<'_>, probe_truecolor: bool)
     ColorDepth::Basic
 }
 
-/// Effective run-loop color depth: an explicit configuration wins over every
-/// detected signal, including `NO_COLOR` (#284 invariant).
 #[cfg(feature = "crossterm")]
 pub(crate) fn effective_color_depth(
     explicit: Option<ColorDepth>,
@@ -973,20 +682,16 @@ mod color_resolve_tests {
 
     #[test]
     fn issue_447_env_matrix() {
-        // Windows Terminal-like: no TERM, no COLORTERM, VT enabled.
         let mut wt = env("", "", "");
         wt.windows_vt = true;
         assert_eq!(resolve_color_depth(&wt, false), ColorDepth::TrueColor);
-        // The same host without VT processing (legacy conhost) stays Basic.
         assert_eq!(
             resolve_color_depth(&env("", "", ""), false),
             ColorDepth::Basic
         );
-        // SSH to a truecolor host: the probe decides TrueColor vs EightBit.
         let ssh = env("xterm-256color", "", "");
         assert_eq!(resolve_color_depth(&ssh, true), ColorDepth::TrueColor);
         assert_eq!(resolve_color_depth(&ssh, false), ColorDepth::EightBit);
-        // Identity without COLORTERM.
         for term in ["xterm-kitty", "xterm-ghostty", "wezterm"] {
             assert_eq!(
                 resolve_color_depth(&env(term, "", ""), false),
@@ -1021,27 +726,22 @@ mod color_resolve_tests {
 
     #[test]
     fn issue_447_precedence_chain() {
-        // NO_COLOR beats probe, identity, Windows VT and COLORTERM.
         let mut no_color = env("xterm-kitty", "truecolor", "ghostty");
         no_color.no_color = true;
         no_color.windows_vt = true;
         assert_eq!(resolve_color_depth(&no_color, true), ColorDepth::NoColor);
-        // TERM=dumb beats a stray COLORTERM / probe.
         assert_eq!(
             resolve_color_depth(&env("dumb", "truecolor", ""), true),
             ColorDepth::NoColor
         );
-        // Probe beats the TERM fallback.
         assert_eq!(
             resolve_color_depth(&env("linux", "", ""), true),
             ColorDepth::TrueColor
         );
-        // Identity beats `256color`.
         assert_eq!(
             resolve_color_depth(&env("xterm-256color", "", "vscode"), false),
             ColorDepth::TrueColor
         );
-        // Under tmux the probe is skipped; COLORTERM passthrough still wins.
         assert_eq!(
             resolve_color_depth(&env("tmux-256color", "truecolor", "tmux"), false),
             ColorDepth::TrueColor
@@ -1073,8 +773,6 @@ mod color_resolve_tests {
         );
     }
 
-    /// Windows CI (`windows-latest`) runs the VT-enabled resolution path under
-    /// the platform's own `cfg`, matching the runtime branch.
     #[cfg(windows)]
     #[test]
     fn issue_447_windows_vt_path_resolves_truecolor() {
@@ -1128,22 +826,14 @@ fn rgb_to_ansi16(r: u8, g: u8, b: u8) -> Color {
     };
 
     if saturation < 0.2 {
-        // Grayscale: classify purely by luminance.
         return match lum {
             l if l < 0.05 => Color::Black,
             l if l < 0.25 => Color::DarkGray,
             l if l < 0.7 => Color::White,
-            _ => Color::White, // LightWhite is not available in Color enum
+            _ => Color::White,
         };
     }
 
-    // For chromatic colors the "bright" variant of each ANSI hue (e.g. xterm
-    // LightRed = `(255, 85, 85)`) is distinguished by the minimum channel
-    // being lifted off zero — it's a brighter, partially desaturated version
-    // of the same hue. A perfectly saturated primary (`min == 0`) like pure
-    // red `(255, 0, 0)` should map to the standard color. We pick the bright
-    // variant only when both the value is high and the color is desaturated
-    // enough to look "lifted".
     let bright = max >= 200 && min >= 64;
 
     let rf = r as f32;
@@ -1297,11 +987,8 @@ mod tests {
         ));
     }
 
-    // --- regression: issue #104 rgb_to_ansi256 overflow at r=g=b=248 ---
-
     #[test]
     fn rgb_to_ansi256_no_overflow_full_range() {
-        // 256^3 exhaustive — guarantees no panic in debug or release builds
         for r in 0u8..=255 {
             for g in 0u8..=255 {
                 for b in 0u8..=255 {
@@ -1318,8 +1005,6 @@ mod tests {
             Color::Indexed(231)
         );
     }
-
-    // --- regression: issue #105 WCAG luminance sRGB gamma ---
 
     #[test]
     fn luminance_dracula_purple_wcag() {
@@ -1342,33 +1027,25 @@ mod tests {
         assert!((r - 21.0).abs() < 0.5, "expected ~21.0, got {r}");
     }
 
-    // --- regression: issue #107 rgb_to_ansi16 includes bright (8-15) colors ---
-
     #[test]
     fn rgb_to_ansi16_bright_variants() {
-        // bright red → LightRed
         assert_eq!(
             Color::Rgb(255, 80, 80).downsampled(ColorDepth::Basic),
             Color::LightRed
         );
-        // dark red → Red
         assert_eq!(
             Color::Rgb(128, 20, 20).downsampled(ColorDepth::Basic),
             Color::Red
         );
-        // bright gray → White
         assert_eq!(
             Color::Rgb(200, 200, 200).downsampled(ColorDepth::Basic),
             Color::White
         );
-        // dark gray → DarkGray
         assert_eq!(
             Color::Rgb(80, 80, 80).downsampled(ColorDepth::Basic),
             Color::DarkGray
         );
     }
-
-    // --- Ergonomic constructors / conversions ---
 
     use std::str::FromStr;
 
@@ -1376,7 +1053,6 @@ mod tests {
     fn from_tuple_and_array() {
         assert_eq!(Color::from((255, 107, 107)), Color::Rgb(255, 107, 107));
         assert_eq!(Color::from([1u8, 2, 3]), Color::Rgb(1, 2, 3));
-        // Generic `.into()` path resolves through the same impls.
         let c: Color = (10, 20, 30).into();
         assert_eq!(c, Color::Rgb(10, 20, 30));
     }
@@ -1386,7 +1062,6 @@ mod tests {
         assert_eq!(Color::from(0xff6b6b_u32), Color::Rgb(255, 107, 107));
         assert_eq!(Color::from(0x000000_u32), Color::Rgb(0, 0, 0));
         assert_eq!(Color::from(0xffffff_u32), Color::Rgb(255, 255, 255));
-        // High byte (alpha) is ignored.
         assert_eq!(Color::from(0xff00ff00_u32), Color::Rgb(0, 255, 0));
     }
 
@@ -1396,20 +1071,16 @@ mod tests {
             Color::from_str("#ff6b6b").unwrap(),
             Color::Rgb(255, 107, 107)
         );
-        // No leading '#'.
         assert_eq!(
             Color::from_str("ff6b6b").unwrap(),
             Color::Rgb(255, 107, 107)
         );
-        // Short form expands nibbles.
         assert_eq!(Color::from_str("#abc").unwrap(), Color::Rgb(170, 187, 204));
         assert_eq!(Color::from_str("abc").unwrap(), Color::Rgb(170, 187, 204));
-        // Whitespace is trimmed.
         assert_eq!(
             Color::from_str("  #ff6b6b  ").unwrap(),
             Color::Rgb(255, 107, 107)
         );
-        // Hex parse matches to_hex round-trip.
         let c = Color::Rgb(18, 52, 86);
         assert_eq!(Color::from_str(&c.to_hex()).unwrap(), c);
     }
@@ -1426,22 +1097,18 @@ mod tests {
 
     #[test]
     fn from_str_error_cases() {
-        // Wrong length with '#' → InvalidLength.
         assert_eq!(
             Color::from_str("#ff6b").unwrap_err(),
             ColorParseError::InvalidLength
         );
-        // Non-hex digit in a '#'-prefixed 6-char token → InvalidHexDigit.
         assert_eq!(
             Color::from_str("#zz0011").unwrap_err(),
             ColorParseError::InvalidHexDigit
         );
-        // Non-hex digit in a 3-char token → InvalidHexDigit.
         assert_eq!(
             Color::from_str("#xyz").unwrap_err(),
             ColorParseError::InvalidHexDigit
         );
-        // Unknown name of non-hex length → Unknown.
         assert_eq!(
             Color::from_str("nope").unwrap_err(),
             ColorParseError::Unknown
@@ -1451,7 +1118,6 @@ mod tests {
 
     #[test]
     fn color_parse_error_display_and_error_trait() {
-        // Display is non-empty and Error trait is implemented.
         let e = ColorParseError::InvalidLength;
         assert!(!e.to_string().is_empty());
         let _: &dyn std::error::Error = &e;
@@ -1462,13 +1128,11 @@ mod tests {
         assert_eq!(Color::from_hsl_f64(0.0, 1.0, 0.5), Color::Rgb(255, 0, 0));
         assert_eq!(Color::from_hsl_f64(120.0, 1.0, 0.5), Color::Rgb(0, 255, 0));
         assert_eq!(Color::from_hsl_f64(240.0, 1.0, 0.5), Color::Rgb(0, 0, 255));
-        // Lightness extremes.
         assert_eq!(Color::from_hsl_f64(0.0, 1.0, 0.0), Color::Rgb(0, 0, 0));
         assert_eq!(
             Color::from_hsl_f64(0.0, 1.0, 1.0),
             Color::Rgb(255, 255, 255)
         );
-        // Zero saturation → gray regardless of hue.
         assert_eq!(
             Color::from_hsl_f64(123.0, 0.0, 0.5),
             Color::Rgb(128, 128, 128)
@@ -1477,11 +1141,8 @@ mod tests {
 
     #[test]
     fn from_hsl_wraps_and_clamps() {
-        // Hue 360 wraps to 0 → red.
         assert_eq!(Color::from_hsl_f64(360.0, 1.0, 0.5), Color::Rgb(255, 0, 0));
-        // Negative hue wraps: -120 == 240 → blue.
         assert_eq!(Color::from_hsl_f64(-120.0, 1.0, 0.5), Color::Rgb(0, 0, 255));
-        // Out-of-range s/l are clamped, no panic.
         assert_eq!(
             Color::from_hsl_f64(0.0, 5.0, 2.0),
             Color::Rgb(255, 255, 255)
@@ -1493,7 +1154,6 @@ mod tests {
         assert_eq!(Color::from_hsv_f64(0.0, 1.0, 1.0), Color::Rgb(255, 0, 0));
         assert_eq!(Color::from_hsv_f64(120.0, 1.0, 1.0), Color::Rgb(0, 255, 0));
         assert_eq!(Color::from_hsv_f64(240.0, 1.0, 1.0), Color::Rgb(0, 0, 255));
-        // White and black.
         assert_eq!(
             Color::from_hsv_f64(0.0, 0.0, 1.0),
             Color::Rgb(255, 255, 255)
@@ -1503,7 +1163,6 @@ mod tests {
 
     #[test]
     fn rotate_hue_primary_round_trip() {
-        // Red rotated 120° → green, another 120° → blue.
         assert_eq!(
             Color::Rgb(255, 0, 0).rotate_hue_f64(120.0),
             Color::Rgb(0, 255, 0)
@@ -1512,12 +1171,10 @@ mod tests {
             Color::Rgb(0, 255, 0).rotate_hue_f64(120.0),
             Color::Rgb(0, 0, 255)
         );
-        // 180° on red lands on cyan.
         assert_eq!(
             Color::Rgb(255, 0, 0).rotate_hue_f64(180.0),
             Color::Rgb(0, 255, 255)
         );
-        // Full 360° rotation is a no-op (within rounding) for a primary.
         assert_eq!(
             Color::Rgb(255, 0, 0).rotate_hue_f64(360.0),
             Color::Rgb(255, 0, 0)
@@ -1526,11 +1183,9 @@ mod tests {
 
     #[test]
     fn rotate_hue_resolves_named_to_rgb() {
-        // Named/indexed colors resolve through the palette and yield Rgb.
         let rotated = Color::Red.rotate_hue_f64(0.0);
         assert_eq!(rotated, Color::Rgb(205, 49, 49));
         let gray = Color::Rgb(120, 120, 120).rotate_hue_f64(90.0);
-        // Achromatic input stays achromatic (gray) after rotation.
         assert_eq!(gray, Color::Rgb(120, 120, 120));
     }
 }

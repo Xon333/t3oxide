@@ -43,8 +43,6 @@ def main():
         files = sorted(p for p in source.iterdir() if p.is_file() and
                        p.name.upper().startswith(("LICENSE", "COPYING", "NOTICE", "COPYRIGHT")))
         if not files and (package["source"] or "").startswith("git+"):
-            # Workspace crates may inherit the reviewed repository-root grant.
-            # Stay inside the exact Cargo Git checkout, never the cache parent.
             git_root = Path(subprocess.check_output(
                 ["git", "-C", str(source), "rev-parse", "--show-toplevel"], text=True
             ).strip())

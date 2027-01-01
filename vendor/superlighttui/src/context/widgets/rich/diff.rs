@@ -1,62 +1,16 @@
-//! Diff viewer widget ([`Context::diff`]) — renders a [`DiffState`] in a
-//! unified or side-by-side layout with per-hunk collapse and accept/reject.
-//!
-//! Rendering is virtualized: the widget emits one command per *visible* row,
-//! so cost scales with the viewport, not the patch.
-
 use super::*;
 use crate::widgets::{
     DiffColors, DiffFileStatus, DiffLayout, DiffLine, DiffLineKind, DiffResponse, DiffRow,
     DiffState, HunkAction, HunkDecision, HunkHighlight,
 };
 
-/// Default tab stop width used to expand `\t` in diff content.
 const DEFAULT_TAB_WIDTH: usize = 4;
-/// Default minimum width (cells) for [`DiffLayout::Split`]; narrower areas
-/// fall back to the unified layout.
 const DEFAULT_SPLIT_MIN_WIDTH: u32 = 80;
-/// Rows scrolled per mouse-wheel notch.
 const WHEEL_ROWS: usize = 3;
-/// Blend weight of `success` / `error` into `surface` for line backgrounds.
 const LINE_BG_ALPHA: f64 = 0.25;
 
 impl Context {
-    /// Begin rendering a diff viewer for `state`.
-    ///
-    /// Shows the parsed patch file by file: a file header (status, path,
-    /// `+added -removed`), then each hunk header followed by its lines with
-    /// an old/new line-number gutter. Chain [`DiffView::layout`] for the
-    /// side-by-side layout, [`DiffView::lang`] to force a syntax language,
-    /// and [`DiffView::h`] for the viewport height. The returned
-    /// [`DiffView`] renders on drop; call [`DiffView::show`] to get the
-    /// [`DiffResponse`].
-    ///
-    /// While focused: Up/Down (`k`/`j`) move the cursor, `]`/`n` and `[`/`p`
-    /// jump between hunks, Enter/Space collapse or expand the focused hunk,
-    /// and `a` / `r` accept or reject it (rebind through
-    /// [`DiffState::keys`]). Clicking a hunk header toggles it and the mouse
-    /// wheel scrolls. Only visible rows are rendered.
-    ///
-    /// Syntax highlighting uses the `syntax-*` feature matching each file's
-    /// extension (or [`DiffView::lang`]) and falls back to plain text.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::{DiffLayout, DiffState, HunkAction};
-    ///
-    /// let patch = "--- a/x.rs\n+++ b/x.rs\n@@ -1 +1 @@\n-let a = 1;\n+let a = 2;\n";
-    /// let mut diff = DiffState::from_unified(patch).expect("valid patch");
-    /// slt::run(|ui| {
-    ///     let r = ui.diff(&mut diff).layout(DiffLayout::Split).h(20).show();
-    ///     for (id, action) in &r.hunk_actions {
-    ///         if *action == HunkAction::Accept {
-    ///             let _ = id; // apply the hunk
-    ///         }
-    ///     }
-    /// })?;
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
+    #[doc = " Begin rendering a diff viewer for `state`."]
     pub fn diff<'a>(&'a mut self, state: &'a mut DiffState) -> DiffView<'a> {
         DiffView {
             ctx: Some(self),
@@ -93,11 +47,7 @@ impl Default for DiffOpts<'_> {
     }
 }
 
-/// Diff viewer builder returned by [`Context::diff`]. Renders on `Drop`.
-///
-/// Consuming-builder shape shared with [`CodeBlock`]: drop the value to
-/// render without reading the response, or call [`Self::show`] to render
-/// and obtain the [`DiffResponse`].
+#[doc = " Diff viewer builder returned by [`Context::diff`]. Renders on `Drop`."]
 pub struct DiffView<'a> {
     ctx: Option<&'a mut Context>,
     state: &'a mut DiffState,
@@ -109,57 +59,57 @@ pub struct DiffView<'a> {
     reason = "the widget call already recorded the element (or renders on drop); modifiers edit it in place, so a statement-terminated chain is the intended use"
 )]
 impl<'a> DiffView<'a> {
-    /// Unified (default) or side-by-side layout.
+    #[doc = " Unified (default) or side-by-side layout."]
     pub fn layout(mut self, layout: DiffLayout) -> Self {
         self.opts.layout = layout;
         self
     }
 
-    /// Force the syntax-highlight language for every file (e.g. `"rust"`).
-    /// By default each file's extension picks the language.
+    #[doc = " Force the syntax-highlight language for every file (e.g. `\"rust\"`)."]
+    #[doc = " By default each file's extension picks the language."]
     pub fn lang(mut self, lang: &'a str) -> Self {
         self.opts.lang = Some(lang);
         self
     }
 
-    /// Fixed width in cells. Defaults to the parent's available width.
+    #[doc = " Fixed width in cells. Defaults to the parent's available width."]
     pub fn w(mut self, width: u32) -> Self {
         self.opts.width = Some(width);
         self
     }
 
-    /// Viewport height in rows. Defaults to the parent's available height.
+    #[doc = " Viewport height in rows. Defaults to the parent's available height."]
     pub fn h(mut self, height: u32) -> Self {
         self.opts.height = Some(height);
         self
     }
 
-    /// Tab stop width used to expand `\t` (default 4; `0` is treated as 1).
+    #[doc = " Tab stop width used to expand `\\t` (default 4; `0` is treated as 1)."]
     pub fn tab_width(mut self, width: usize) -> Self {
         self.opts.tab_width = width.max(1);
         self
     }
 
-    /// Minimum width for [`DiffLayout::Split`] (default 80). Narrower areas
-    /// render the unified layout instead.
+    #[doc = " Minimum width for [`DiffLayout::Split`] (default 80). Narrower areas"]
+    #[doc = " render the unified layout instead."]
     pub fn split_min_width(mut self, width: u32) -> Self {
         self.opts.split_min_width = width;
         self
     }
 
-    /// Show or hide the line-number gutter (shown by default).
+    #[doc = " Show or hide the line-number gutter (shown by default)."]
     pub fn line_numbers(mut self, show: bool) -> Self {
         self.opts.line_numbers = show;
         self
     }
 
-    /// Override the added / removed backgrounds or hunk-header color.
+    #[doc = " Override the added / removed backgrounds or hunk-header color."]
     pub fn colors(mut self, colors: DiffColors) -> Self {
         self.opts.colors = colors;
         self
     }
 
-    /// Render now and return the [`DiffResponse`].
+    #[doc = " Render now and return the [`DiffResponse`]."]
     pub fn show(mut self) -> DiffResponse {
         match self.ctx.take() {
             Some(ctx) => render_diff(ctx, self.state, self.opts),
@@ -176,7 +126,6 @@ impl Drop for DiffView<'_> {
     }
 }
 
-/// Input actions resolved from [`crate::widgets::DiffKeys`] and fixed keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DiffAction {
     Up,
@@ -291,7 +240,6 @@ fn render_diff(ctx: &mut Context, state: &mut DiffState, opts: DiffOpts<'_>) -> 
     let vh = height as usize;
     let mut out = DiffResponse::default();
 
-    // Clicks map through the previous frame's rect and scroll offset.
     if let Some((rect, clicks)) = ctx.left_clicks_for_interaction(interaction_id) {
         let clicks: Vec<(usize, u32)> = clicks
             .into_iter()
@@ -329,7 +277,6 @@ fn render_diff(ctx: &mut Context, state: &mut DiffState, opts: DiffOpts<'_>) -> 
         ctx.consume_indices(consumed);
     }
 
-    // Keep the cursor visible, then let the wheel move the viewport.
     let total = state.rows.rows.len();
     state.cursor = state.cursor.min(total.saturating_sub(1));
     if vh > 0 {
@@ -417,8 +364,6 @@ fn push_row(ctx: &mut Context, segments: Vec<(String, Style)>) {
     });
 }
 
-// ── syntax highlighting ──────────────────────────────────────────────────
-
 fn reset_highlight_if_stale(state: &mut DiffState, lang: Option<&str>, theme: &Theme) {
     let current = state
         .highlight
@@ -433,7 +378,6 @@ fn reset_highlight_if_stale(state: &mut DiffState, lang: Option<&str>, theme: &T
     }
 }
 
-/// Highlight the reconstructed old / new text of one hunk on first use.
 fn ensure_highlight(state: &mut DiffState, global: usize, lang: Option<&str>, theme: &Theme) {
     if state
         .highlight
@@ -468,7 +412,6 @@ fn ensure_highlight(state: &mut DiffState, global: usize, lang: Option<&str>, th
     state.highlight.hunks[global] = Some(highlight);
 }
 
-/// Highlighted segments for `line`, if the hunk was highlighted.
 fn line_segments<'s>(
     state: &'s DiffState,
     global: usize,
@@ -486,8 +429,6 @@ fn line_segments<'s>(
     lines.get(index).map(Vec::as_slice)
 }
 
-// ── row rendering ────────────────────────────────────────────────────────
-
 #[derive(Debug, Clone, Copy)]
 struct RowOpts {
     width: usize,
@@ -495,7 +436,6 @@ struct RowOpts {
     line_numbers: bool,
 }
 
-/// Resolved colors for one frame.
 struct DiffPalette {
     text: Style,
     dim: Style,
@@ -553,14 +493,11 @@ impl DiffPalette {
     }
 }
 
-/// Builds one row's segments, truncating at grapheme boundaries and
-/// expanding tabs, so the row never exceeds `width` cells.
 struct RowText {
     segs: Vec<(String, Style)>,
     col: usize,
     width: usize,
     tab_width: usize,
-    /// Column tab stops are measured from (start of the line content).
     origin: usize,
     full: bool,
 }
@@ -616,7 +553,6 @@ impl RowText {
         }
     }
 
-    /// Pad with spaces in `style` up to the full width.
     fn fill(&mut self, style: Style) {
         let pad = self.width.saturating_sub(self.col);
         if pad > 0 {
@@ -729,7 +665,6 @@ fn number_or_blank(number: Option<u32>) -> String {
     number.map(|n| n.to_string()).unwrap_or_default()
 }
 
-/// One line (unified row, or one half of a split row).
 #[expect(
     clippy::too_many_arguments,
     reason = "one diff row: state, line indices, gutter widths and per-side styles"

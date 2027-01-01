@@ -1,6 +1,3 @@
-//! Terminal backends: the fullscreen [`Terminal`] and [`InlineTerminal`],
-//! capability detection, diff flushing and session lifecycle.
-
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::{self, BufWriter, IsTerminal, Stdout, Write};
@@ -9,7 +6,6 @@ use std::time::{Duration, Instant};
 use crossterm::event::{
     DisableBracketedPaste, DisableFocusChange, EnableBracketedPaste, EnableFocusChange,
 };
-// #444: other platforms write the DEC mouse modes for the chosen level.
 #[cfg(windows)]
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
 use crossterm::style::{Attribute, Print, ResetColor, SetAttribute};
@@ -23,7 +19,6 @@ use crate::buffer::{Buffer, KittyPlacement};
 use crate::rect::Rect;
 use crate::style::{Color, ColorDepth, Modifiers, Style, UnderlineStyle};
 
-/// Saturating cast from `u32` to `u16` — clamps to `u16::MAX` instead of truncating.
 #[inline]
 fn sat_u16(v: u32) -> u16 {
     v.min(u16::MAX as u32) as u16
@@ -73,16 +68,12 @@ fn try_buffer_pair(area: Rect) -> io::Result<(Buffer, Buffer)> {
 fn reset_buffer_pair(current: &mut Buffer, previous: &mut Buffer, area: Rect) -> io::Result<()> {
     if current.area == area && previous.area == area {
         for buffer in [current, previous] {
-            // Session redraw discards cell payloads, unlike ordinary frame
-            // reset which preserves their allocations. Reinitialize in the
-            // existing vector so cells take the same fast path as a new pair.
             let len = buffer.content.len();
             buffer.content.clear();
             buffer.reset();
             buffer.content.resize(len, crate::Cell::default());
         }
     } else {
-        // Allocate both before replacing either: a failed resize is atomic.
         let pair = try_buffer_pair(area)?;
         *current = pair.0;
         *previous = pair.1;
@@ -96,20 +87,10 @@ fn buffer_pair(area: Rect) -> (Buffer, Buffer) {
         .unwrap_or_else(|error| panic!("terminal buffer pair for {area:?} failed: {error}"))
 }
 
-/// Output sink for a [`Terminal`] / [`InlineTerminal`] flush pipeline.
-///
-/// The production path is always [`Sink::Stdout`], a `BufWriter<Stdout>` — its
-/// byte stream and buffering are byte-for-byte identical to the pre-seam code
-/// (the [`Write`] impl below is a thin delegation, so the hot path is
-/// unchanged). When the `pty-test` dev feature (or `cfg(test)`) is enabled, a
-/// second [`Sink::Capture`] variant lets the PTY test harness drive the *real*
-/// flush emitters into an in-process `Vec<u8>` instead of a terminal, so the
-/// emitted escape / image-protocol bytes can be asserted end-to-end. The
-/// capture variant never exists in a default build.
 pub(crate) enum Sink {
-    /// Production sink: buffered stdout.
+    #[doc = " Production sink: buffered stdout."]
     Stdout(BufWriter<Stdout>),
-    /// Test sink: in-process byte capture, used only by the PTY harness.
+    #[doc = " Test sink: in-process byte capture, used only by the PTY harness."]
     #[cfg(any(test, feature = "pty-test"))]
     Capture(Vec<u8>),
 }
@@ -134,13 +115,8 @@ impl Write for Sink {
     }
 }
 
-/// Fullscreen crossterm terminal backend: owns raw mode + the alternate
-/// screen, double-buffers cells, and flushes only the diff each frame.
-///
-/// Exposed (issue #278) so external integrations can drive SLT's rendering
-/// with their own event loop instead of reimplementing the backend. Pair with
-/// [`crate::event::from_crossterm`] to translate input. The built-in
-/// [`crate::run`] entry point uses this same type internally.
+#[doc = " Fullscreen crossterm terminal backend: owns raw mode + the alternate"]
+#[doc = " screen, double-buffers cells, and flushes only the diff each frame."]
 pub struct Terminal {
     stdout: Sink,
     current: Buffer,
@@ -152,22 +128,13 @@ pub struct Terminal {
     pub(crate) theme_bg: Option<Color>,
     kitty_mgr: KittyImageManager,
     graphics_support: GraphicsEmissionSupport,
-    /// Reused run-coalescing scratch for `flush_buffer_diff` (issue #269). Its
-    /// capacity persists across frames so the hot flush loop never allocates a
-    /// fresh `String` per call.
     run_buf: String,
-    /// Title / progress / status / cursor-shape emitter, clipboard delivery
-    /// and cluster-width policy (issues #446, #449, #468).
     effects: TerminalEffects,
-    /// Whether the last flush changed the screen (#490).
     last_flush_changed: bool,
 }
 
-/// Inline crossterm terminal backend: renders into a fixed-height region
-/// below the cursor instead of taking over the whole screen.
-///
-/// Like [`Terminal`], exposed (issue #278) for custom integrations. Backs the
-/// [`crate::run_inline`] entry point.
+#[doc = " Inline crossterm terminal backend: renders into a fixed-height region"]
+#[doc = " below the cursor instead of taking over the whole screen."]
 pub struct InlineTerminal {
     stdout: Sink,
     current: Buffer,
@@ -184,16 +151,11 @@ pub struct InlineTerminal {
     pub(crate) theme_bg: Option<Color>,
     kitty_mgr: KittyImageManager,
     graphics_support: GraphicsEmissionSupport,
-    /// Reused run-coalescing scratch for `flush_buffer_diff` (issue #269).
     run_buf: String,
-    /// See [`Terminal`]'s field of the same name.
     effects: TerminalEffects,
-    /// Whether the last flush changed the screen (#490).
     last_flush_changed: bool,
 }
 
-/// Whether presenting `current` over `previous` changes anything besides
-/// cells: the cursor, raw sequences or image placements (#490).
 fn screen_extras_changed(current: &Buffer, previous: &Buffer) -> bool {
     let kitty = |p: &crate::buffer::KittyPlacement| {
         (p.content_hash, p.x, p.y, p.cols, p.rows, p.crop_y, p.crop_h)
@@ -213,19 +175,13 @@ fn screen_extras_changed(current: &Buffer, previous: &Buffer) -> bool {
             .eq(previous.sprixels.iter().map(sprixel))
 }
 
-/// Initial capacity for the reused per-frame run-coalescing buffer. Sized to
-/// comfortably hold a full wide terminal row of multi-byte graphemes so the
-/// allocation is paid once at construction, never per frame.
 const RUN_BUF_INITIAL_CAPACITY: usize = 4096;
 
 impl Terminal {
-    /// Construct a fullscreen terminal backend; enters raw mode and the
-    /// alternate screen and optionally enables mouse capture and the
-    /// kitty keyboard protocol. When `report_all_keys` is set (and
-    /// `kitty_keyboard` is too), bare modifier presses are reported.
-    ///
-    /// `mouse` takes a [`MouseMode`](crate::MouseMode) or a `bool` (`true` is
-    /// `MouseMode::Hover`, `false` is `MouseMode::Off`).
+    #[doc = " Construct a fullscreen terminal backend; enters raw mode and the"]
+    #[doc = " alternate screen and optionally enables mouse capture and the"]
+    #[doc = " kitty keyboard protocol. When `report_all_keys` is set (and"]
+    #[doc = " `kitty_keyboard` is too), bare modifier presses are reported."]
     pub fn new(
         mouse: impl Into<crate::MouseMode>,
         kitty_keyboard: bool,
@@ -247,8 +203,6 @@ impl Terminal {
         let graphics_support = GraphicsEmissionSupport::detect(capabilities());
         let synchronized_output = should_emit_synchronized_update();
 
-        // The input wake source is now installed. Remeasure after startup
-        // probes so a resize before listener registration cannot be missed.
         let (cols, rows) = terminal::size()?;
         let actual = Rect::new(0, 0, u32::from(cols), u32::from(rows));
         let (current, previous) = if actual == area {
@@ -274,32 +228,28 @@ impl Terminal {
         })
     }
 
-    /// Return the fullscreen terminal's current `(cols, rows)`.
+    #[doc = " Return the fullscreen terminal's current `(cols, rows)`."]
     pub fn size(&self) -> (u32, u32) {
         (self.current.area.width, self.current.area.height)
     }
 
-    /// Mutable access to the back buffer used by the next render pass.
+    #[doc = " Mutable access to the back buffer used by the next render pass."]
     pub fn buffer_mut(&mut self) -> &mut Buffer {
         &mut self.current
     }
 
-    /// Diff the back buffer against the front buffer, write the changed
-    /// cells to stdout under a synchronized-output guard, then swap
-    /// front and back buffers.
+    #[doc = " Diff the back buffer against the front buffer, write the changed"]
+    #[doc = " cells to stdout under a synchronized-output guard, then swap"]
+    #[doc = " front and back buffers."]
     pub fn flush(&mut self) -> io::Result<()> {
         if self.current.area.width < self.previous.area.width {
             execute!(self.stdout, terminal::Clear(terminal::ClearType::All))?;
         }
 
-        // Synchronized output (BSU/ESU) is gated on the DECRQM ?2026 probe:
-        // emit unless the terminal definitively reported the mode
-        // unrecognized. A silent / headless probe keeps emitting.
         let sync_guard = self.synchronized_output;
         if sync_guard {
             queue!(self.stdout, BeginSynchronizedUpdate)?;
         }
-        // Issue #491: image passes run only once an image was placed.
         let graphics = graphics_passes();
         let redrawn_sprixel_rows = graphics.map_or_else(RedrawnRows::new, |passes| {
             (passes.redrawn_rows)(&self.current, &self.previous, self.graphics_support)
@@ -316,8 +266,6 @@ impl Terminal {
             width_policy,
         )?;
 
-        // Kitty graphics: structured image management with IDs and compression.
-        // Full-screen mode has no row offset (issue #206).
         if let Some(passes) = graphics
             && self.graphics_support.should_emit_kitty()
         {
@@ -329,10 +277,8 @@ impl Terminal {
             )?;
         }
 
-        // Generic raw passthrough sequences (non-sprixel) — simple diff.
         flush_raw_sequences(&mut self.stdout, &self.current, &self.previous, 0)?;
 
-        // Sprixels (sixel / iTerm2) — per-cell damage-tracked re-blit (#265).
         if let Some(passes) = graphics {
             (passes.sprixels)(
                 &mut self.stdout,
@@ -372,9 +318,6 @@ impl Terminal {
         Ok(())
     }
 
-    /// Apply run-loop configuration that depends on the startup probe:
-    /// color depth resolution (issue #447) and the cluster-width policy,
-    /// including the optional width probe (issue #449).
     pub(crate) fn apply_run_config(&mut self, config: &crate::RunConfig) {
         self.color_depth = crate::style::effective_color_depth(config.color_depth, || {
             ColorDepth::resolve(&capabilities())
@@ -382,10 +325,6 @@ impl Terminal {
         self.effects.configure_width(config, true);
     }
 
-    /// Cluster-width policy for the diff flush (issue #449).
-    /// Whether the last [`flush`](Self::flush) changed anything on screen
-    /// (cells, cursor, raw sequences or images). Read by idle frame
-    /// skipping (#490).
     pub(crate) fn last_flush_changed(&self) -> bool {
         self.last_flush_changed
     }
@@ -394,8 +333,8 @@ impl Terminal {
         self.effects.width
     }
 
-    /// Re-query the terminal size and resize the front and back buffers
-    /// to match. Called from the SIGWINCH handler.
+    #[doc = " Re-query the terminal size and resize the front and back buffers"]
+    #[doc = " to match. Called from the SIGWINCH handler."]
     pub fn handle_resize(&mut self) -> io::Result<()> {
         let (cols, rows) = terminal::size()?;
         let area = Rect::new(0, 0, cols as u32, rows as u32);
@@ -415,23 +354,7 @@ impl Terminal {
 
 #[cfg(any(test, feature = "pty-test"))]
 impl Terminal {
-    /// Construct a fullscreen [`Terminal`] whose flush pipeline targets an
-    /// in-process byte capture instead of stdout.
-    ///
-    /// Used **only** by the PTY test harness ([`crate::PtyBackend`]): the
-    /// production [`Terminal::new`] / [`crate::run`] path is unchanged and
-    /// still binds `BufWriter<Stdout>`. No raw mode is entered and no session
-    /// escapes are emitted, so this can run on a headless CI runner with no
-    /// TTY. The emitted bytes — SGR runs, OSC 8, Sixel, Kitty graphics — flow
-    /// through the exact same [`flush_buffer_diff`] / [`apply_style_delta`] /
-    /// Sixel / Kitty emitters that a real terminal sees.
-    ///
-    /// `color_depth` selects the SGR encoding (truecolor vs 256-color etc.)
-    /// exercised by the flush, mirroring [`Terminal::new`]'s argument.
     pub(crate) fn with_sink(width: u32, height: u32, color_depth: ColorDepth) -> Self {
-        // Unit tests push placements into the buffers directly, bypassing
-        // the placement methods that install the image passes (#491). PTY
-        // tests (`pty-test`, own process) go through the widgets instead.
         #[cfg(test)]
         enable_graphics_passes();
         let area = Rect::new(0, 0, width, height);
@@ -462,10 +385,6 @@ impl Terminal {
         }
     }
 
-    /// Drain and return the bytes captured by a [`with_sink`](Terminal::with_sink)
-    /// terminal since the last call, resetting the capture buffer.
-    ///
-    /// Panics if this terminal is not a captured-sink (harness) terminal.
     pub(crate) fn take_sink_bytes(&mut self) -> Vec<u8> {
         match &mut self.stdout {
             Sink::Capture(v) => std::mem::take(v),
@@ -493,12 +412,10 @@ impl crate::Backend for Terminal {
 }
 
 impl InlineTerminal {
-    /// Physical zero-based row at which the inline viewport starts.
     pub(crate) fn origin_row(&self) -> u32 {
         u32::from(self.start_row)
     }
 
-    /// Translate physical coordinates; pixel metadata remains physical.
     pub(crate) fn localize_mouse(
         &self,
         mut event: crate::event::MouseEvent,
@@ -510,14 +427,11 @@ impl InlineTerminal {
         (event.x < self.current.area.width && event.y < visible_rows).then_some(event)
     }
 
-    /// Construct an inline terminal backend that renders `height` rows
-    /// below the current cursor without entering the alternate screen.
-    /// Optionally enables mouse capture and the kitty keyboard protocol.
-    /// When `report_all_keys` is set (and `kitty_keyboard` is too), bare
-    /// modifier presses are reported.
-    ///
-    /// `mouse` takes a [`MouseMode`](crate::MouseMode) or a `bool` (`true` is
-    /// `MouseMode::Hover`, `false` is `MouseMode::Off`).
+    #[doc = " Construct an inline terminal backend that renders `height` rows"]
+    #[doc = " below the current cursor without entering the alternate screen."]
+    #[doc = " Optionally enables mouse capture and the kitty keyboard protocol."]
+    #[doc = " When `report_all_keys` is set (and `kitty_keyboard` is too), bare"]
+    #[doc = " modifier presses are reported."]
     pub fn new(
         height: u32,
         mouse: impl Into<crate::MouseMode>,
@@ -582,9 +496,6 @@ impl InlineTerminal {
         })
     }
 
-    /// Apply probe-dependent run configuration; see
-    /// [`Terminal::apply_run_config`]. Inline sessions never run the width
-    /// probe (it would print on the user's scrollback row).
     pub(crate) fn apply_run_config(&mut self, config: &crate::RunConfig) {
         self.color_depth = crate::style::effective_color_depth(config.color_depth, || {
             ColorDepth::resolve(&capabilities())
@@ -592,10 +503,6 @@ impl InlineTerminal {
         self.effects.configure_width(config, false);
     }
 
-    /// Cluster-width policy for the diff flush (issue #449).
-    /// Whether the last [`flush`](Self::flush) changed anything on screen
-    /// (cells, cursor, raw sequences or images). Read by idle frame
-    /// skipping (#490).
     pub(crate) fn last_flush_changed(&self) -> bool {
         self.last_flush_changed
     }
@@ -604,26 +511,24 @@ impl InlineTerminal {
         self.effects.width
     }
 
-    /// Return the inline terminal's current `(cols, rows)`.
+    #[doc = " Return the inline terminal's current `(cols, rows)`."]
     pub fn size(&self) -> (u32, u32) {
         (self.current.area.width, self.current.area.height)
     }
 
-    /// Mutable access to the back buffer used by the next render pass.
+    #[doc = " Mutable access to the back buffer used by the next render pass."]
     pub fn buffer_mut(&mut self) -> &mut Buffer {
         &mut self.current
     }
 
-    /// Diff the back buffer against the front buffer, write changed
-    /// cells to stdout under a synchronized-output guard at the
-    /// inline rows reserved below the cursor, then swap buffers.
+    #[doc = " Diff the back buffer against the front buffer, write changed"]
+    #[doc = " cells to stdout under a synchronized-output guard at the"]
+    #[doc = " inline rows reserved below the cursor, then swap buffers."]
     pub fn flush(&mut self) -> io::Result<()> {
         if self.current.area.width < self.previous.area.width {
             execute!(self.stdout, terminal::Clear(terminal::ClearType::All))?;
         }
 
-        // Synchronized output (BSU/ESU) is gated on the DECRQM ?2026 probe;
-        // see `Terminal::flush`. Silent / headless keeps emitting.
         let sync_guard = self.synchronized_output;
         if sync_guard {
             queue!(self.stdout, BeginSynchronizedUpdate)?;
@@ -643,7 +548,6 @@ impl InlineTerminal {
                 .min(rows.saturating_sub(sat_u16(self.height)));
         }
         let row_offset = self.start_row as u32;
-        // Issue #491: image passes run only once an image was placed.
         let graphics = graphics_passes();
         let redrawn_sprixel_rows = graphics.map_or_else(RedrawnRows::new, |passes| {
             (passes.redrawn_rows)(&self.current, &self.previous, self.graphics_support)
@@ -660,11 +564,6 @@ impl InlineTerminal {
             width_policy,
         )?;
 
-        // Kitty graphics: structured image management with IDs and compression.
-        // Issue #206: pass `row_offset` instead of materializing a translated
-        // `Vec<KittyPlacement>` copy — `KittyImageManager::flush` applies the
-        // offset arithmetically at point of use and stores post-offset y in
-        // `prev_placements` for the next frame's diff.
         if let Some(passes) = graphics
             && self.graphics_support.should_emit_kitty()
         {
@@ -676,10 +575,8 @@ impl InlineTerminal {
             )?;
         }
 
-        // Generic raw passthrough sequences (non-sprixel) — simple diff.
         flush_raw_sequences(&mut self.stdout, &self.current, &self.previous, row_offset)?;
 
-        // Sprixels (sixel / iTerm2) — per-cell damage-tracked re-blit (#265).
         if let Some(passes) = graphics {
             (passes.sprixels)(
                 &mut self.stdout,
@@ -716,7 +613,6 @@ impl InlineTerminal {
         Ok(())
     }
 
-    /// Write permanent lines above the inline region and invalidate its diff.
     pub(crate) fn write_scrollback(&mut self, lines: &[String]) -> io::Result<()> {
         if lines.is_empty() {
             return Ok(());
@@ -739,8 +635,6 @@ impl InlineTerminal {
                 physical_rows = physical_rows.saturating_add(1);
             }
         }
-        // Reserve the dynamic rows after the permanent text, letting LF at
-        // the bottom scroll the text into history before the next repaint.
         for _ in 0..self.height.saturating_sub(1) {
             queue!(self.stdout, Print("\r\n"))?;
         }
@@ -757,7 +651,7 @@ impl InlineTerminal {
         Ok(())
     }
 
-    /// Re-query both terminal dimensions and preserve the inline anchor.
+    #[doc = " Re-query both terminal dimensions and preserve the inline anchor."]
     pub fn handle_resize(&mut self) -> io::Result<()> {
         let (cols, rows) = terminal::size()?;
         self.handle_resize_to(cols, rows)
@@ -777,8 +671,6 @@ impl InlineTerminal {
             self.kitty_mgr.delete_all(&mut self.stdout)?;
         }
         self.cursor_visible = false;
-        // Erase only rows owned by either placement, including a previously
-        // bottom-clamped viewport that moves down again when the host grows.
         for row in 0..rows {
             if (row >= previous_start_row && u32::from(row - previous_start_row) < self.height)
                 || (row >= self.start_row && u32::from(row - self.start_row) < self.height)
@@ -822,7 +714,6 @@ fn scrollback_rows(text: &str, width: u32) -> Vec<String> {
 #[cfg(test)]
 impl InlineTerminal {
     fn with_sink(width: u16, viewport_rows: u16, height: u32, anchor_row: u16) -> Self {
-        // See `Terminal::with_sink`.
         enable_graphics_passes();
         let area = Rect::new(0, 0, width as u32, height);
         let (current, previous) = buffer_pair(area);
@@ -892,7 +783,6 @@ impl crate::Backend for InlineTerminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        // Clean up Kitty images before leaving alternate screen
         if self.graphics_support.should_emit_kitty() {
             let _ = self.kitty_mgr.delete_all(&mut self.stdout);
         }

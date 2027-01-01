@@ -1,11 +1,3 @@
-//! Rich-content family — rich logs, markdown, streaming text / markdown,
-//! tool approval, context bars and code blocks.
-//!
-//! State types ([`crate::widgets::RichLogState`],
-//! [`crate::widgets::StreamingTextState`],
-//! [`crate::widgets::ToolApprovalState`], [`crate::widgets::ContextItem`], ...)
-//! live in `src/widgets/rich.rs`.
-
 use super::*;
 
 mod code_block;

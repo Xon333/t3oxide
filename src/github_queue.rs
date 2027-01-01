@@ -1,5 +1,3 @@
-//! Read-only GitHub search with bounded background refreshes and an in-memory cache.
-
 use std::{
     collections::HashMap,
     fmt, io,
@@ -23,16 +21,11 @@ const PROCESS_POLL: Duration = Duration::from_millis(10);
 const MAX_STDOUT: usize = 256 * 1024;
 const MAX_STDERR: usize = 16 * 1024;
 
-/// GitHub queries shown in the actionable queue.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueueKind {
-    /// Open PRs that directly request a review from the authenticated account.
     ReviewRequested,
-    /// All open PRs authored by the authenticated account.
     AuthoredOpen,
-    /// Open authored PRs with a failing commit status in GitHub Search.
     FailingCi,
-    /// PRs authored by the authenticated account that merged in the past seven days.
     RecentlyMerged,
 }
 
@@ -54,39 +47,26 @@ impl QueueKind {
     }
 }
 
-/// A PR row with a repository-qualified identity and a link to GitHub.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QueuePr {
-    /// Repository in owner/name form.
     pub repository: String,
-    /// PR number within that repository.
     pub number: u64,
-    /// Title with terminal control characters removed.
     pub title: String,
-    /// Canonical GitHub pull request URL.
     pub url: String,
-    /// Latest commit status for an authored open PR.
     pub ci: CiStatus,
 }
 
-/// Combined GitHub check runs and commit statuses for a pull request head.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum CiStatus {
-    /// GitHub reported success.
     Passed,
-    /// GitHub reported a failure or error.
     Failed,
-    /// GitHub is waiting for checks.
     Pending,
-    /// GitHub reported no status rollup for the current head.
     NoChecks,
-    /// The head status could not be determined.
     #[default]
     Unknown,
 }
 
 impl CiStatus {
-    /// Short check status for the PR detail.
     pub(crate) fn label(self) -> &'static str {
         match self {
             Self::Passed => "CI passed",
@@ -98,36 +78,25 @@ impl CiStatus {
     }
 }
 
-/// A complete count and a bounded list from one successful GitHub search.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct QueueSnapshot {
-    /// Total matches reported by GitHub, including matches beyond the row cap.
     pub total_count: u64,
-    /// Up to 25 matches, ordered by most recently updated.
     pub rows: Vec<QueuePr>,
-    /// Local time when the response was accepted.
     pub fetched_at: OffsetDateTime,
 }
 
-/// The latest refresh outcome for a single category.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub enum QueueState {
-    /// No refresh has finished for this category.
     #[default]
     Idle,
-    /// The most recent attempt succeeded.
     Live(QueueSnapshot),
-    /// The most recent attempt failed. The earlier success, if any, is stale.
     Unavailable {
-        /// Sanitized reason suitable for display.
         error: QueueError,
-        /// Earlier successful result for this category and account.
         cached: Option<QueueSnapshot>,
     },
 }
 
 impl QueueState {
-    /// Returns the current count, including zero, when the latest attempt succeeded.
     pub fn live_count(&self) -> Option<u64> {
         match self {
             Self::Live(snapshot) => Some(snapshot.total_count),
@@ -135,7 +104,6 @@ impl QueueState {
         }
     }
 
-    /// Returns the last good rows and count, possibly stale. See [Self::live_count].
     pub fn last_success(&self) -> Option<&QueueSnapshot> {
         match self {
             Self::Idle => None,
@@ -159,26 +127,16 @@ impl QueueState {
     }
 }
 
-/// Display-safe GitHub queue errors. Raw subprocess diagnostics stay local.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum QueueError {
-    /// The scope is not a GitHub owner/name pair.
     InvalidRepo,
-    /// The GitHub CLI executable was not found.
     MissingGh,
-    /// The GitHub CLI has no usable authentication for github.com.
     Authentication,
-    /// The GitHub API could not be reached.
     Offline,
-    /// The command exceeded its deadline.
     TimedOut,
-    /// Output exceeded the local size cap.
     OutputLimit,
-    /// GitHub returned a partial search or an unexpected response.
     InvalidResponse,
-    /// The subprocess or GitHub request failed.
     QueryFailed,
-    /// The background worker could not finish.
     WorkerFailed,
 }
 
@@ -200,7 +158,6 @@ impl fmt::Display for QueueError {
 
 impl std::error::Error for QueueError {}
 
-/// One in-flight refresh and the last results for one repository scope.
 #[derive(Debug)]
 pub struct GithubQueue {
     repo: Option<String>,
@@ -212,11 +169,6 @@ pub struct GithubQueue {
 }
 
 impl GithubQueue {
-    /// Creates an empty queue. Omit the repository to search across accessible repositories.
-    ///
-    /// # Errors
-    ///
-    /// Returns [QueueError::InvalidRepo] if the repository is not in owner/name form.
     pub fn new(repo: Option<&str>) -> Result<Self, QueueError> {
         if repo.is_some_and(|repo| !valid_repo(repo)) {
             return Err(QueueError::InvalidRepo);
@@ -231,20 +183,14 @@ impl GithubQueue {
         })
     }
 
-    /// Returns the latest settled result for the category.
     pub fn state(&self, kind: QueueKind) -> &QueueState {
         &self.states[kind as usize]
     }
 
-    /// Reports whether a refresh is pending consumption by [Self::poll].
     pub fn is_refreshing(&self) -> bool {
         self.pending.is_some()
     }
 
-    /// Starts a refresh and returns immediately. The callback runs on the worker
-    /// after result delivery so the caller can wake its event loop and call [Self::poll].
-    ///
-    /// Returns false if a refresh is already pending or the worker cannot start.
     pub fn refresh(&mut self, wake: impl FnOnce() + Send + 'static) -> bool {
         if self.is_refreshing() {
             return false;
@@ -269,7 +215,6 @@ impl GithubQueue {
         true
     }
 
-    /// Applies a finished refresh without blocking. Returns true if an outcome was applied.
     pub fn poll(&mut self) -> bool {
         let Some(pending) = &self.pending else {
             return false;
@@ -504,7 +449,6 @@ fn update_ci(gh: &Path, rows: &mut [QueuePr], timeout: Duration) {
     }
     let mut query = String::from("query={");
     for (index, row) in rows.iter().enumerate() {
-        // Search already validated both repository name components.
         let (owner, name) = row
             .repository
             .split_once('/')
@@ -593,13 +537,11 @@ fn command_output(
     let status = match exit {
         Ok(status) => status,
         Err(error) => {
-            // SAFETY: process_group(0) gave this unreaped child its own process group.
             unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
             let _ = child.wait();
             return Err(error);
         }
     };
-    // Capture bytes written between the last drain and exit.
     drain(&mut stdout, &mut output, MAX_STDOUT)?;
     drain(&mut stderr, &mut diagnostics, MAX_STDERR)?;
     Ok((status, output, diagnostics))
@@ -608,7 +550,6 @@ fn command_output(
 fn nonblocking(pipe: &impl AsFd) -> Result<(), QueueError> {
     use std::os::fd::AsRawFd;
     let fd = pipe.as_fd().as_raw_fd();
-    // SAFETY: fd is borrowed from an open pipe owned by the caller.
     if unsafe { libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK) } == -1 {
         return Err(QueueError::QueryFailed);
     }

@@ -1,11 +1,8 @@
-//! Tree widgets: `tree` over [`TreeState`] and the filesystem-backed
-//! `directory_tree`.
-
 use super::*;
 use crate::{DirectoryTreeState, TreeNode};
 
 impl Context {
-    /// Render a tree view. Left/Right to collapse/expand, Up/Down to navigate.
+    #[doc = " Render a tree view. Left/Right to collapse/expand, Up/Down to navigate."]
     pub fn tree(&mut self, state: &mut TreeState) -> Response {
         let entries = state.flatten();
         if entries.is_empty() {
@@ -110,7 +107,7 @@ impl Context {
         response
     }
 
-    /// Render a directory tree with guide lines and tree connectors.
+    #[doc = " Render a directory tree with guide lines and tree connectors."]
     pub fn directory_tree(&mut self, state: &mut DirectoryTreeState) -> Response {
         let entries = state.tree.flatten();
         if entries.is_empty() {

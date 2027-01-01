@@ -1,6 +1,3 @@
-//! Issue #465: text selection, clipboard and undo in `text_input` and
-//! `textarea`. In-crate so tests can read the queued OSC 52 clipboard text.
-
 use super::*;
 use crate::{EventBuilder, KeyCode, KeyModifiers, TestBackend};
 use proptest::prelude::*;
@@ -13,9 +10,6 @@ fn ctrl(c: char) -> (KeyCode, KeyModifiers) {
     (KeyCode::Char(c), CTRL)
 }
 
-/// Render `f` once (so the widget owns focus and geometry), then feed
-/// `events` without resetting focus. Returns the clipboard text queued by
-/// the event frame.
 fn drive(
     tb: &mut TestBackend,
     events: Vec<Event>,
@@ -29,8 +23,6 @@ fn drive(
             clip = ui.clipboard_text.clone();
         })
         .run();
-    // Presses after the first one in a batch run on the following frames
-    // (one press per frame); render them like a run loop would.
     while tb.has_pending_input() {
         tb.run_with_events(Vec::new(), |ui| {
             f(ui);
@@ -61,8 +53,6 @@ fn keys(list: &[(KeyCode, KeyModifiers)]) -> Vec<Event> {
         })
         .build()
 }
-
-// ── keyboard selection ──────────────────────────────────────────────────
 
 #[test]
 fn text_input_home_shift_end_then_typing_replaces_everything() {
@@ -151,7 +141,6 @@ fn textarea_shift_ctrl_left_selects_a_word_and_shift_up_spans_lines() {
     drive(&mut tb, keys(&[(KeyCode::Up, SHIFT)]), |ui| {
         let _ = ui.textarea(&mut s, 3);
     });
-    // Up keeps column 7, which on the first line sits after "alpha b".
     assert_eq!(s.selected_text().as_deref(), Some("eta\nsecond word"));
     drive(
         &mut tb,
@@ -162,8 +151,6 @@ fn textarea_shift_ctrl_left_selects_a_word_and_shift_up_spans_lines() {
     );
     assert_eq!(s.value(), "alpha b");
 }
-
-// ── clipboard ───────────────────────────────────────────────────────────
 
 #[test]
 fn select_all_and_cut_empties_the_input_and_queues_osc52_text() {
@@ -227,8 +214,6 @@ fn ctrl_c_without_selection_reaches_the_app_with_selection_it_copies() {
     assert_eq!(clip.as_deref(), Some("abc"));
 }
 
-// ── undo ────────────────────────────────────────────────────────────────
-
 #[test]
 fn text_input_undo_redo_and_one_step_selection_replacement() {
     let mut tb = TestBackend::new(30, 5);
@@ -280,8 +265,6 @@ fn textarea_selection_replaced_by_typing_undoes_in_one_ctrl_z() {
     assert_eq!(s.value(), "alpha\nbeta");
 }
 
-// ── mouse ───────────────────────────────────────────────────────────────
-
 #[test]
 fn text_input_mouse_drag_double_and_triple_click() {
     let mut tb = TestBackend::new(40, 5);
@@ -300,7 +283,7 @@ fn text_input_mouse_drag_double_and_triple_click() {
     });
     assert_eq!(s.selection(), Some(0..4));
 
-    let wx = x + 7; // inside "world"
+    let wx = x + 7;
     let ev = EventBuilder::new().click(wx, y).click(wx, y).build();
     drive(&mut tb, ev, |ui| {
         let _ = ui.text_input(&mut s);
@@ -326,7 +309,6 @@ fn textarea_mouse_drag_double_and_triple_click() {
         let _ = ui.textarea(&mut s, 3);
     });
     let (x, y) = tb.find_text("one").expect("rendered");
-    // The focused caret glyph is drawn before "one" on the first row.
     let x = x - 1;
     let ev = EventBuilder::new()
         .click(x, y)
@@ -358,10 +340,6 @@ fn textarea_mouse_drag_double_and_triple_click() {
     assert_eq!(s.selected_text().as_deref(), Some("one two"));
 }
 
-/// A plain click places the caret without selecting. Typing after it must
-/// insert every character; a degenerate `anchor == cursor` left by the
-/// click used to turn the first typed character into a selection that the
-/// second one replaced (`"abc"` became `"bc"`, seen in the browser runtime).
 #[test]
 fn text_input_click_then_typing_keeps_every_character() {
     let mut tb = TestBackend::new(30, 5);
@@ -383,7 +361,6 @@ fn text_input_click_then_typing_keeps_every_character() {
     assert_eq!(s.value, "abc");
     assert_eq!(s.selection(), None);
 
-    // A drag that returns to its start selects nothing either.
     let (x, y) = tb.find_text("abc").expect("typed text rendered");
     let ev = EventBuilder::new()
         .click(x + 1, y)
@@ -408,8 +385,6 @@ fn textarea_click_then_typing_keeps_every_character() {
         let _ = ui.textarea(&mut s, 3);
     });
     let (x, y) = tb.find_text("one").expect("rendered");
-    // The focused caret glyph is drawn before "one"; x + 1 sits between
-    // 'o' and 'n'.
     let ev = EventBuilder::new()
         .click(x + 1, y)
         .mouse_up(x + 1, y)
@@ -422,8 +397,6 @@ fn textarea_click_then_typing_keeps_every_character() {
     assert_eq!(s.value(), "oabne");
     assert_eq!(s.selection(), None);
 }
-
-// ── rendering ───────────────────────────────────────────────────────────
 
 #[test]
 fn selected_cells_use_the_selection_style_including_wide_graphemes() {
@@ -442,7 +415,6 @@ fn selected_cells_use_the_selection_style_including_wide_graphemes() {
     assert_ne!(tb.buffer().get(x, y).style.bg, selected.bg);
     assert_ne!(tb.buffer().get(x + 3, y).style.bg, selected.bg);
 
-    // A theme token overrides the default selection background.
     let custom = Theme::builder()
         .selection_bg(Color::Rgb(10, 20, 30))
         .build();
@@ -475,8 +447,6 @@ fn textarea_highlights_soft_wrapped_selection_per_visual_line() {
     assert_eq!(tb.buffer().get(x, y + 1).style.bg, selected);
     assert_eq!(tb.buffer().get(x + 1, y + 1).style.bg, selected);
 }
-
-// ── grapheme safety ─────────────────────────────────────────────────────
 
 fn tricky_text() -> impl Strategy<Value = String> {
     proptest::collection::vec(
@@ -535,12 +505,10 @@ proptest! {
             let selected = s.selected_text().expect("selection").to_string();
             prop_assert_eq!(&selected, &value[lo..hi]);
 
-            // Replacing the selection with its own text is the identity.
             let mut copy = s.clone();
             copy.insert_text(&selected);
             prop_assert_eq!(&copy.value, &value);
 
-            // Deleting removes exactly that byte range.
             let mut cut = s.clone();
             cut.delete_backward();
             prop_assert_eq!(cut.value, format!("{}{}", &value[..lo], &value[hi..]));

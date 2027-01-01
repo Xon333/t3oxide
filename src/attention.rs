@@ -1,4 +1,3 @@
-//! Source-qualified native human questions and durable, revision-bound answer drafts.
 use crate::domain::{Thread, array, flag, string, valid_id};
 use crate::state::{MAX_DRAFT_BYTES, State};
 use anyhow::{Context, Result, ensure};
@@ -7,7 +6,6 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashSet};
 
-/// The complete identity of the native wording a person reviewed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Source {
@@ -17,7 +15,6 @@ pub struct Source {
     pub revision: String,
 }
 impl Source {
-    /// Construct a source from a full native offer, never a shell summary.
     pub fn from_request(environment: &str, thread: &str, request: &Value) -> Result<Self> {
         let source = Self {
             environment_id: environment.into(),
@@ -39,13 +36,11 @@ impl Source {
         );
         Ok(source)
     }
-    /// Hash every identity component rather than joining potentially ambiguous IDs.
     pub fn key(&self) -> Result<String> {
         Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(self)?)))
     }
 }
 
-/// A shell offer points to a real human request without pretending to contain its form.
 #[derive(Clone, Debug)]
 pub struct QueueItem {
     pub profile: usize,
@@ -54,7 +49,6 @@ pub struct QueueItem {
     pub title: String,
     pub kind: String,
 }
-/// Native project identity remains qualified by environment/profile.
 #[derive(Clone, Debug)]
 pub struct ProjectQueue {
     pub profile: usize,
@@ -63,7 +57,6 @@ pub struct ProjectQueue {
     pub items: Vec<QueueItem>,
 }
 
-/// Admit only explicit native questions/approvals; failure and prose are not questions.
 pub fn project_queue(threads: &[Thread]) -> Vec<ProjectQueue> {
     let mut groups = BTreeMap::<(usize, String), ProjectQueue>::new();
     for thread in threads {
@@ -100,7 +93,6 @@ pub fn project_queue(threads: &[Thread]) -> Vec<ProjectQueue> {
     groups
 }
 
-/// Stable widget identity is separate from the value sent to the native request.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Choice {
     pub id: String,
@@ -108,7 +100,6 @@ pub struct Choice {
     pub label: String,
     pub description: String,
 }
-/// The native question definition; selection/focus are deliberately separate state.
 #[derive(Clone, Debug)]
 pub struct Field {
     pub id: String,
@@ -119,7 +110,6 @@ pub struct Field {
     pub custom: bool,
     pub choices: Vec<Choice>,
 }
-/// A full, supported offer whose immutable payload also accompanies its saved draft.
 #[derive(Clone, Debug)]
 pub struct Form {
     pub source: Source,
@@ -127,7 +117,6 @@ pub struct Form {
     pub request: Value,
 }
 impl Form {
-    /// Validate native fields once before rendering or accepting edits.
     pub fn from_request(environment: &str, thread: &str, request: &Value) -> Result<Self> {
         ensure!(
             flag(request, "supported") && request["kind"] == "user_input_request",
@@ -210,7 +199,6 @@ impl Form {
         })
     }
 
-    /// Require unchanged wording and identity before enabling an explicit Submit.
     pub fn ensure_current(
         &self,
         environment: &str,
@@ -232,7 +220,6 @@ impl Form {
         Ok(())
     }
 
-    /// Check all required answers and native value constraints before dispatch.
     pub fn validate_answers(&self, answers: &Map<String, Value>) -> Result<()> {
         self.validate_edits(answers)?;
         for field in &self.fields {
@@ -310,7 +297,6 @@ impl Form {
         Ok(())
     }
 
-    /// Save incomplete edits without erasing drafts for older source revisions.
     pub fn save_draft(&self, state: &State, answers: &Map<String, Value>) -> Result<()> {
         self.validate_edits(answers)?;
         let key = self.source.key()?;
@@ -330,7 +316,6 @@ impl Form {
         })
     }
 
-    /// Restore only the exact source revision, leaving changed-source drafts untouched.
     pub fn load_draft(&self, state: &State) -> Result<Option<Map<String, Value>>> {
         let snapshot = state.snapshot();
         let Some(record) = snapshot["attentionDrafts"].get(self.source.key()?) else {
@@ -349,7 +334,6 @@ impl Form {
         Ok(Some(answers))
     }
 
-    /// Return the existing adapter's revision-qualified answer fields.
     pub fn answer_fields(&self, answers: &Map<String, Value>) -> Result<Value> {
         self.validate_answers(answers)?;
         Ok(
@@ -359,7 +343,6 @@ impl Form {
     }
 }
 
-/// Success requires the native sequence and every original answer identity.
 pub fn acknowledged(source: &Source, operation: &str, result: &Value) -> bool {
     let receipt = &result["acknowledgement"];
     result["sequence"]

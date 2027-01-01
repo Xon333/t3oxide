@@ -1,5 +1,3 @@
-//! Bar chart widgets: horizontal and vertical, grouped and stacked bars.
-
 use super::*;
 
 struct VerticalBarLayout {
@@ -11,26 +9,7 @@ struct VerticalBarLayout {
 }
 
 impl Context {
-    /// Render a horizontal bar chart from `(label, value)` pairs.
-    ///
-    /// Bars are normalized against the largest value and rendered with `█` up to
-    /// `max_width` characters.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// let data = [
-    ///     ("Sales", 160.0),
-    ///     ("Revenue", 120.0),
-    ///     ("Users", 220.0),
-    ///     ("Costs", 60.0),
-    /// ];
-    /// ui.bar_chart(&data, 24);
-    /// # });
-    /// ```
-    ///
-    /// For styled bars with per-bar colors, see [`bar_chart_with`](Self::bar_chart_with).
+    #[doc = " Render a horizontal bar chart from `(label, value)` pairs."]
     pub fn bar_chart(&mut self, data: &[(&str, f64)], max_width: u32) -> Response {
         if data.is_empty() {
             return Response::none();
@@ -110,7 +89,7 @@ impl Context {
         response
     }
 
-    /// Render a bar chart with custom configuration.
+    #[doc = " Render a bar chart with custom configuration."]
     pub fn bar_chart_with(
         &mut self,
         bars: &[Bar],
@@ -353,7 +332,6 @@ impl Context {
     ) {
         const FRACTION_BLOCKS: [char; 8] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇'];
 
-        // Pre-compute the topmost filled row for each bar (for value label placement).
         let top_rows: Vec<usize> = bar_units
             .iter()
             .map(|units| {
@@ -391,7 +369,6 @@ impl Context {
                 let color = bar.color.unwrap_or(self.theme.primary);
 
                 if *units <= row_base {
-                    // Value label one row above the bar top (plain text, no bg).
                     if top_rows[i] != usize::MAX && row == top_rows[i] + 1 {
                         let label = &value_labels[i];
                         let centered = Self::center_and_truncate_text(label, col_width);
@@ -462,27 +439,12 @@ impl Context {
         self.rollback.last_text_idx = None;
     }
 
-    /// Render a grouped bar chart.
-    ///
-    /// Each group contains multiple bars rendered side by side. Useful for
-    /// comparing categories across groups (e.g., quarterly revenue by product).
-    ///
-    /// # Example
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// use slt::{Bar, BarGroup, Color};
-    /// let groups = vec![
-    ///     BarGroup::new("2023", vec![Bar::new("Rev", 100.0).color(Color::Cyan), Bar::new("Cost", 60.0).color(Color::Red)]),
-    ///     BarGroup::new("2024", vec![Bar::new("Rev", 140.0).color(Color::Cyan), Bar::new("Cost", 80.0).color(Color::Red)]),
-    /// ];
-    /// ui.bar_chart_grouped(&groups, 40);
-    /// # });
-    /// ```
+    #[doc = " Render a grouped bar chart."]
     pub fn bar_chart_grouped(&mut self, groups: &[BarGroup], max_width: u32) -> Response {
         self.bar_chart_grouped_with(groups, |_| {}, max_width)
     }
 
-    /// Render a grouped bar chart with custom configuration.
+    #[doc = " Render a grouped bar chart with custom configuration."]
     pub fn bar_chart_grouped_with(
         &mut self,
         groups: &[BarGroup],
@@ -699,36 +661,12 @@ impl Context {
         center_text(&out, width)
     }
 
-    /// Render a stacked bar chart with custom configuration.
-    ///
-    /// Each group's bars are stacked on top of each other rather than placed
-    /// side-by-side.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// use slt::{Bar, BarGroup, Color};
-    /// let groups = vec![
-    ///     BarGroup::new("2023", vec![
-    ///         Bar::new("Rev", 100.0).color(Color::Cyan),
-    ///         Bar::new("Cost", 60.0).color(Color::Red),
-    ///     ]),
-    ///     BarGroup::new("2024", vec![
-    ///         Bar::new("Rev", 140.0).color(Color::Cyan),
-    ///         Bar::new("Cost", 80.0).color(Color::Red),
-    ///     ]),
-    /// ];
-    /// ui.bar_chart_stacked(&groups, 20);
-    /// # });
-    /// ```
+    #[doc = " Render a stacked bar chart with custom configuration."]
     pub fn bar_chart_stacked(&mut self, groups: &[BarGroup], max_height: u32) -> Response {
         self.bar_chart_stacked_with(groups, |_| {}, max_height)
     }
 
-    /// Render a stacked bar chart with custom configuration.
-    ///
-    /// Uses [`BarChartConfig`] for bar width, gap, and max value settings.
+    #[doc = " Render a stacked bar chart with custom configuration."]
     pub fn bar_chart_stacked_with(
         &mut self,
         groups: &[BarGroup],
@@ -748,7 +686,6 @@ impl Context {
         config.bar_width(3).bar_gap(1);
         configure(&mut config);
 
-        // Find max stacked total
         let max_total: f64 = groups
             .iter()
             .map(|g| bounded_positive_sum(g.bars.iter().map(|bar| bar.value)))
@@ -785,7 +722,6 @@ impl Context {
                 group_name: None,
             }));
 
-        // Compute stacked units per group
         struct StackedSegment {
             units: usize,
             color: Color,
@@ -808,7 +744,6 @@ impl Context {
             })
             .collect();
 
-        // Render rows top to bottom
         for row in (0..chart_height).rev() {
             self.skip_interaction_slot();
             self.commands
@@ -833,7 +768,6 @@ impl Context {
             let row_base = row * 8;
 
             for (_label, segs) in &stacked_groups {
-                // Find which segment covers this row
                 let mut accumulated = 0usize;
                 let mut cell_char = ' ';
                 let mut cell_color = self.theme.bg;
@@ -843,23 +777,19 @@ impl Context {
                     let seg_top = accumulated + seg.units;
 
                     if seg_top <= row_base {
-                        // Segment is entirely below this row
                         accumulated = seg_top;
                         continue;
                     }
 
                     if seg_bottom >= row_base + 8 {
-                        // Segment is entirely above this row
                         break;
                     }
 
-                    // This segment covers (part of) this row
                     let local_bottom = seg_bottom.saturating_sub(row_base);
                     let local_top = (seg_top - row_base).min(8);
                     let fill = local_top - local_bottom;
 
                     if local_bottom == 0 {
-                        // This segment starts from the bottom of the cell
                         cell_char = if fill >= 8 {
                             '█'
                         } else {
@@ -867,7 +797,6 @@ impl Context {
                         };
                         cell_color = seg.color;
                     } else {
-                        // This segment starts partway up — just use full block
                         cell_char = '█';
                         cell_color = seg.color;
                     }
@@ -883,7 +812,6 @@ impl Context {
             self.rollback.last_text_idx = None;
         }
 
-        // Labels row
         self.skip_interaction_slot();
         self.commands
             .push(Command::BeginContainer(BeginContainerArgs {

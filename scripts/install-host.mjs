@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-// Install only t3oxide's files. Never install/update/start T3, Node, SSH, or a VPN.
 import { readFile, writeFile, mkdir, mkdtemp, rename, symlink, lstat, rm, open } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
@@ -36,8 +35,6 @@ async function main() {
   const configDirectory = dirname(configFile);
   await mkdir(configDirectory, { recursive: true, mode: 0o700 });
   requireThat(privateOwner(await lstat(configDirectory)) && (await lstat(configDirectory)).isDirectory(), 'Host configuration directory must be private and not a symlink.');
-  // Serialize installers without guessing that an older or paused owner is dead.
-  // An interrupted lock is retained for explicit host-local recovery.
   let lock;
   try { lock = await open(join(configDirectory, '.install-lock'), 'wx', 0o600); }
   catch (error) {
@@ -96,7 +93,6 @@ async function main() {
       await rename(releaseStage, release); releaseStage = null; newRelease = release;
     }
     await symlink(release, link); linkOwned = true;
-    // Detect non-installer writers too; a changed config must be reviewed again.
     const latest = await statOrNull(configFile);
     requireThat(original ? latest?.isFile() && (await readFile(configFile)).equals(original) : !latest, 'Host configuration changed during installation; retry after reviewing it.');
     await rename(staged, configFile); stagedOwned = false; configPublished = true;

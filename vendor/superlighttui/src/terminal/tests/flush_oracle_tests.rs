@@ -1,12 +1,5 @@
-//! Differential tests: the span-skipping flush (#486) must emit exactly the
-//! bytes of the pre-#486 per-cell compare, which is kept below as a
-//! reference copy without the per-row skip.
-
 use super::*;
 
-/// The SGR writer before #495, built on crossterm `queue!` commands and
-/// `write!` formatting. `push_style` / `push_style_delta` and the flush must
-/// stay byte-identical to it.
 mod old_writer {
     use super::*;
 
@@ -82,9 +75,6 @@ mod old_writer {
         if added.contains(Modifiers::OVERLINE) {
             queue!(w, SetAttribute(Attribute::OverLined))?;
         }
-        // Underline style and color use raw escapes: crossterm 0.29 cannot
-        // express the `CSI 4:Nm` subparameters or the `SGR 58`/`59` underline
-        // color reliably (its discriminants collide on these terminals).
         if new.modifiers.contains(Modifiers::UNDERLINE)
             && (old.underline_style != new.underline_style
                 || (added.contains(Modifiers::UNDERLINE)
@@ -98,11 +88,6 @@ mod old_writer {
         Ok(())
     }
 
-    /// Emit the raw `SGR 58` underline-color sequence (or `SGR 59` to reset).
-    ///
-    /// `None` resets the underline color to the foreground (`\x1b[59m`). Otherwise
-    /// the color is downsampled to the terminal's depth: true-color emits
-    /// `\x1b[58:2::r:g:bm`, while indexed/named colors emit `\x1b[58:5:im`.
     fn emit_underline_color(
         w: &mut impl Write,
         color: Option<Color>,
@@ -114,8 +99,6 @@ mod old_writer {
                 Color::Reset => write!(w, "\x1b[59m"),
                 Color::Rgb(r, g, b) => write!(w, "\x1b[58:2::{r}:{g}:{b}m"),
                 Color::Indexed(i) => write!(w, "\x1b[58:5:{i}m"),
-                // Named colors have no direct SGR-58 form; resolve them to their
-                // RGB equivalent and emit a true-color underline sequence.
                 named => {
                     let (r, g, b) = named.to_rgb();
                     write!(w, "\x1b[58:2::{r}:{g}:{b}m")
@@ -210,13 +193,6 @@ mod old_writer {
     }
 }
 
-/// Reference copy of `flush_buffer_diff_rows` before #486, minus its row
-/// hash skip: every cell of every row is compared and normalized. It shares
-/// one rule added with #486: a leading cell whose continuation cells changed
-/// is redrawn, the single SGR reset per frame site from #489, and the #441
-/// emoji-cluster repositioning plus #449 conservative repositioning. It still
-/// writes through crossterm `queue!` and the [`old_writer`] SGR encoder, so the
-/// differential test also proves the #495 hand-rolled writer byte-identical.
 #[expect(
     clippy::too_many_arguments,
     reason = "mirrors the production flush_buffer_diff_rows signature"
@@ -235,31 +211,12 @@ fn reference_flush_rows(
     forced_rows: &[u32],
     width_policy: WidthPolicy,
 ) -> io::Result<()> {
-    // Run-coalescing: consecutive changed cells in the same row that share
-    // `Style` + `hyperlink` + contiguous x-coordinates are emitted as a single
-    // `Print(run)` after one cursor move and one style delta. This cuts the
-    // number of `queue!` calls on a full redraw from O(cells) to
-    // O(style-change boundaries), which is the dominant stdout write cost.
-    //
-    // A run is broken whenever:
-    //   * style, hyperlink, or row changes,
-    //   * the next cell is not at the expected next column (gap from skipped
-    //     cells — unchanged, empty wide-char trailer, or end of row),
-    //   * end-of-row (always flushed before descending to the next row).
     let mut last_style = Style::new();
     let mut first_style = true;
     let mut active_link: Option<&str> = None;
     let mut has_updates = false;
-    // Where we believe the cursor currently sits — lets us skip a redundant
-    // `MoveTo` when a new run starts exactly where the previous one ended
-    // (e.g. split only by a style change on otherwise contiguous columns).
     let mut last_cursor: Option<(u32, u32)> = None;
 
-    // Active run state. `run_next_col` is the column the next cell must
-    // occupy to extend the run; `run_open` guards the rest of the fields.
-    // `run_buf` is hoisted to a caller-owned, reused buffer (issue #269): its
-    // backing allocation persists across frames so the hot flush loop performs
-    // no per-frame `String` allocation. Start clean but keep capacity.
     run_buf.clear();
     let mut run_abs_y: u32 = 0;
     let mut run_style: Style = Style::new();
@@ -267,10 +224,6 @@ fn reference_flush_rows(
     let mut run_next_col: u32 = 0;
     let mut run_open = false;
 
-    // Helper: flush the currently open run, if any. Emits a single `Print`
-    // for the entire accumulated buffer; positioning, style, and OSC 8 were
-    // already written when the run opened. Updates `last_cursor` to reflect
-    // where the cursor ends up after the Print.
     macro_rules! flush_run {
         ($stdout:expr) => {
             if run_open {
@@ -288,8 +241,6 @@ fn reference_flush_rows(
             let cell = current.get(x, y);
             let prev = previous.get(x, y);
             let symbol = cell.normalized_symbol();
-            // Shared rule (#486): a leading cell whose continuation cells
-            // changed is redrawn.
             let mut unchanged = !force_row && cell == prev;
             let mut next = x + 1;
             while unchanged && next < current.area.right() && current.get(next, y).is_continuation()
@@ -298,16 +249,11 @@ fn reference_flush_rows(
                 next += 1;
             }
             if unchanged || symbol.is_empty() {
-                // Gap — any open run on this row must be flushed.
                 flush_run!(stdout);
                 continue;
             }
 
             let abs_y = row_offset + y;
-            // Defense-in-depth: `Cell::hyperlink` is a public field that can
-            // be written directly. `set_string_linked` pre-sanitizes, but a
-            // direct write could still smuggle control bytes into the OSC 8
-            // payload. Validate here before flushing to stdout.
             let cell_link = cell
                 .hyperlink
                 .as_deref()
@@ -316,7 +262,6 @@ fn reference_flush_rows(
             let char_width = UnicodeWidthStr::width(symbol.as_str()).max(1) as u32;
             let uncertain = char_width > 1 && width_uncertain_cluster(&symbol);
 
-            // Decide whether this cell extends the open run or starts a new one.
             let extends = !uncertain
                 && run_open
                 && run_abs_y == abs_y
@@ -327,9 +272,6 @@ fn reference_flush_rows(
             if !extends {
                 flush_run!(stdout);
 
-                // Begin a new run. Emit positioning + style + OSC 8 header now
-                // (before the Print bytes) so the resulting stream is a valid
-                // SGR sequence exactly matching the per-cell flush.
                 has_updates = true;
 
                 if active_link.is_some() && active_link != cell_link {
@@ -359,10 +301,6 @@ fn reference_flush_rows(
 
                 if cell_link != active_link {
                     if let Some(url) = cell_link {
-                        // Emit the OSC 8 open in three borrowed `Print`s instead
-                        // of `format!`ing a throwaway `String` per link-state
-                        // change (issue #269). The byte stream is identical to
-                        // `"\x1b]8;;{url}\x1b\\"`.
                         queue!(stdout, Print("\x1b]8;;"))?;
                         queue!(stdout, Print(url))?;
                         queue!(stdout, Print("\x1b\\"))?;
@@ -389,9 +327,6 @@ fn reference_flush_rows(
                 run_link = cell_link;
             }
 
-            // Append the cell's grapheme cluster (possibly multi-char when it
-            // carries combining marks). Wide chars advance by their column
-            // width so subsequent cells line up.
             run_buf.push_str(&symbol);
             run_next_col = x + char_width;
             if width_policy.reposition_after(&symbol) {
@@ -400,7 +335,6 @@ fn reference_flush_rows(
             }
         }
 
-        // End of row: flush whatever is buffered before moving to the next row.
         flush_run!(stdout);
     }
 
@@ -427,7 +361,6 @@ mod differential {
         Fill(u32, u32, u32, u32, u8),
         Dim,
         DimAround(u32, u32, u32, u32),
-        /// Direct public mutation through `get_mut` (recorded in the spans).
         RawSymbol(u32, u32, String),
         RawLink(u32, u32, String),
         Clip(u32, u32, u32, u32),
@@ -509,8 +442,6 @@ mod differential {
         }
     }
 
-    /// A frame as the run loop produces it: earlier content, a reset (span
-    /// refill or full refill depending on the fill), then this frame's ops.
     fn frame(area: Rect, before: &[Op], fill: u8, ops: &[Op]) -> Buffer {
         let mut buf = Buffer::empty(area);
         for op in before {
@@ -560,7 +491,6 @@ mod differential {
                 String::from_utf8_lossy(&reference)
             );
 
-            // `Buffer::diff` must agree with an exhaustive per-cell compare.
             let expected: Vec<(u32, u32)> = (area.y..area.bottom())
                 .flat_map(|y| (area.x..area.right()).map(move |x| (x, y)))
                 .filter(|&(x, y)| current.get(x, y) != previous.get(x, y))
@@ -604,7 +534,6 @@ mod differential {
         assert!(text.contains("abc"), "{text:?}");
         assert!(text.contains("世"), "{text:?}");
 
-        // Identical rows are skipped, but forced rows are re-emitted.
         let mut same = Vec::new();
         flush_buffer_diff_rows(
             &mut same,
@@ -719,8 +648,6 @@ mod writer_equivalence {
 
         #[test]
         fn move_to_matches_crossterm(x in 0u32..70_000, y in 0u32..70_000) {
-            // crossterm adds one in u16 arithmetic, so its encoding is only
-            // defined below u16::MAX; both clamp the input with `sat_u16`.
             prop_assume!(x < u32::from(u16::MAX) && y < u32::from(u16::MAX));
             let mut expected = Vec::new();
             queue!(expected, cursor::MoveTo(sat_u16(x), sat_u16(y))).unwrap();

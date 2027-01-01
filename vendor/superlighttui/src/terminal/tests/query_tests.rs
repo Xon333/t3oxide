@@ -1,5 +1,3 @@
-//! Terminal query I/O, reply parsing and OSC helper tests.
-
 use super::*;
 
 #[test]
@@ -17,8 +15,6 @@ fn cell_size_reply_completes_at_t_not_timeout() {
     assert!(!cell_size_reply_complete(b"\x1b[6;16;8"));
 }
 
-/// Feed `bytes` to a channel from a helper thread after `delay`, then run
-/// [`collect_reply`] against it with the given budget and predicate.
 fn collect_with_feed(
     bytes: &'static [u8],
     delay: Duration,
@@ -33,10 +29,6 @@ fn collect_with_feed(
                 return;
             }
         }
-        // Keep the sender alive past the collector's budget: the real
-        // pump thread only drops its sender on stdin EOF, so dropping it
-        // here right after the payload would disconnect the channel and
-        // end the wait early, masking deadline behavior.
         std::thread::sleep(Duration::from_secs(3));
     });
     let start = Instant::now();
@@ -100,8 +92,6 @@ fn collect_reply_osc_st_terminator_completes_early() {
 
 #[test]
 fn collect_reply_silence_returns_empty_at_deadline() {
-    // The silent-host case that used to deadlock startup: no bytes ever
-    // arrive. The collector must give up at the deadline, not block.
     let budget = Duration::from_millis(150);
     let (out, elapsed) =
         collect_with_feed(b"", Duration::from_secs(5), budget, &mut osc_reply_complete);
@@ -128,9 +118,6 @@ fn collect_reply_da_drains_two_replies() {
 
 #[test]
 fn collect_reply_da_lone_reply_returns_partial_at_deadline() {
-    // A terminal that answers DA1 but ignores DA2: the collector waits out
-    // the budget, then hands back the partial reply for best-effort parse
-    // (pre-pump behavior, preserved).
     let budget = Duration::from_millis(150);
     let (out, elapsed) = collect_with_feed(
         b"\x1b[?62;4c",
@@ -272,7 +259,6 @@ fn parse_da1_without_4_leaves_sixel_false() {
 #[cfg(feature = "crossterm")]
 #[test]
 fn parse_da1_ignores_da2_segment_in_same_string() {
-    // DA1 (no `4`) followed by DA2 — DA2 must not be mistaken for DA1.
     let mut caps = Capabilities::default();
     parse_da1("\x1b[?62;1c\x1b[>0;276;0c", &mut caps);
     assert!(!caps.sixel);
@@ -282,7 +268,6 @@ fn parse_da1_ignores_da2_segment_in_same_string() {
 #[test]
 fn parse_da2_no_panic_on_garbage() {
     let mut caps = Capabilities::default();
-    // Must not panic and must not set kitty_graphics on an unknown id.
     parse_da2("\x1b[>99;1;0c", &mut caps);
     assert!(!caps.kitty_graphics);
     parse_da2("not a da2 reply", &mut caps);
@@ -293,7 +278,6 @@ fn parse_da2_no_panic_on_garbage() {
 #[test]
 fn parse_da2_shared_id_does_not_set_kitty_graphics() {
     let mut caps = Capabilities::default();
-    // Kitty reports DA2 primary id 41.
     parse_da2("\x1b[>41;4000;0c", &mut caps);
     assert!(!caps.kitty_graphics);
 }
@@ -318,13 +302,10 @@ fn parse_kitty_graphics_ack_ok_sets_flag() {
 #[test]
 fn parse_kitty_graphics_ack_error_or_wrong_id_leaves_flag() {
     let mut caps = Capabilities::default();
-    // Error status must not flag support.
     parse_kitty_graphics_ack("\x1b_Gi=31;ENOENT:bad\x1b\\", &mut caps);
     assert!(!caps.kitty_graphics);
-    // A different image id is not our query.
     parse_kitty_graphics_ack("\x1b_Gi=99;OK\x1b\\", &mut caps);
     assert!(!caps.kitty_graphics);
-    // No APC at all.
     parse_kitty_graphics_ack("garbage", &mut caps);
     assert!(!caps.kitty_graphics);
 }
@@ -332,8 +313,6 @@ fn parse_kitty_graphics_ack_error_or_wrong_id_leaves_flag() {
 #[cfg(feature = "crossterm")]
 #[test]
 fn parse_decrpm_sync_output_recognized_states_are_supported() {
-    // Ps = 1 (set), 2 (reset), 3 (perm set), 4 (perm reset) all mean the
-    // mode is recognized → supported.
     assert_eq!(parse_decrpm_sync_output("\x1b[?2026;1$y"), Some(true));
     assert_eq!(parse_decrpm_sync_output("\x1b[?2026;2$y"), Some(true));
     assert_eq!(parse_decrpm_sync_output("\x1b[?2026;3$y"), Some(true));
@@ -343,29 +322,20 @@ fn parse_decrpm_sync_output_recognized_states_are_supported() {
 #[cfg(feature = "crossterm")]
 #[test]
 fn parse_decrpm_sync_output_ps0_is_unsupported() {
-    // Ps = 0 → mode not recognized.
     assert_eq!(parse_decrpm_sync_output("\x1b[?2026;0$y"), Some(false));
 }
 
 #[cfg(feature = "crossterm")]
 #[test]
 fn parse_decrpm_sync_output_garbage_is_none() {
-    // No DECRPM reply for mode 2026 in the string → inconclusive.
     assert_eq!(parse_decrpm_sync_output("not a decrpm reply"), None);
-    // A reply for a *different* mode must not match.
     assert_eq!(parse_decrpm_sync_output("\x1b[?2004;1$y"), None);
-    // Truncated reply (missing `$y` terminator) → None, not a panic.
     assert_eq!(parse_decrpm_sync_output("\x1b[?2026;1"), None);
-    // Non-numeric Ps → None.
     assert_eq!(parse_decrpm_sync_output("\x1b[?2026;x$y"), None);
 }
 
 #[test]
 fn sync_output_gate_defaults_to_emit() {
-    // With the probe never having run (the unit-test process never enters a
-    // real terminal session), the resolution stays `Unknown`, so the gate
-    // must keep emitting BSU/ESU — preserving the historic always-emit
-    // behavior on headless / non-answering hosts.
     assert!(should_emit_synchronized_update());
 }
 
@@ -373,7 +343,6 @@ fn sync_output_gate_defaults_to_emit() {
 #[test]
 fn parse_xtgettcap_tc_sets_truecolor() {
     let mut caps = Capabilities::default();
-    // DCS 1 + r 5463 (=Tc) ST → truecolor present.
     parse_xtgettcap_truecolor("\x1bP1+r5463=\x1b\\", &mut caps);
     assert!(caps.truecolor);
 }
@@ -382,10 +351,8 @@ fn parse_xtgettcap_tc_sets_truecolor() {
 #[test]
 fn parse_xtgettcap_invalid_leaves_truecolor_false() {
     let mut caps = Capabilities::default();
-    // DCS 0 + r (capability NOT present) must not set the flag.
     parse_xtgettcap_truecolor("\x1bP0+r5463\x1b\\", &mut caps);
     assert!(!caps.truecolor);
-    // Wrong capname hex must not match.
     parse_xtgettcap_truecolor("\x1bP1+r1234=\x1b\\", &mut caps);
     assert!(!caps.truecolor);
 }

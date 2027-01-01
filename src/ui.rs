@@ -1,5 +1,3 @@
-//! Frame data shared by the controller and SLT terminal.
-
 use std::sync::Arc;
 use time::OffsetDateTime;
 
@@ -52,7 +50,6 @@ pub struct EnvironmentStatus {
     pub online: bool,
 }
 
-/// A read-only queue row, keyed by its native URL or source-qualified schedule ID.
 #[derive(Clone, Debug)]
 pub(crate) struct QueueRow {
     pub key: String,
@@ -69,7 +66,6 @@ pub(crate) struct PullRequestRow {
     pub ci: Option<crate::github_queue::CiStatus>,
 }
 
-/// A schedule row and its next runnable occurrence, if known.
 #[derive(Clone, Debug)]
 pub(crate) struct ScheduleRow {
     pub row: QueueRow,
@@ -91,7 +87,6 @@ pub(crate) struct DashboardQueue {
     pub schedules_status: String,
 }
 
-/// Stable source shared by conversation tabs and actual human requests.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Source {
     pub profile: usize,
@@ -160,7 +155,6 @@ pub struct NativeCard {
     pub summary: String,
     pub source: String,
     pub run: String,
-    /// Present only for a supported offer on this exact live conversation.
     pub request_id: Option<String>,
 }
 
@@ -186,7 +180,6 @@ pub struct ModalItem {
     pub checked: bool,
 }
 
-/// Measurements from SLT's last completed frame, in scroll-content rows.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TranscriptLayout {
     pub items: Vec<(String, usize, usize)>,

@@ -1,22 +1,16 @@
-//! In-frame async task API (`Context::spawn` / `Context::poll`), feature-gated
-//! behind `async`. See issues #234, #334, and #343.
-
 use std::any::Any;
 use std::marker::PhantomData;
 use std::sync::mpsc::{Receiver, Sender};
 use std::task::Waker;
 
-/// Terminal outcome of an in-frame task.
-///
-/// `Pending` is represented by `None` from the polling API; every value of
-/// this enum is terminal and delivered at most once.
+#[doc = " Terminal outcome of an in-frame task."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskOutcome<T> {
-    /// The future returned normally.
+    #[doc = " The future returned normally."]
     Completed(T),
-    /// The task was explicitly cancelled.
+    #[doc = " The task was explicitly cancelled."]
     Cancelled,
-    /// The future panicked. The payload is normalized into a message.
+    #[doc = " The future panicked. The payload is normalized into a message."]
     Panicked(String),
 }
 
@@ -40,10 +34,7 @@ struct TaskJoin {
     discard_outcome: bool,
 }
 
-/// Opaque handle returned by [`Context::spawn`](crate::Context::spawn).
-///
-/// Store the handle and pass it to [`Context::poll`](crate::Context::poll) on
-/// subsequent frames. Dropping it cancels the task and discards its outcome.
+#[doc = " Opaque handle returned by [`Context::spawn`](crate::Context::spawn)."]
 #[must_use = "dropping a TaskHandle cancels the spawned task; store it to poll the result"]
 pub struct TaskHandle<T> {
     pub(crate) id: u64,
@@ -68,10 +59,7 @@ impl<T> TaskHandle<T> {
         self.id
     }
 
-    /// Request cancellation while keeping the terminal outcome observable.
-    ///
-    /// This method is idempotent. Continue polling the handle to observe
-    /// [`TaskOutcome::Cancelled`] once the runtime acknowledges the abort.
+    #[doc = " Request cancellation while keeping the terminal outcome observable."]
     pub fn cancel(&mut self) {
         if self.cancellation_requested {
             return;
@@ -112,9 +100,6 @@ impl<T> Drop for TaskHandle<T> {
     }
 }
 
-/// Per-session async task registry, round-tripped through [`Context`] each
-/// frame. Worker tasks are supervised so all normal, cancelled, and panicked
-/// exits produce a terminal message and release their join entry.
 #[derive(Default)]
 pub(crate) struct AsyncTasks {
     runtime: Option<tokio::runtime::Handle>,
@@ -125,7 +110,6 @@ pub(crate) struct AsyncTasks {
     result_rx: Option<Receiver<ResultMsg>>,
     cancel_tx: Option<Sender<CancelMsg>>,
     cancel_rx: Option<Receiver<CancelMsg>>,
-    /// Wakes the owning render dispatcher on task completion or cancellation.
     wake: Option<Waker>,
 }
 
@@ -144,8 +128,6 @@ impl AsyncTasks {
         self.runtime = Some(handle);
     }
 
-    /// Install the coalescing wake primitive used by the owning render loop.
-    /// Task completion and handle cancellation each issue one notification.
     pub(crate) fn set_waker(&mut self, wake: Waker) {
         self.wake = Some(wake);
     }
@@ -182,8 +164,6 @@ impl AsyncTasks {
             self.cancel_tx = Some(tx);
             self.cancel_rx = Some(rx);
         }
-        // A task may migrate threads between polls. Scope panic handling to
-        // each poll rather than keeping thread-local state across an await.
         let worker = runtime.spawn(async move {
             let mut future = std::pin::pin!(fut);
             std::future::poll_fn(|cx| crate::with_recoverable_panics(|| future.as_mut().poll(cx)))

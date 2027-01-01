@@ -1,6 +1,3 @@
-//! Status and summary display widgets: breadcrumb, accordion, definition
-//! list, divider text, key hints, stat trends and empty states.
-
 use super::*;
 
 mod builders;
@@ -8,47 +5,13 @@ mod builders;
 pub use builders::{Badge, Help, Stat};
 
 impl Context {
-    /// Begin building a breadcrumb navigation bar with the default separator
-    /// (` › `).
-    ///
-    /// Returns a [`Breadcrumb`] builder that auto-renders on `Drop`. Chain
-    /// `.separator(s)` for a custom separator and `.color(c)` for a custom
-    /// link color. Call `.show()` to render and obtain a
-    /// [`BreadcrumbResponse`] carrying `clicked_segment` and `Deref<Response>`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// // simple
-    /// ui.breadcrumb(&["Home", "Settings", "Profile"]);
-    ///
-    /// // with custom separator + color, capturing the response
-    /// let r = ui
-    ///     .breadcrumb(&["Home", "src", "lib.rs"])
-    ///     .separator(" > ")
-    ///     .show();
-    /// if let Some(i) = r.clicked_segment {
-    ///     // navigate to segment `i`
-    /// }
-    /// # });
-    /// ```
+    #[doc = " Begin building a breadcrumb navigation bar with the default separator"]
+    #[doc = " (` › `)."]
     pub fn breadcrumb<'a>(&'a mut self, segments: &'a [&'a str]) -> Breadcrumb<'a> {
         Breadcrumb::new(self, segments)
     }
 
-    /// Collapsible section that toggles on click, Enter, or Space.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # let mut open = true;
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.accordion("Advanced", &mut open, |ui| {
-    ///     ui.text("Expert settings");
-    /// });
-    /// # });
-    /// ```
+    #[doc = " Collapsible section that toggles on click, Enter, or Space."]
     pub fn accordion(
         &mut self,
         title: &str,
@@ -90,21 +53,7 @@ impl Context {
         response
     }
 
-    /// Render a key-value definition list with aligned columns.
-    ///
-    /// Keys are right-padded to the widest key so the value column lines up.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.definition_list(&[
-    ///     ("Name", "SuperLightTUI"),
-    ///     ("Version", "0.21.1"),
-    ///     ("License", "MIT"),
-    /// ]);
-    /// # });
-    /// ```
+    #[doc = " Render a key-value definition list with aligned columns."]
     pub fn definition_list(&mut self, items: &[(&str, &str)]) -> Response {
         let max_key_width = items
             .iter()
@@ -130,24 +79,10 @@ impl Context {
         Response::none()
     }
 
-    /// Render a horizontal divider with a centered text label.
-    ///
-    /// The label is padded with one space on each side and centered between
-    /// two `─` separator runs spanning the available width.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.divider_text("Settings");
-    /// # });
-    /// ```
+    #[doc = " Render a horizontal divider with a centered text label."]
     pub fn divider_text(&mut self, label: &str) -> Response {
         let w = self.width();
         let label_len = crate::width::unicode_width(label) as u32;
-        // Reserve `label_len + 2` for the label and its single-space padding on
-        // each side, then split the remaining width evenly. On odd widths the
-        // right separator is one cell longer (no asymmetry that's visible).
         let total_separator = w.saturating_sub(label_len + 2);
         let left_len = total_separator / 2;
         let right_len = total_separator - left_len;
@@ -167,58 +102,20 @@ impl Context {
         Response::none()
     }
 
-    /// Render a keyboard shortcut hint with reversed styling.
-    ///
-    /// Returns a [`Response`] carrying real `hovered` / `right_clicked` state
-    /// for the hint's rect, so callers can attach `.on_hover(...)` tooltips.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.line(|ui| {
-    ///     ui.text("Quit: ");
-    ///     let r = ui.key_hint("Ctrl+Q");
-    ///     if r.hovered { /* attach a tooltip */ }
-    /// });
-    /// # });
-    /// ```
+    #[doc = " Render a keyboard shortcut hint with reversed styling."]
     pub fn key_hint(&mut self, key: &str) -> Response {
         let theme = self.theme;
         let mut key_text = String::with_capacity(key.len() + 2);
         key_text.push(' ');
         key_text.push_str(key);
         key_text.push(' ');
-        // Reserve the interaction slot *before* the text so the marker
-        // attaches to the hint's rect.
         let response = self.interaction();
         self.text(key_text).reversed().fg(theme.text_dim);
 
         response
     }
 
-    /// Render a stat pair with an up/down trend arrow.
-    ///
-    /// The arrow color follows the theme: `success` for [`Trend::Up`],
-    /// `error` for [`Trend::Down`].
-    ///
-    /// Returns a [`Response`] carrying real `hovered` / `clicked` /
-    /// `right_clicked` state for the stat's column rect, so callers can attach
-    /// `.on_hover(...)` tooltips.
-    ///
-    /// [`Trend::Up`]: crate::widgets::Trend::Up
-    /// [`Trend::Down`]: crate::widgets::Trend::Down
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::widgets::Trend;
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// let r = ui.stat_trend("MRR", "$24.5k", Trend::Up);
-    /// if r.hovered { /* attach a tooltip */ }
-    /// ui.stat_trend("Churn", "1.8%", Trend::Down);
-    /// # });
-    /// ```
+    #[doc = " Render a stat pair with an up/down trend arrow."]
     pub fn stat_trend(
         &mut self,
         label: &str,
@@ -242,25 +139,7 @@ impl Context {
         })
     }
 
-    /// Render a centered empty-state placeholder.
-    ///
-    /// Title is rendered prominently; description is dimmed below. Both are
-    /// centered horizontally and vertically inside the available space.
-    ///
-    /// Returns a [`Response`] carrying real `hovered` / `clicked` /
-    /// `right_clicked` state for the placeholder rect, so callers can attach
-    /// `.on_hover(...)` tooltips.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # let items: Vec<&str> = vec![];
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// if items.is_empty() {
-    ///     ui.empty_state("No items yet", "Press 'a' to add one");
-    /// }
-    /// # });
-    /// ```
+    #[doc = " Render a centered empty-state placeholder."]
     pub fn empty_state(&mut self, title: &str, description: &str) -> Response {
         self.container().center().col(|ui| {
             ui.text(title).align(Align::Center);
@@ -268,28 +147,7 @@ impl Context {
         })
     }
 
-    /// Render a centered empty-state placeholder with an action button.
-    ///
-    /// Returns a [`Response`] whose `clicked` field is `true` on the frame
-    /// the action button is activated. The response also carries
-    /// real `hovered` / `right_clicked` state (and the laid-out `rect`) for the
-    /// placeholder area, so callers can attach `.on_hover(...)` tooltips. The
-    /// `clicked` / `changed` fields still track the action button specifically,
-    /// not the whole placeholder.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # let items: Vec<&str> = vec![];
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// if items.is_empty() {
-    ///     let r = ui.empty_state_action("No items yet", "Get started", "Add first item");
-    ///     if r.clicked {
-    ///         // open create flow
-    ///     }
-    /// }
-    /// # });
-    /// ```
+    #[doc = " Render a centered empty-state placeholder with an action button."]
     pub fn empty_state_action(
         &mut self,
         title: &str,
@@ -297,8 +155,6 @@ impl Context {
         action_label: &str,
     ) -> Response {
         let mut clicked = false;
-        // The container response carries hover / right-click / rect for the
-        // whole placeholder area; `clicked` still tracks the action button.
         let mut response = self.container().center().col(|ui| {
             ui.text(title).align(Align::Center);
             ui.text(description).dim().align(Align::Center);
@@ -313,15 +169,7 @@ impl Context {
     }
 }
 
-/// Breadcrumb navigation bar builder. Auto-renders on `Drop`.
-///
-/// Constructed via [`Context::breadcrumb`]. Chain `.separator(s)` to override
-/// the default ` › ` separator and `.color(c)` to override the link color.
-/// Drop the value to render without capturing a response, or call
-/// [`Self::show`] to render and obtain a [`BreadcrumbResponse`].
-///
-/// `Drop` is intentional: `ui.breadcrumb(&["Home", "src"]).separator(" > ");`
-/// is the idiomatic form when the response isn't needed.
+#[doc = " Breadcrumb navigation bar builder. Auto-renders on `Drop`."]
 pub struct Breadcrumb<'a> {
     ctx: Option<&'a mut Context>,
     segments: &'a [&'a str],
@@ -343,23 +191,21 @@ impl<'a> Breadcrumb<'a> {
         }
     }
 
-    /// Set the separator string between segments (default: ` › `).
+    #[doc = " Set the separator string between segments (default: ` › `)."]
     pub fn separator(mut self, sep: &'a str) -> Self {
         self.separator = sep;
         self
     }
 
-    /// Override the link (clickable segment) color. Defaults to `theme.primary`.
+    #[doc = " Override the link (clickable segment) color. Defaults to `theme.primary`."]
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color);
         self
     }
 
-    /// Render now and return the [`BreadcrumbResponse`].
+    #[doc = " Render now and return the [`BreadcrumbResponse`]."]
     pub fn show(mut self) -> BreadcrumbResponse {
         let Some(ctx) = self.ctx.take() else {
-            // `show` consumes the builder, so safe code cannot reach this
-            // branch. Stay defensive if the internal invariant changes.
             return BreadcrumbResponse::default();
         };
         render_breadcrumb(ctx, self.segments, self.separator, self.color)

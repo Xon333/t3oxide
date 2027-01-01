@@ -49,7 +49,6 @@ test('host installer includes additive modules, preserves journals/config, and i
   const first = JSON.parse((await install()).stdout);
   assert.equal(first.writesEnabled, false);
   const release = await realpath(join(f.base, 'current'));
-  // macOS canonicalizes /tmp to /private/tmp.
   assert.ok(release.startsWith(join(await realpath(home), '.local/share/t3oxide/releases/')));
   assert.deepEqual((await readdir(release)).sort(), ['NOTICE', 'activity.mjs', 'core.mjs', 'journal.mjs', 'main.mjs', 'models.mjs', 'native.mjs', 'navigation.mjs', 't3.mjs', 'tool-output.mjs', 'transcript-cards.mjs', 'wire.mjs']);
   for (const file of ['core.mjs', 'wire.mjs', 'journal.mjs', 'models.mjs', 'navigation.mjs', 'activity.mjs', 'native.mjs', 't3.mjs', 'main.mjs', 'tool-output.mjs', 'transcript-cards.mjs']) {
@@ -62,7 +61,6 @@ test('host installer includes additive modules, preserves journals/config, and i
   assert.equal(probe.result.features.activityInspection, true);
   assert.deepEqual(JSON.parse(await readFile(f.configFile, 'utf8')), config);
   assert.equal(await readFile(join(journal, 'existing-receipt.json'), 'utf8'), 'PRESERVE');
-  // A paused older installer may own this historical staging path.
   await writeFile(join(dir, 'host.json.new'), 'PRESERVE-STAGING', { mode: 0o600 });
   const second = JSON.parse((await install()).stdout);
   assert.equal(second.adapterRevision, first.adapterRevision);

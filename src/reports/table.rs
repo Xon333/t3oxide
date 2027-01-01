@@ -1,4 +1,3 @@
-//! Pane-width table layout shared by transcripts and reports.
 use super::inline::Flow;
 use super::{Context, Event, LinkContext, Options, Parser, Style, Tag, TagEnd};
 
@@ -65,7 +64,6 @@ impl Table {
                 align,
             };
         }
-        // If even short words would wrap into slivers, show one labelled field per line.
         let readable = widths.iter().map(|w| (*w).min(8)).sum::<usize>() + columns * 3 + 1;
         if links || readable > width as usize {
             return Self::Records(flows(width.saturating_sub(1).max(1)));

@@ -1,5 +1,3 @@
-//! Mutation names shared by the controller, companion transport, and saved journal.
-
 use std::fmt;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

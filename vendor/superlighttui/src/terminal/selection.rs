@@ -1,37 +1,32 @@
-//! Built-in mouse text selection: region tracking across scroll views and
-//! the highlight overlay.
-
 use super::*;
 
 #[derive(Default)]
 pub(crate) struct SelectionState {
-    /// Selection start. Screen cells, or content cells (`screen_y + offset`)
-    /// when `region` is set.
+    #[doc = " Selection start. Screen cells, or content cells (`screen_y + offset`)"]
+    #[doc = " when `region` is set."]
     pub anchor: Option<(u32, u32)>,
-    /// Latest pointer position in screen cells.
+    #[doc = " Latest pointer position in screen cells."]
     pub current: Option<(u32, u32)>,
     pub widget_rect: Option<Rect>,
     pub active: bool,
-    /// A widget consumed the press of the current gesture (#438): the
-    /// selection stays idle until the matching release, even when later drag
-    /// events leave the widget and are not consumed individually.
+    #[doc = " A widget consumed the press of the current gesture (#438): the"]
+    #[doc = " selection stays idle until the matching release, even when later drag"]
+    #[doc = " events leave the widget and are not consumed individually."]
     pub captured: bool,
-    /// `ScrollState` identity of the scroll region the selection started in
-    /// (#445). The selection is then kept in content coordinates so it stays
-    /// attached to its text while the region scrolls.
+    #[doc = " `ScrollState` identity of the scroll region the selection started in"]
+    #[doc = " (#445). The selection is then kept in content coordinates so it stays"]
+    #[doc = " attached to its text while the region scrolls."]
     pub region: Option<u64>,
-    /// The left button is held for the current selection gesture.
+    #[doc = " The left button is held for the current selection gesture."]
     pub holding: bool,
-    /// Selection end frozen in content coordinates on release (#445).
+    #[doc = " Selection end frozen in content coordinates on release (#445)."]
     pub current_content: Option<(u32, u32)>,
 }
 
-/// Scroll-region geometry the selection projects through (#445).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ScrollView<'a> {
     geometry: Option<&'a crate::layout::GeometryFeedback>,
     rects: &'a [Rect],
-    /// Screen height in rows; `0` when unknown.
     screen_height: u32,
 }
 
@@ -48,7 +43,6 @@ impl<'a> ScrollView<'a> {
         }
     }
 
-    /// Visible screen rect and current offset of the region bound to `id`.
     fn find(&self, id: u64) -> Option<(Rect, u32)> {
         let geometry = self.geometry?;
         let index = *geometry.scroll_by_id.get(&id)?;
@@ -57,7 +51,6 @@ impl<'a> ScrollView<'a> {
         (!rect.is_empty()).then_some((rect, scroll.offset))
     }
 
-    /// Innermost vertical, `ScrollState`-bound region containing `(x, y)`.
     fn region_at(&self, x: u32, y: u32) -> Option<(u64, Rect, u32)> {
         let geometry = self.geometry?;
         geometry
@@ -72,24 +65,16 @@ impl<'a> ScrollView<'a> {
     }
 }
 
-/// What the selection tracker decided for this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct SelectionFrame {
-    /// A selection ended this frame and should be copied.
+    #[doc = " A selection ended this frame and should be copied."]
     pub should_copy: bool,
-    /// Edge auto-scroll request for the next frame: region id and direction
-    /// (`-1` up, `1` down) while a selection drag holds the pointer on or
-    /// beyond the region's top or bottom row (#445).
+    #[doc = " Edge auto-scroll request for the next frame: region id and direction"]
+    #[doc = " (`-1` up, `1` down) while a selection drag holds the pointer on or"]
+    #[doc = " beyond the region's top or bottom row (#445)."]
     pub autoscroll: Option<(u64, i8)>,
 }
 
-/// Feed this frame's left-button events to the built-in text selection.
-///
-/// Events a widget consumed never start or extend a selection (#438), and a
-/// consumed press keeps the tracker idle for the whole gesture. With
-/// `enabled == false` (`RunConfig::text_selection(false)`) the tracker is off
-/// and any selection is cleared. Returns whether the frame ended a selection
-/// that should be copied.
 pub(crate) fn track_selection(
     selection: &mut SelectionState,
     events: &[crate::event::Event],
@@ -109,9 +94,6 @@ pub(crate) fn track_selection(
     for (i, event) in events.iter().enumerate() {
         let mouse = match event {
             Event::FocusLost | Event::Resize(_, _) => {
-                // The release will never arrive: stop extending (and edge
-                // scrolling) but keep what was selected, like the pointer
-                // capture does.
                 selection.end_hold(view);
                 selection.captured = false;
                 continue;
@@ -120,7 +102,6 @@ pub(crate) fn track_selection(
             _ => continue,
         };
         if matches!(mouse.kind, MouseKind::Moved) {
-            // Motion without a held button: the release was lost.
             selection.end_hold(view);
             selection.captured = false;
             continue;
@@ -129,7 +110,6 @@ pub(crate) fn track_selection(
         match mouse.kind {
             MouseKind::Down(MouseButton::Left) => {
                 if taken {
-                    // A widget owns this gesture: drop any stale selection.
                     selection.clear();
                     selection.captured = true;
                 } else {
@@ -158,16 +138,11 @@ pub(crate) fn track_selection(
 }
 
 impl SelectionState {
-    /// Record a left-mouse-down anchor point and identify the widget
-    /// rect under the cursor; resets the active flag so a single click
-    /// without drag clears any prior selection. Screen-space only (tests).
     #[cfg(test)]
     pub(crate) fn mouse_down(&mut self, x: u32, y: u32, hit_map: &[(Rect, Rect)]) {
         self.mouse_down_in(x, y, hit_map, ScrollView::default());
     }
 
-    /// `mouse_down` that anchors in content coordinates when the press lands
-    /// inside a scroll region (#445).
     pub(crate) fn mouse_down_in(
         &mut self,
         x: u32,
@@ -190,7 +165,6 @@ impl SelectionState {
         }
     }
 
-    /// `mouse_drag` for a selection that may live in a scroll region.
     pub(crate) fn mouse_drag_in(
         &mut self,
         x: u32,
@@ -211,22 +185,16 @@ impl SelectionState {
         };
         self.widget_rect = Some(rect);
         let point = content_point((x, y), rect, offset);
-        // The end sticks to the content under the pointer at the drag event,
-        // so wheel scrolling mid-gesture does not drag the selection along.
         self.current_content = Some(point);
         if point.0.abs_diff(anchor.0) > 1 || point.1 != anchor.1 {
             self.active = true;
         }
     }
 
-    /// End the gesture; a region selection freezes its end in content
-    /// coordinates so later scrolling does not move it (#445).
     pub(crate) fn mouse_up(&mut self, view: ScrollView<'_>) {
         self.end_hold(view);
     }
 
-    /// The button is no longer held: freeze a region selection's end in
-    /// content coordinates and stop edge auto-scrolling.
     fn end_hold(&mut self, view: ScrollView<'_>) {
         if !self.holding {
             return;
@@ -239,13 +207,6 @@ impl SelectionState {
         self.holding = false;
     }
 
-    /// Edge auto-scroll direction for the held pointer, if any.
-    ///
-    /// A pointer above or below the region always scrolls it. The region's
-    /// own top or bottom row only counts when the region touches that screen
-    /// edge (there is no row outside it to move to) and the selection already
-    /// extends past the anchor in that direction, so selecting a word on the
-    /// edge row does not scroll.
     fn at_edge(&self, rect: Rect, offset: u32, screen_height: u32) -> Option<i8> {
         if !self.holding {
             return None;
@@ -270,9 +231,6 @@ impl SelectionState {
         }
     }
 
-    /// Selection end of a region selection in content cells: follows the
-    /// pointer through auto-scroll at the edges, otherwise the content under
-    /// the pointer at its last drag.
     fn region_end(&self, rect: Rect, offset: u32, screen_height: u32) -> (u32, u32) {
         let screen = self.current.unwrap_or_default();
         if self.at_edge(rect, offset, screen_height).is_some() {
@@ -282,7 +240,6 @@ impl SelectionState {
             .unwrap_or_else(|| content_point(screen, rect, offset))
     }
 
-    /// Edge auto-scroll request while a region selection is being dragged.
     fn autoscroll_request(&self, view: ScrollView<'_>) -> Option<(u64, i8)> {
         if !self.holding || !self.active {
             return None;
@@ -293,9 +250,6 @@ impl SelectionState {
             .map(|direction| (region, direction))
     }
 
-    /// Resolve the selection for drawing or copying: `(start, end)` in the
-    /// coordinates of `rect` rows shifted by `offset` (content cells for a
-    /// region selection, screen cells otherwise).
     fn resolve(&self, view: ScrollView<'_>) -> Option<Resolved> {
         if !self.active {
             return None;
@@ -323,10 +277,6 @@ impl SelectionState {
         })
     }
 
-    /// Update the current cursor position for an in-progress selection.
-    /// Marks the selection active once the cursor has moved more than one
-    /// cell horizontally or any cell vertically. Re-resolves the owning
-    /// widget rect if the cursor has left the original widget.
     pub(crate) fn mouse_drag(&mut self, x: u32, y: u32, hit_map: &[(Rect, Rect)]) {
         if let Some(anchor) = self.anchor {
             self.current = Some((x, y));
@@ -341,7 +291,6 @@ impl SelectionState {
         }
     }
 
-    /// Reset the selection back to the empty default state.
     pub(crate) fn clear(&mut self) {
         *self = Self::default();
     }
@@ -401,23 +350,18 @@ pub(crate) fn normalize_selection(
     }
 }
 
-/// A resolved selection: endpoints and the rows they are drawn in.
 struct Resolved {
     start: (u32, u32),
     end: (u32, u32),
     rect: Rect,
-    /// Added to a screen row of `rect` to get the selection's row space.
     offset: u32,
 }
 
-/// Map a screen point into a region's content cells, clamping the row to the
-/// region so a pointer above or below it selects up to the visible edge.
 fn content_point((x, y): (u32, u32), rect: Rect, offset: u32) -> (u32, u32) {
     let y = y.clamp(rect.y, rect.bottom().saturating_sub(1).max(rect.y));
     (x, y.saturating_add(offset))
 }
 
-/// Screen-space overlay without scroll-region projection (tests).
 #[cfg(test)]
 pub(crate) fn apply_selection_overlay(
     buffer: &mut Buffer,
@@ -427,9 +371,6 @@ pub(crate) fn apply_selection_overlay(
     apply_selection_overlay_in(buffer, sel, content_map, ScrollView::default());
 }
 
-/// Draw the selection highlight. A region selection is re-projected through
-/// the region's current offset, so it follows its text when the region
-/// scrolls; rows scrolled out of view are not drawn but stay selected.
 pub(crate) fn apply_selection_overlay_in(
     buffer: &mut Buffer,
     sel: &SelectionState,
@@ -472,7 +413,6 @@ pub(crate) fn apply_selection_overlay_in(
     }
 }
 
-/// Screen-space extraction without scroll-region projection (tests).
 #[cfg(test)]
 pub(crate) fn extract_selection_text(
     buffer: &Buffer,
@@ -482,11 +422,6 @@ pub(crate) fn extract_selection_text(
     extract_selection_text_in(buffer, sel, content_map, ScrollView::default())
 }
 
-/// Copy the selected text from the current screen buffer.
-///
-/// Only the part of a region selection that is visible this frame can be
-/// copied: rows scrolled out of view are not retained, so a selection that
-/// extends past the viewport copies its visible portion.
 pub(crate) fn extract_selection_text_in(
     buffer: &Buffer,
     sel: &SelectionState,
@@ -533,8 +468,6 @@ pub(crate) fn extract_selection_text_in(
                 line.push_str(sym);
             }
         }
-        // Trim trailing spaces in place: `trim_end().to_string()` would
-        // allocate a second `String` and immediately drop the original.
         let trimmed_len = line.trim_end().len();
         line.truncate(trimmed_len);
         lines.push(line);
@@ -562,15 +495,10 @@ mod tests {
 
     #[test]
     fn extract_selection_text_trims_trailing_spaces_in_place() {
-        // Verifies the in-place truncate path matches the previous
-        // `trim_end().to_string()` behavior: lines lose trailing spaces and
-        // empty trailing lines are dropped.
         let area = Rect::new(0, 0, 10, 3);
         let mut buf = Buffer::empty(area);
         buf.set_string(0, 0, "hello", Style::new());
-        // row 1: "hi" then 8 trailing spaces (default cells are blanks).
         buf.set_string(0, 1, "hi", Style::new());
-        // row 2 left blank → must be dropped after pop loop.
 
         let sel = make_state((0, 0), (9, 2), area);
         let out = extract_selection_text(&buf, &sel, &[]);
@@ -579,8 +507,6 @@ mod tests {
 
     #[test]
     fn extract_selection_text_preserves_multibyte_content() {
-        // truncate(len) operates on UTF-8 byte indices; trim_end() returns a
-        // byte-aligned slice, so this must hold for CJK and emoji.
         let area = Rect::new(0, 0, 6, 1);
         let mut buf = Buffer::empty(area);
         buf.set_string(0, 0, "世界", Style::new());

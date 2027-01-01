@@ -1,5 +1,3 @@
-//! Unit and property tests for unified-diff parsing.
-
 use super::*;
 use proptest::prelude::*;
 
@@ -323,7 +321,6 @@ fn malformed_input_returns_errors() {
         (DiffParseErrorKind::UnexpectedLine, 3)
     );
 
-    // More removed lines than the header announced.
     let e = parse_err("@@ -1 +1,2 @@\n-a\n-b\n+c\n");
     assert_eq!(
         (e.kind(), e.line()),
@@ -406,10 +403,7 @@ fn split_rows_align_removed_and_added_runs() {
     );
 }
 
-// ── proptest: model -> to_unified -> parse round trip ─────────────────────
-
 fn arb_text() -> impl Strategy<Value = String> {
-    // Anything except line breaks — including diff markers and tabs.
     proptest::string::string_regex("[ -~\t가-힣é]{0,12}").unwrap()
 }
 
@@ -562,7 +556,6 @@ proptest! {
     )) {
         let input = lines.join("\n");
         if let Ok(mut diff) = DiffState::from_unified(&input) {
-            // Row building must cope with whatever the parser accepted.
             diff.ensure_rows(false);
             diff.ensure_rows(true);
             let _ = diff.to_unified();

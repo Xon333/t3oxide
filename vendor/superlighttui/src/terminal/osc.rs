@@ -1,22 +1,19 @@
-//! OSC helpers: color-scheme detection (OSC 11), clipboard (OSC 52) and base64.
-
 use super::*;
 
-/// Detected terminal color scheme from OSC 11.
+#[doc = " Detected terminal color scheme from OSC 11."]
 #[non_exhaustive]
 #[cfg(feature = "crossterm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ColorScheme {
-    /// Dark background detected.
+    #[doc = " Dark background detected."]
     Dark,
-    /// Light background detected.
+    #[doc = " Light background detected."]
     Light,
-    /// Could not determine the scheme.
+    #[doc = " Could not determine the scheme."]
     Unknown,
 }
 
-/// Read an OSC-style reply (BEL- or ST-terminated), hard-bounded by `timeout`.
 #[cfg(feature = "crossterm")]
 pub(super) fn read_osc_response(
     request: &str,
@@ -33,9 +30,9 @@ pub(super) fn read_osc_response(
     })
 }
 
-/// Query the terminal's background color via OSC 11 and return the detected scheme.
-/// Returns `Unknown` after the native input reader has started; raw queries
-/// cannot safely take over crossterm's private partial-input state.
+#[doc = " Query the terminal's background color via OSC 11 and return the detected scheme."]
+#[doc = " Returns `Unknown` after the native input reader has started; raw queries"]
+#[doc = " cannot safely take over crossterm's private partial-input state."]
 #[cfg(feature = "crossterm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
 pub fn detect_color_scheme() -> ColorScheme {
@@ -122,15 +119,12 @@ pub(crate) fn base64_encode(input: &[u8]) -> String {
     out
 }
 
-/// Write a bare `OSC 52` clipboard sequence (no multiplexer wrapping, no
-/// size cap) and flush.
 #[cfg(test)]
 pub(crate) fn copy_to_clipboard(w: &mut impl Write, text: &str) -> io::Result<()> {
     w.write_all(&osc52_sequence(text, None, false))?;
     w.flush()
 }
 
-/// Clipboard delivery options taken from [`crate::RunConfig`] (issue #446).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ClipboardOptions {
     pub(crate) passthrough: bool,
@@ -146,12 +140,8 @@ impl Default for ClipboardOptions {
     }
 }
 
-/// GNU screen truncates string sequences; chunk the passthrough payload.
 pub(super) const SCREEN_DCS_CHUNK: usize = 76;
 
-/// Encode `text` as an `OSC 52` clipboard write, wrapped for multiplexer
-/// passthrough when `passthrough` is set and a tmux / screen session is
-/// detected. zellij and direct terminals always receive the bare sequence.
 pub(super) fn osc52_sequence(
     text: &str,
     multiplexer: Option<MultiplexerKind>,
@@ -160,7 +150,6 @@ pub(super) fn osc52_sequence(
     let encoded = base64_encode(text.as_bytes());
     match (passthrough, multiplexer) {
         (true, Some(MultiplexerKind::Tmux)) => {
-            // `ESC P tmux; <inner, every ESC doubled> ESC \`
             let inner = format!("\x1b]52;c;{encoded}\x1b\\");
             let mut out = Vec::with_capacity(inner.len() + 12);
             out.extend_from_slice(b"\x1bPtmux;");
@@ -174,7 +163,6 @@ pub(super) fn osc52_sequence(
             out
         }
         (true, Some(MultiplexerKind::Screen)) => {
-            // The inner OSC must end in BEL: an inner ST would close the DCS.
             let inner = format!("\x1b]52;c;{encoded}\x07");
             let mut out = Vec::with_capacity(inner.len() + inner.len() / 16 + 8);
             for chunk in inner.as_bytes().chunks(SCREEN_DCS_CHUNK) {
@@ -188,8 +176,6 @@ pub(super) fn osc52_sequence(
     }
 }
 
-/// Write one clipboard payload and report the outcome instead of failing the
-/// frame (issue #446). Payloads over `options.max_bytes` are not written.
 pub(super) fn write_clipboard(
     w: &mut impl Write,
     text: &str,
@@ -228,27 +214,7 @@ fn parse_osc52_response(response: &str) -> Option<String> {
     base64_decode(encoded)
 }
 
-/// Read clipboard contents via an OSC 52 terminal query.
-///
-/// Writes the OSC 52 read request (`ESC ] 52 ; c ; ? BEL`) to stdout, then
-/// blocks reading the terminal's reply from stdin for up to ~200 ms. Returns
-/// the decoded clipboard text, or `None` if the terminal does not answer, the
-/// reply is empty, or it cannot be decoded. Many terminals disable OSC 52 reads
-/// by default for security, in which case this always returns `None`.
-///
-/// # Note
-///
-/// This standalone fallback is only valid **before any native event reader**
-/// has touched stdin. SLT permanently disables raw queries once its native
-/// event polling or cursor query starts, returning `None` without writing a
-/// request. Draining ready events is insufficient: crossterm can still own a
-/// partial UTF-8, key or paste sequence. Direct calls to external crossterm
-/// input APIs cannot be tracked by SLT; callers must not invoke this function
-/// after those calls or concurrently with another input reader.
-///
-/// Startup probes preserve interleaved input for SLT's event adapter. For
-/// clipboard reads inside a running application, use an OS clipboard API.
-/// Clipboard writing is unaffected because it never reads stdin.
+#[doc = " Read clipboard contents via an OSC 52 terminal query."]
 #[cfg(feature = "crossterm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
 pub fn read_clipboard() -> Option<String> {

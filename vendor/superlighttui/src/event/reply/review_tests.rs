@@ -1,6 +1,3 @@
-//! Regression tests for terminal-reply parsing interleaved with paste and
-//! key input.
-
 use super::*;
 
 #[test]
@@ -105,10 +102,6 @@ fn review_pty_child() {
                 ..
             })
         )));
-        // This checks mapping parity, not native burst liveness. Crossterm's
-        // Linux mio source can stall with unread bytes after a 1024-byte read
-        // (upstream PR #1057). Acknowledge complete batches before sending
-        // more input; retain every event and the original timeout/assertion.
         let mut native = Vec::with_capacity(count);
         while native.len() < count {
             marker(&format!("FUNCTIONAL_NATIVE_{}", native.len() / 64));
@@ -129,13 +122,10 @@ fn review_pty_child() {
             for _ in 0..256 {
                 assert_eq!(read().unwrap(), key(KeyCode::Char('x'), KeyModifiers::NONE));
             }
-            // The remaining 'a' must actually be buffered by crossterm.
             assert!(
                 crate::terminal::read_pending_input(Duration::from_millis(5), |_| true).is_empty()
             );
         } else {
-            // A complete sentinel lets native poll return while the suffix
-            // of the same read remains in its private partial parser.
             assert!(poll(Duration::from_secs(2)).unwrap());
             assert_eq!(read().unwrap(), key(KeyCode::Char('x'), KeyModifiers::NONE));
             assert!(

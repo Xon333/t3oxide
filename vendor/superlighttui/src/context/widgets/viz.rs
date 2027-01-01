@@ -1,12 +1,3 @@
-//! Visualization family — bar charts, sparklines, line / area / scatter
-//! charts, histograms, candlesticks, heatmaps, treemaps, canvases and QR
-//! codes.
-//!
-//! Layer 3 widgets that render dense numeric or geometric data. Most
-//! draw via the chart kernel ([`crate::chart`]) or the buffer-level
-//! drawing primitives in `super::container`. Bar data types live in
-//! `context/bars.rs`; [`TreemapItem`] lives in `viz/heat_tree.rs`.
-
 use super::*;
 
 mod bars;

@@ -1,5 +1,3 @@
-//! Issue #466: chunking and highlight-cache tests for [`CodeEditorState`].
-
 use super::*;
 
 fn lines(text: &str) -> Vec<String> {
@@ -10,7 +8,6 @@ fn lines(text: &str) -> Vec<String> {
 fn chunks_split_before_unindented_lines_after_a_blank() {
     let doc = lines("fn a() {\n    1;\n}\n\nfn b() {\n    2;\n}\n\nfn c() {\n    3;\n}");
     assert_eq!(chunk_ranges(&doc, 0..doc.len()), vec![0..4, 4..8, 8..11]);
-    // The chunking of a row does not depend on the requested window.
     assert_eq!(chunk_ranges(&doc, 5..6), vec![4..8]);
     assert_eq!(chunk_ranges(&doc, 3..9), vec![0..4, 4..8, 8..11]);
     assert_eq!(
@@ -22,8 +19,6 @@ fn chunks_split_before_unindented_lines_after_a_blank() {
 #[test]
 fn indented_lines_and_closers_do_not_start_chunks() {
     let doc = lines("impl A {\n    fn a() {}\n\n    fn b() {}\n}\n\n}\nx");
-    // `    fn b` is indented and `}` is a closer, so only row 0 starts one
-    // until `x` (which follows `}`, not a blank line).
     assert_eq!(chunk_ranges(&doc, 0..doc.len()), vec![0..doc.len()]);
 }
 
@@ -47,7 +42,6 @@ fn long_runs_without_boundaries_are_capped() {
     for chunk in &chunks {
         assert!(chunk.len() <= MAX_CHUNK_LINES, "{chunk:?} exceeds the cap");
     }
-    // Forced splits prefer the line after a blank line.
     assert!(is_blank(&text[chunks[1].start - 1]));
 }
 
@@ -64,7 +58,6 @@ fn indent_dedent_respect_tab_width_and_hard_tabs() {
     ta.set_selection((0, 0), (1, 1));
     cfg.indent(&mut ta);
     assert_eq!(ta.value(), "  a\n  b");
-    // Selection anchored at column 0 stays there; the cursor shifts.
     assert_eq!(ta.selection(), Some((0, 0)..(1, 3)));
     cfg.dedent(&mut ta);
     assert_eq!(ta.value(), "a\nb");
@@ -174,8 +167,6 @@ mod highlighted {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(64))]
 
-        /// Random edits: the cached spans of the visible window always
-        /// equal a from-scratch highlight of the same window.
         #[test]
         fn cached_spans_equal_a_fresh_highlight(
             edits in prop::collection::vec(edit_strategy(), 1..24),
@@ -192,7 +183,6 @@ mod highlighted {
                 let mut fresh = HighlightCache::default();
                 fresh.prepare(&doc, window.clone(), Some("rust"), &theme);
                 prop_assert_eq!(spans_of(&cache, window.clone()), spans_of(&fresh, window.clone()));
-                // And each chunk equals highlighting its text directly.
                 for range in chunk_ranges(&doc, window.clone()) {
                     let code = doc[range.clone()].join("\n");
                     let direct = crate::syntax::highlight_lines(&code, "rust", &theme)
@@ -212,25 +202,21 @@ mod highlighted {
         let chunks = chunk_ranges(&doc, 0..doc.len()).len() as u64;
         assert_eq!(cache.stats.runs, chunks);
 
-        // Edit the `struct P` chunk: one miss, the rest hit.
         doc[9].push_str(" // y");
         let before = cache.stats;
         cache.prepare(&doc, 0..doc.len(), Some("rust"), &theme);
         assert_eq!(cache.stats.runs - before.runs, 1);
         assert_eq!(cache.stats.hits - before.hits, chunks - 1);
 
-        // A theme change invalidates everything.
         let before = cache.stats;
         cache.prepare(&doc, 0..doc.len(), Some("rust"), &Theme::light());
         assert_eq!(cache.stats.runs - before.runs, chunks);
 
-        // Many distinct edits never grow the cache past the cap + window.
         for i in 0..200 {
             doc[9] = format!("    x: i32, // {i}");
             cache.prepare(&doc, 8..11, Some("rust"), &theme);
         }
         assert!(cache.cached_chunks() <= MAX_CACHED_CHUNKS + 1);
-        // Unsupported language: plain text.
         cache.prepare(&doc, 0..doc.len(), Some("nope"), &theme);
         assert!(cache.line_spans(0).is_none());
     }

@@ -1,69 +1,28 @@
-//! Collections family state — list, file picker, table, paginator, tree,
-//! directory tree and calendar.
-//!
-//! Rendered by `context/widgets/collections.rs`.
-
 use super::*;
 
-/// State for a selectable list widget.
-///
-/// Pass a mutable reference to `Context::list` each frame. Up/Down arrow
-/// keys (and `k`/`j`) move the selection when the widget is focused.
+#[doc = " State for a selectable list widget."]
 #[derive(Debug, Clone, Default)]
 pub struct ListState {
-    /// The list items as display strings.
     items: Vec<String>,
-    /// Index of the currently selected item in the filtered **view**.
-    ///
-    /// This is not an index into [`items`](ListState::items): with a filter
-    /// active, `remove_item(list.selected)` removes a different item. Use
-    /// [`selected_index`](ListState::selected_index) (data index),
-    /// [`selected_view_index`](ListState::selected_view_index),
-    /// [`set_selected_index`](ListState::set_selected_index) and
-    /// [`remove_selected`](ListState::remove_selected) instead.
+    #[doc = " Index of the currently selected item in the filtered **view**."]
     #[deprecated(
         since = "0.26.0",
         note = "view index, not a data index; use selected_index() / selected_view_index() / set_selected_index()"
     )]
     pub selected: usize,
-    /// Case-insensitive substring filter applied to list items.
     filter: String,
-    /// Top *item* index of the visible viewport for `list` and
-    /// `virtual_list`. Defaults to `0` and is clamped each frame so the
-    /// selection stays inside the viewport without forcing the cursor to the
-    /// bottom row. For the uniform
-    /// fixed-height path this equals the top row; with per-item heights set
-    /// (see [`set_item_heights`](ListState::set_item_heights)) the cumulative
-    /// row offset is tracked separately in `viewport_row_offset`.
     pub(crate) viewport_offset: usize,
-    /// Cumulative top-row offset of the visible viewport for
-    /// `virtual_list_variable`. Tracks the total row height of the items above
-    /// `viewport_offset` so row-accurate scrolling and edge clipping work when
-    /// per-item heights are present. Equals `viewport_offset` only when every
-    /// item is one row tall.
     pub(crate) viewport_row_offset: usize,
-    /// Optional per-item row heights (each clamped to `>= 1`). When present,
-    /// [`Context::virtual_list_variable`](crate::Context::virtual_list_variable)
-    /// uses them to compute a row-accurate visible range; when `None` the
-    /// uniform one-row-per-item model is used.
     item_heights: Option<Vec<u32>>,
-    /// Cached prefix sum of `item_heights`, rebuilt lazily when `heights_dirty`.
-    /// `row_prefix[i]` is the total number of rows occupied by items `0..i`, so
-    /// `row_prefix.len() == view_indices.len() + 1` after `ensure_row_prefix`.
     row_prefix: Vec<u32>,
-    /// Dirty flag gating `row_prefix` rebuilds; set whenever items or heights
-    /// change so a stale prefix sum is never consumed.
     heights_dirty: bool,
     view_indices: Vec<usize>,
-    /// Lowercase cache parallel to `items`, rebuilt only on `set_items` / `new`.
-    /// Mirrors the `row_search_cache` pattern in `TableState`.
     item_search_cache: Vec<String>,
     filter_tokens: Vec<String>,
 }
 
 impl ListState {
-    /// Create a list with the given items. The first item is selected initially.
-    // The struct literal initialises the deprecated `selected` storage (#455).
+    #[doc = " Create a list with the given items. The first item is selected initially."]
     #[expect(
         deprecated,
         reason = "crate-internal storage access to the deprecated public selected field (#455)"
@@ -87,37 +46,34 @@ impl ListState {
         }
     }
 
-    /// Replace the list items and rebuild the view index.
-    ///
-    /// Use this instead of assigning `items` directly to ensure the internal
-    /// filter/view state stays consistent.
+    #[doc = " Replace the list items and rebuild the view index."]
     pub fn set_items(&mut self, items: Vec<impl Into<String>>) {
         self.items = items.into_iter().map(Into::into).collect();
         self.rebuild_item_caches();
     }
 
-    /// Return all items in their underlying, unfiltered order.
+    #[doc = " Return all items in their underlying, unfiltered order."]
     pub fn items(&self) -> &[String] {
         &self.items
     }
 
-    /// Return the number of underlying items.
+    #[doc = " Return the number of underlying items."]
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
-    /// Return whether the underlying list is empty.
+    #[doc = " Return whether the underlying list is empty."]
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
     }
 
-    /// Return an item by underlying data index.
+    #[doc = " Return an item by underlying data index."]
     pub fn item(&self, index: usize) -> Option<&str> {
         self.items.get(index).map(String::as_str)
     }
 
-    /// Append an item, updating only its search cache and filtered-view entry.
-    /// New items have a height of one row when per-item heights are enabled.
+    #[doc = " Append an item, updating only its search cache and filtered-view entry."]
+    #[doc = " New items have a height of one row when per-item heights are enabled."]
     pub fn push_item(&mut self, item: impl Into<String>) {
         let item = item.into();
         let cached = item.to_lowercase();
@@ -148,7 +104,7 @@ impl ListState {
             .min(self.view_indices.len().saturating_sub(1));
     }
 
-    /// Insert an item at a data index. Returns `false` when out of bounds.
+    #[doc = " Insert an item at a data index. Returns `false` when out of bounds."]
     pub fn insert_item(&mut self, index: usize, item: impl Into<String>) -> bool {
         if index > self.items.len() {
             return false;
@@ -165,7 +121,7 @@ impl ListState {
         true
     }
 
-    /// Remove and return an item by data index.
+    #[doc = " Remove and return an item by data index."]
     pub fn remove_item(&mut self, index: usize) -> Option<String> {
         if index >= self.items.len() {
             return None;
@@ -185,59 +141,25 @@ impl ListState {
         Some(item)
     }
 
-    /// Remove all items and reset cache-coupled selection and viewport state.
+    #[doc = " Remove all items and reset cache-coupled selection and viewport state."]
     pub fn clear_items(&mut self) {
         self.items.clear();
         self.rebuild_item_caches();
     }
 
-    /// Return the active filter text.
+    #[doc = " Return the active filter text."]
     pub fn filter(&self) -> &str {
         &self.filter
     }
 
-    /// Provide a per-item row height (each clamped to `>= 1`) and return `self`.
-    ///
-    /// Enables variable-height virtualization via
-    /// [`Context::virtual_list_variable`](crate::Context::virtual_list_variable),
-    /// the chat/feed bubble use case where each item occupies a different
-    /// number of rows. Each entry corresponds to the item at the same index;
-    /// missing entries fall back to a height of `1`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::widgets::ListState;
-    ///
-    /// let state = ListState::new(vec!["short", "a\nthree\nline bubble", "ok"])
-    ///     .with_item_heights(vec![1, 3, 1]);
-    /// # let _ = state;
-    /// ```
-    ///
-    /// Available since `0.21.0`.
+    #[doc = " Provide a per-item row height (each clamped to `>= 1`) and return `self`."]
     #[must_use]
     pub fn with_item_heights(mut self, heights: Vec<u32>) -> Self {
         self.set_item_heights(heights);
         self
     }
 
-    /// Set per-item row heights (each clamped to `>= 1`).
-    ///
-    /// Marks the cached prefix sum dirty so it is rebuilt on the next render.
-    /// Length should match [`items`](ListState::items); missing entries fall
-    /// back to a height of `1` and extra entries are ignored.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::widgets::ListState;
-    ///
-    /// let mut state = ListState::new(vec!["a", "b", "c"]);
-    /// state.set_item_heights(vec![2, 1, 4]);
-    /// # let _ = state;
-    /// ```
-    ///
-    /// Available since `0.21.0`.
+    #[doc = " Set per-item row heights (each clamped to `>= 1`)."]
     pub fn set_item_heights(&mut self, heights: Vec<u32>) {
         let mut heights: Vec<u32> = heights.into_iter().map(|h| h.max(1)).collect();
         heights.resize(self.items.len(), 1);
@@ -245,34 +167,16 @@ impl ListState {
         self.heights_dirty = true;
     }
 
-    /// Clear per-item heights, reverting to the uniform one-row-per-item model.
-    ///
-    /// After this call [`Context::virtual_list_variable`](crate::Context::virtual_list_variable)
-    /// behaves identically to [`Context::virtual_list`](crate::Context::virtual_list).
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::widgets::ListState;
-    ///
-    /// let mut state = ListState::new(vec!["a", "b"]).with_item_heights(vec![3, 2]);
-    /// state.clear_item_heights();
-    /// # let _ = state;
-    /// ```
-    ///
-    /// Available since `0.21.0`.
+    #[doc = " Clear per-item heights, reverting to the uniform one-row-per-item model."]
     pub fn clear_item_heights(&mut self) {
         self.item_heights = None;
         self.heights_dirty = true;
     }
 
-    /// Whether per-item heights are currently set.
     pub(crate) fn has_item_heights(&self) -> bool {
         self.item_heights.is_some()
     }
 
-    /// Height of item `idx` in rows (`1` when no per-item heights are set or the
-    /// index has no explicit height).
     pub(crate) fn item_height(&self, idx: usize) -> u32 {
         self.item_heights
             .as_ref()
@@ -280,10 +184,6 @@ impl ListState {
             .unwrap_or(1)
     }
 
-    /// Rebuild `row_prefix` if dirty. After this call `row_prefix[i]` is the
-    /// total number of rows occupied by filtered items `0..i`, and
-    /// `row_prefix.len() == view_indices.len() + 1`. Rebuild is `O(n)` and skipped
-    /// entirely when `heights_dirty` is `false`.
     pub(crate) fn ensure_row_prefix(&mut self) {
         if !self.heights_dirty && self.row_prefix.len() == self.view_indices.len() + 1 {
             return;
@@ -300,14 +200,13 @@ impl ListState {
         self.heights_dirty = false;
     }
 
-    /// Read-only access to the cached prefix sum (test/helper use).
     pub(crate) fn row_prefix(&self) -> &[u32] {
         &self.row_prefix
     }
 
-    /// Set the filter string. Multiple space-separated tokens are AND'd
-    /// together — all tokens must match across any cell in the same row.
-    /// Empty string disables filtering.
+    #[doc = " Set the filter string. Multiple space-separated tokens are AND'd"]
+    #[doc = " together — all tokens must match across any cell in the same row."]
+    #[doc = " Empty string disables filtering."]
     pub fn set_filter(&mut self, filter: impl Into<String>) {
         let filter = filter.into();
         if self.filter == filter {
@@ -322,76 +221,32 @@ impl ListState {
         self.rebuild_view();
     }
 
-    /// Returns indices of items visible after filtering.
+    #[doc = " Returns indices of items visible after filtering."]
     pub fn visible_indices(&self) -> &[usize] {
         &self.view_indices
     }
 
-    /// Get the currently selected item text, or `None` if the list is empty.
+    #[doc = " Get the currently selected item text, or `None` if the list is empty."]
     pub fn selected_item(&self) -> Option<&str> {
         let data_idx = *self.view_indices.get(self.view_cursor())?;
         self.items.get(data_idx).map(String::as_str)
     }
 
-    /// Data index (into [`items`](ListState::items)) of the selected item, or
-    /// `None` when the filtered view is empty.
-    ///
-    /// Equals `visible_indices()[selected_view_index()]`, so it is the index
-    /// to pass to [`remove_item`](ListState::remove_item),
-    /// [`item`](ListState::item) or [`move_item`](ListState::move_item).
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::ListState;
-    ///
-    /// let mut list = ListState::new(vec!["apple", "banana", "cherry"]);
-    /// list.set_filter("cherry");
-    /// assert_eq!(list.selected_view_index(), 0);
-    /// assert_eq!(list.selected_index(), Some(2));
-    /// ```
-    ///
-    /// Available since `0.26.0`.
+    #[doc = " Data index (into [`items`](ListState::items)) of the selected item, or"]
+    #[doc = " `None` when the filtered view is empty."]
     pub fn selected_index(&self) -> Option<usize> {
         self.view_indices.get(self.view_cursor()).copied()
     }
 
-    /// Position of the selected item in the filtered view (what the
-    /// deprecated `selected` field holds). `0` when the view is empty.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::ListState;
-    ///
-    /// let mut list = ListState::new(vec!["apple", "banana", "cherry"]);
-    /// assert!(list.set_selected_index(1));
-    /// list.set_filter("an");
-    /// assert_eq!(list.selected_view_index(), 0); // "banana" is the only row
-    /// ```
-    ///
-    /// Available since `0.26.0`.
+    #[doc = " Position of the selected item in the filtered view (what the"]
+    #[doc = " deprecated `selected` field holds). `0` when the view is empty."]
     pub fn selected_view_index(&self) -> usize {
         self.view_cursor()
     }
 
-    /// Select the item at position `view` of the filtered view (the write
-    /// counterpart of [`selected_view_index`](ListState::selected_view_index)).
-    /// Returns `false` (selection unchanged) when `view` is past the end.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::ListState;
-    ///
-    /// let mut list = ListState::new(vec!["apple", "banana", "cherry"]);
-    /// list.set_filter("an");
-    /// assert!(list.set_selected_view_index(0));
-    /// assert_eq!(list.selected_item(), Some("banana"));
-    /// assert!(!list.set_selected_view_index(1));
-    /// ```
-    ///
-    /// Available since `0.26.0`.
+    #[doc = " Select the item at position `view` of the filtered view (the write"]
+    #[doc = " counterpart of [`selected_view_index`](ListState::selected_view_index))."]
+    #[doc = " Returns `false` (selection unchanged) when `view` is past the end."]
     pub fn set_selected_view_index(&mut self, view: usize) -> bool {
         if view >= self.view_indices.len() {
             return false;
@@ -400,24 +255,9 @@ impl ListState {
         true
     }
 
-    /// Select the item at data index `data`. Returns `false` (selection
-    /// unchanged) when the index is out of range or hidden by the filter.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::ListState;
-    ///
-    /// let mut list = ListState::new(vec!["apple", "banana", "cherry"]);
-    /// list.set_filter("a");
-    /// assert!(list.set_selected_index(1));
-    /// assert_eq!(list.selected_item(), Some("banana"));
-    /// assert!(!list.set_selected_index(2)); // "cherry" is filtered out
-    /// ```
-    ///
-    /// Available since `0.26.0`.
+    #[doc = " Select the item at data index `data`. Returns `false` (selection"]
+    #[doc = " unchanged) when the index is out of range or hidden by the filter."]
     pub fn set_selected_index(&mut self, data: usize) -> bool {
-        // The filtered view keeps data order, so it is sorted ascending.
         match self.view_indices.binary_search(&data) {
             Ok(view) => {
                 *self.view_cursor_mut() = view;
@@ -427,32 +267,13 @@ impl ListState {
         }
     }
 
-    /// Remove and return the selected item — the one the user sees
-    /// highlighted — or `None` when the filtered view is empty.
-    ///
-    /// The selection stays at the same view position, so it moves to the next
-    /// visible item (or the new last one).
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::ListState;
-    ///
-    /// let mut list = ListState::new(vec!["apple", "banana", "cherry"]);
-    /// list.set_filter("cherry");
-    /// assert_eq!(list.remove_selected().as_deref(), Some("cherry"));
-    /// assert_eq!(list.items(), ["apple", "banana"]);
-    /// ```
-    ///
-    /// Available since `0.26.0`.
+    #[doc = " Remove and return the selected item — the one the user sees"]
+    #[doc = " highlighted — or `None` when the filtered view is empty."]
     pub fn remove_selected(&mut self) -> Option<String> {
         let data = self.selected_index()?;
         self.remove_item(data)
     }
 
-    /// Storage accessors for the deprecated public `selected` field (#455):
-    /// crate code reads and writes the view cursor through these so the
-    /// deprecation only reaches downstream direct field access.
     #[expect(
         deprecated,
         reason = "crate-internal storage access to the deprecated public selected field (#455)"
@@ -471,48 +292,25 @@ impl ListState {
         &mut self.selected
     }
 
-    /// Move the item at data index `from` to data index `to`, preserving
-    /// selection on the moved item.
-    ///
-    /// Indices address the underlying [`items`](ListState::items) vector (the
-    /// unfiltered order), not the filtered view. Out-of-range indices and a
-    /// no-op `from == to` move leave the list untouched and return `false`.
-    /// The parallel search cache and any per-item heights are kept in sync, and
-    /// the filtered view is rebuilt so `selected` continues to point at the item
-    /// that was moved when it remains visible.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::ListState;
-    ///
-    /// let mut state = ListState::new(vec!["a", "b", "c"]);
-    /// assert!(state.move_item(0, 2));
-    /// assert_eq!(state.selected_item(), Some("a"));
-    /// ```
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Move the item at data index `from` to data index `to`, preserving"]
+    #[doc = " selection on the moved item."]
     pub fn move_item(&mut self, from: usize, to: usize) -> bool {
         let len = self.items.len();
         if from >= len || to >= len || from == to {
             return false;
         }
 
-        // Remember which data index is currently selected so selection can
-        // follow the moved item (or stay on whatever item the user had).
         let selected_data = self.view_indices.get(self.view_cursor()).copied();
 
         let item = self.items.remove(from);
         self.items.insert(to, item);
 
-        // Keep the lowercase search cache aligned with `items`.
         if from < self.item_search_cache.len() {
             let cached = self.item_search_cache.remove(from);
             self.item_search_cache
                 .insert(to.min(self.item_search_cache.len()), cached);
         }
 
-        // Keep per-item heights aligned with `items` when present.
         if let Some(heights) = self.item_heights.as_mut() {
             let h = heights.remove(from);
             heights.insert(to, h);
@@ -521,10 +319,7 @@ impl ListState {
 
         self.rebuild_view();
 
-        // Re-point `selected` at the same data item if it is still visible.
         if let Some(data_idx) = selected_data {
-            // The moved item's data index is now `to`; anything that was
-            // `selected` shifts with the rotation, so re-derive from data idx.
             let new_data_idx = if data_idx == from {
                 to
             } else if from < to && data_idx > from && data_idx <= to {
@@ -583,19 +378,12 @@ impl ListState {
         self.heights_dirty = true;
         self.viewport_offset = self.viewport_offset.min(self.items.len().saturating_sub(1));
         self.rebuild_view();
-        // Bulk replacement (`set_items` / `clear_items`) is the only path that
-        // can shrink the list by orders of magnitude, so release index buffers
-        // sized for the old data here (#416). Filter changes keep capacity to
-        // avoid reallocating on every keystroke.
         release_excess_capacity(&mut self.view_indices);
-        // `heights_dirty` is set, so the prefix sum is rebuilt before any read.
         self.row_prefix.clear();
         release_excess_capacity(&mut self.row_prefix);
     }
 }
 
-/// Shrink `buf` when its capacity is far above its length, so a collection
-/// replaced by a much smaller one does not keep the old index buffers alive.
 fn release_excess_capacity<T>(buf: &mut Vec<T>) {
     const SLACK: usize = 64;
     if buf.capacity() > buf.len().saturating_mul(2).saturating_add(SLACK) {
@@ -603,34 +391,13 @@ fn release_excess_capacity<T>(buf: &mut Vec<T>) {
     }
 }
 
-/// Response from [`Context::list_reorderable`](crate::Context::list_reorderable).
-///
-/// Wraps the row-level [`Response`] (selection/hover/rect/focus) and additionally
-/// exposes the `(from, to)` data indices of an item that was reordered this frame
-/// via the keyboard. Implements `Deref<Target = Response>` so `r.changed`,
-/// `r.hovered`, `r.rect`, etc. work directly.
-///
-/// # Example
-///
-/// ```no_run
-/// # use slt::widgets::ListState;
-/// # let mut list = ListState::new(vec!["a", "b", "c"]);
-/// # slt::run(move |ui: &mut slt::Context| {
-/// let r = ui.list_reorderable(&mut list);
-/// if let Some((from, to)) = r.reordered {
-///     // persist the new order: item moved from `from` to `to`
-///     let _ = (from, to);
-/// }
-/// # });
-/// ```
-///
-/// Available since `0.21.1`.
+#[doc = " Response from [`Context::list_reorderable`](crate::Context::list_reorderable)."]
 #[derive(Debug, Clone, Default)]
 #[must_use = "ListResponse contains interaction state — check .reordered, .changed, or .hovered"]
 pub struct ListResponse {
-    /// The row-level interaction response (selection change, hover, rect, focus).
+    #[doc = " The row-level interaction response (selection change, hover, rect, focus)."]
     pub response: Response,
-    /// `(from, to)` data indices of the item moved this frame, if any.
+    #[doc = " `(from, to)` data indices of the item moved this frame, if any."]
     pub reordered: Option<(usize, usize)>,
 }
 
@@ -641,29 +408,29 @@ impl std::ops::Deref for ListResponse {
     }
 }
 
-/// Filesystem operation that failed during a file-picker scan.
+#[doc = " Filesystem operation that failed during a file-picker scan."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilePickerScanOperation {
-    /// Opening the root directory failed. No replacement listing is produced.
+    #[doc = " Opening the root directory failed. No replacement listing is produced."]
     ReadDirectory,
-    /// Reading one entry from an open directory failed. Other entries are kept.
+    #[doc = " Reading one entry from an open directory failed. Other entries are kept."]
     ReadEntry,
-    /// Inspecting an entry's file type failed. That entry is skipped.
+    #[doc = " Inspecting an entry's file type failed. That entry is skipped."]
     ReadFileType,
-    /// Reading file metadata failed. The entry is kept with an unknown size.
+    #[doc = " Reading file metadata failed. The entry is kept with an unknown size."]
     ReadMetadata,
 }
 
-/// A structured failure captured while scanning a file-picker directory.
+#[doc = " A structured failure captured while scanning a file-picker directory."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilePickerScanError {
-    /// Operation that failed.
+    #[doc = " Operation that failed."]
     pub operation: FilePickerScanOperation,
-    /// Path associated with the failure.
+    #[doc = " Path associated with the failure."]
     pub path: PathBuf,
-    /// Portable I/O error category.
+    #[doc = " Portable I/O error category."]
     pub kind: std::io::ErrorKind,
-    /// Original operating-system error message.
+    #[doc = " Original operating-system error message."]
     pub message: String,
 }
 
@@ -686,59 +453,57 @@ impl std::fmt::Display for FilePickerScanError {
 
 impl std::error::Error for FilePickerScanError {}
 
-/// Current freshness of a file-picker directory listing.
+#[doc = " Current freshness of a file-picker directory listing."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FilePickerScanStatus {
-    /// The directory has not been scanned yet.
+    #[doc = " The directory has not been scanned yet."]
     Pending,
-    /// The listing is complete and current.
+    #[doc = " The listing is complete and current."]
     Ready,
-    /// Configuration or the directory changed and the retained listing is stale.
+    #[doc = " Configuration or the directory changed and the retained listing is stale."]
     Stale,
-    /// The latest scan failed fully or partially.
+    #[doc = " The latest scan failed fully or partially."]
     Error,
 }
 
-/// State for a file picker widget.
-///
-/// Tracks the current directory listing, filtering options, and selected file.
+#[doc = " State for a file picker widget."]
 #[derive(Debug, Clone)]
 pub struct FilePickerState {
-    /// Current directory being browsed.
+    #[doc = " Current directory being browsed."]
     pub current_dir: PathBuf,
-    /// Visible entries in the current directory.
+    #[doc = " Visible entries in the current directory."]
     pub entries: Vec<FileEntry>,
-    /// Selected entry index in `entries`.
+    #[doc = " Selected entry index in `entries`."]
     pub selected: usize,
-    /// Currently selected file path, if any.
+    #[doc = " Currently selected file path, if any."]
     pub selected_file: Option<PathBuf>,
-    /// Whether dotfiles are included in the listing.
+    #[doc = " Whether dotfiles are included in the listing."]
     pub show_hidden: bool,
-    /// Allowed file extensions (lowercase, no leading dot).
+    #[doc = " Allowed file extensions (lowercase, no leading dot)."]
     pub extensions: Vec<String>,
-    /// Whether the directory listing needs refresh.
+    #[doc = " Whether the directory listing needs refresh."]
     pub dirty: bool,
     scan_status: FilePickerScanStatus,
     scan_errors: Vec<FilePickerScanError>,
     viewport_offset: usize,
 }
 
-/// A directory entry shown by [`FilePickerState`].
+#[doc = " A directory entry shown by [`FilePickerState`]."]
 #[derive(Debug, Clone, Default)]
 pub struct FileEntry {
-    /// File or directory name.
+    #[doc = " File or directory name."]
     pub name: String,
-    /// Full path to the entry.
+    #[doc = " Full path to the entry."]
     pub path: PathBuf,
-    /// Whether this entry is a directory.
+    #[doc = " Whether this entry is a directory."]
     pub is_dir: bool,
-    /// File size in bytes, or `None` for directories and unreadable metadata.
+    #[doc = " File size in bytes, or `None` for directories and unreadable metadata."]
     pub size: Option<u64>,
     sort_key: String,
 }
 
 impl FilePickerState {
-    /// Create a file picker rooted at `dir`.
+    #[doc = " Create a file picker rooted at `dir`."]
     pub fn new(dir: impl Into<PathBuf>) -> Self {
         Self {
             current_dir: dir.into(),
@@ -754,7 +519,7 @@ impl FilePickerState {
         }
     }
 
-    /// Configure whether hidden files should be shown.
+    #[doc = " Configure whether hidden files should be shown."]
     #[must_use]
     pub fn show_hidden(mut self, show: bool) -> Self {
         self.show_hidden = show;
@@ -762,7 +527,7 @@ impl FilePickerState {
         self
     }
 
-    /// Restrict visible files to the provided extensions.
+    #[doc = " Restrict visible files to the provided extensions."]
     #[must_use]
     pub fn extensions(mut self, exts: &[&str]) -> Self {
         self.extensions = exts
@@ -774,25 +539,22 @@ impl FilePickerState {
         self
     }
 
-    /// Return the freshness of the current directory listing.
+    #[doc = " Return the freshness of the current directory listing."]
     pub fn scan_status(&self) -> FilePickerScanStatus {
         self.scan_status
     }
 
-    /// Return every failure captured by the most recent scan.
-    ///
-    /// A root `read_dir` failure produces one error and retains the previous
-    /// listing. Per-entry and metadata failures produce a best-effort listing.
+    #[doc = " Return every failure captured by the most recent scan."]
     pub fn scan_errors(&self) -> &[FilePickerScanError] {
         &self.scan_errors
     }
 
-    /// Return the most recent failure from the latest scan.
+    #[doc = " Return the most recent failure from the latest scan."]
     pub fn last_error(&self) -> Option<&FilePickerScanError> {
         self.scan_errors.last()
     }
 
-    /// Request another scan after a transient failure.
+    #[doc = " Request another scan after a transient failure."]
     pub fn retry(&mut self) {
         self.scan_errors.clear();
         self.scan_status = if self.entries.is_empty() {
@@ -826,47 +588,17 @@ impl FilePickerState {
         self.viewport_offset = self.viewport_offset.min(max_offset);
     }
 
-    /// Return the currently selected file path, if any.
-    ///
-    /// Disambiguates from the [`selected: usize`](Self::selected) field, which
-    /// is the entry index into [`entries`](Self::entries). This method returns
-    /// the resolved file path that the user picked via Enter — `None` until a
-    /// file (not a directory) is selected.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::widgets::FilePickerState;
-    ///
-    /// let mut state = FilePickerState::new(".");
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     if ui.file_picker(&mut state).changed {
-    ///         if let Some(path) = state.selected_file() {
-    ///             println!("picked: {}", path.display());
-    ///         }
-    ///     }
-    /// })?;
-    /// # Ok::<_, std::io::Error>(())
-    /// ```
+    #[doc = " Return the currently selected file path, if any."]
     pub fn selected_file(&self) -> Option<&PathBuf> {
         self.selected_file.as_ref()
     }
 
-    /// Re-scan the current directory, retaining failures in [`scan_errors`](Self::scan_errors).
-    ///
-    /// This compatibility wrapper ignores the returned error. Use
-    /// [`try_refresh`](Self::try_refresh) when the caller needs immediate
-    /// fallible control flow.
+    #[doc = " Re-scan the current directory, retaining failures in [`scan_errors`](Self::scan_errors)."]
     pub fn refresh(&mut self) {
         let _ = self.try_refresh();
     }
 
-    /// Re-scan the current directory and rebuild entries.
-    ///
-    /// Root directory failures retain the previous listing. Entry-read and
-    /// file-type failures skip only the affected entry. Metadata failures keep
-    /// the file with [`FileEntry::size`] set to `None`. Any partial failure is
-    /// returned and remains inspectable through [`scan_errors`](Self::scan_errors).
+    #[doc = " Re-scan the current directory and rebuild entries."]
     pub fn try_refresh(&mut self) -> Result<(), FilePickerScanError> {
         self.try_refresh_impl(|_| {})
     }
@@ -1017,104 +749,51 @@ impl Default for FilePickerState {
     }
 }
 
-/// Per-column width policy for a [`TableState`].
-///
-/// Mirrors the semantics of [`GridColumn`] and
-/// [`WidthSpec`](crate::WidthSpec) for the string-grid table model. Apply a
-/// slice of these via [`TableState::column_widths_spec`]; columns without an
-/// entry (or set to [`TableColumn::Auto`]) keep the default content-derived
-/// sizing.
-///
-/// Available since v0.21.0.
-///
-/// # Example
-///
-/// ```no_run
-/// use slt::{TableColumn, widgets::TableState};
-///
-/// let mut table = TableState::new(
-///     vec!["Name", "Status"],
-///     vec![vec!["build", "ok"]],
-/// );
-/// // Pin the status column to 6 cells, leave the name column automatic.
-/// table.column_widths_spec(&[TableColumn::Auto, TableColumn::Fixed(6)]);
-/// slt::run(|ui: &mut slt::Context| {
-///     ui.table(&mut table);
-/// })?;
-/// # Ok::<_, std::io::Error>(())
-/// ```
+#[doc = " Per-column width policy for a [`TableState`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TableColumn {
-    /// Size the column to its content (header + widest cell). Default.
+    #[doc = " Size the column to its content (header + widest cell). Default."]
     Auto,
-    /// Exact cell width in character cells. Content is padded or truncated to fit.
+    #[doc = " Exact cell width in character cells. Content is padded or truncated to fit."]
     Fixed(u32),
-    /// Content width, floored at `n` cells (never narrower than `n`).
+    #[doc = " Content width, floored at `n` cells (never narrower than `n`)."]
     Min(u32),
-    /// Content width, capped at `n` cells (truncated with an ellipsis if longer).
+    #[doc = " Content width, capped at `n` cells (truncated with an ellipsis if longer)."]
     Max(u32),
-    /// Width as a percentage (`1..=100`) of the available table content width.
+    #[doc = " Width as a percentage (`1..=100`) of the available table content width."]
     Percent(u8),
 }
 
-/// State for a data table widget.
-///
-/// Pass a mutable reference to `Context::table` each frame. Up/Down arrow
-/// keys move the row selection when the widget is focused. Column widths are
-/// computed automatically from header and cell content, or constrained per
-/// column via [`column_widths_spec`](TableState::column_widths_spec).
-///
-/// Multi-row selection (Space / Shift+Up/Down / Ctrl+Space and modifier
-/// clicks) is tracked in [`multi_selected`](TableState::multi_selected); the
-/// focused/cursor row ([`selected_view_index`](TableState::selected_view_index)) is
-/// tracked separately.
+#[doc = " State for a data table widget."]
 #[derive(Debug, Clone)]
 pub struct TableState {
-    /// Column header labels.
     headers: Vec<String>,
-    /// Table rows, each a `Vec` of cell strings.
     rows: Vec<Vec<String>>,
-    /// Focused/cursor row as a **view** index (after filter and sort).
-    ///
-    /// This is not an index into [`rows`](TableState::rows): with a filter or
-    /// sort active, `remove_row(table.selected)` removes a different row. Use
-    /// [`selected_index`](TableState::selected_index) (data index),
-    /// [`selected_view_index`](TableState::selected_view_index),
-    /// [`set_selected_index`](TableState::set_selected_index) and
-    /// [`remove_selected`](TableState::remove_selected) instead.
+    #[doc = " Focused/cursor row as a **view** index (after filter and sort)."]
     #[deprecated(
         since = "0.26.0",
         note = "view index, not a data index; use selected_index() / selected_view_index() / set_selected_index()"
     )]
     pub selected: usize,
-    /// Multi-row selection as view indices. Empty means no multi-selection.
-    ///
-    /// Available since v0.21.0.
+    #[doc = " Multi-row selection as view indices. Empty means no multi-selection."]
     pub multi_selected: HashSet<usize>,
-    /// Range-selection anchor (view index) for Shift extension.
     pub(crate) selection_anchor: Option<usize>,
-    /// Per-column width policy. Empty means every column is [`TableColumn::Auto`].
     column_specs: Vec<TableColumn>,
     column_widths: Vec<u32>,
-    /// Content-derived widths before per-column specs are resolved.
     content_widths: Vec<u32>,
     widths_dirty: bool,
-    /// Available content width used to resolve [`TableColumn::Percent`].
     resolved_width: u32,
-    /// Sorted column index (`None` means no sorting).
+    #[doc = " Sorted column index (`None` means no sorting)."]
     pub sort_column: Option<usize>,
-    /// Sort direction (`true` for ascending).
+    #[doc = " Sort direction (`true` for ascending)."]
     pub sort_ascending: bool,
-    /// Case-insensitive substring filter applied across all cells.
     filter: String,
-    /// Current page (0-based) when pagination is enabled.
+    #[doc = " Current page (0-based) when pagination is enabled."]
     pub page: usize,
-    /// Rows per page (`0` disables pagination).
+    #[doc = " Rows per page (`0` disables pagination)."]
     pub page_size: usize,
-    /// Whether alternating row backgrounds are enabled.
+    #[doc = " Whether alternating row backgrounds are enabled."]
     pub zebra: bool,
-    /// Top view row drawn by an unpaged `table` (#487). Clamped each frame so
-    /// the focused row stays inside the body viewport; ignored when paged.
     pub(crate) viewport_offset: usize,
     view_indices: Vec<usize>,
     pub(super) row_search_cache: Vec<String>,
@@ -1122,7 +801,6 @@ pub struct TableState {
 }
 
 impl Default for TableState {
-    // The struct literal initialises the deprecated `selected` storage (#455).
     #[expect(
         deprecated,
         reason = "crate-internal storage access to the deprecated public selected field (#455)"
@@ -1154,7 +832,7 @@ impl Default for TableState {
 }
 
 impl TableState {
-    /// Create a table with headers and rows. Column widths are computed immediately.
+    #[doc = " Create a table with headers and rows. Column widths are computed immediately."]
     pub fn new(headers: Vec<impl Into<String>>, rows: Vec<Vec<impl Into<String>>>) -> Self {
         let headers: Vec<String> = headers.into_iter().map(Into::into).collect();
         let rows: Vec<Vec<String>> = rows
@@ -1172,10 +850,7 @@ impl TableState {
         state
     }
 
-    /// Replace all rows, preserving the selection index if possible.
-    ///
-    /// If the current selection is beyond the new row count, it is clamped to
-    /// the last row.
+    #[doc = " Replace all rows, preserving the selection index if possible."]
     pub fn set_rows(&mut self, rows: Vec<Vec<impl Into<String>>>) {
         self.rows = rows
             .into_iter()
@@ -1185,12 +860,12 @@ impl TableState {
         self.rebuild_view();
     }
 
-    /// Return column headers.
+    #[doc = " Return column headers."]
     pub fn headers(&self) -> &[String] {
         &self.headers
     }
 
-    /// Replace column headers and invalidate width caches.
+    #[doc = " Replace column headers and invalidate width caches."]
     pub fn set_headers(&mut self, headers: Vec<impl Into<String>>) {
         self.headers = headers.into_iter().map(Into::into).collect();
         if self
@@ -1203,29 +878,29 @@ impl TableState {
         self.widths_dirty = true;
     }
 
-    /// Return all rows in underlying data order.
+    #[doc = " Return all rows in underlying data order."]
     pub fn rows(&self) -> &[Vec<String>] {
         &self.rows
     }
 
-    /// Return a row by underlying data index.
+    #[doc = " Return a row by underlying data index."]
     pub fn row(&self, index: usize) -> Option<&[String]> {
         self.rows.get(index).map(Vec::as_slice)
     }
 
-    /// Return the number of underlying rows.
+    #[doc = " Return the number of underlying rows."]
     pub fn row_count(&self) -> usize {
         self.rows.len()
     }
 
-    /// Return whether the table has no rows.
+    #[doc = " Return whether the table has no rows."]
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty()
     }
 
-    /// Append a row with an incremental search cache update.
-    /// Unsorted views append matching rows directly; sorted views rebuild
-    /// their order. Use [`set_rows`](Self::set_rows) for bulk sorted loads.
+    #[doc = " Append a row with an incremental search cache update."]
+    #[doc = " Unsorted views append matching rows directly; sorted views rebuild"]
+    #[doc = " their order. Use [`set_rows`](Self::set_rows) for bulk sorted loads."]
     pub fn push_row(&mut self, row: Vec<impl Into<String>>) {
         let row: Vec<String> = row.into_iter().map(Into::into).collect();
         let cached = Self::searchable_row(&row);
@@ -1260,7 +935,7 @@ impl TableState {
         }
     }
 
-    /// Insert a row at a data index. Returns `false` when out of bounds.
+    #[doc = " Insert a row at a data index. Returns `false` when out of bounds."]
     pub fn insert_row(&mut self, index: usize, row: Vec<impl Into<String>>) -> bool {
         if index > self.rows.len() {
             return false;
@@ -1271,7 +946,7 @@ impl TableState {
         true
     }
 
-    /// Remove and return a row by underlying data index.
+    #[doc = " Remove and return a row by underlying data index."]
     pub fn remove_row(&mut self, index: usize) -> Option<Vec<String>> {
         if index >= self.rows.len() {
             return None;
@@ -1281,18 +956,18 @@ impl TableState {
         Some(row)
     }
 
-    /// Remove all rows and reset cache-coupled selection and pagination state.
+    #[doc = " Remove all rows and reset cache-coupled selection and pagination state."]
     pub fn clear_rows(&mut self) {
         self.rows.clear();
         self.rebuild_row_state();
     }
 
-    /// Return the active filter text.
+    #[doc = " Return the active filter text."]
     pub fn filter(&self) -> &str {
         &self.filter
     }
 
-    /// Sort by a specific column index. If already sorted by this column, toggles direction.
+    #[doc = " Sort by a specific column index. If already sorted by this column, toggles direction."]
     pub fn toggle_sort(&mut self, column: usize) {
         if self.sort_column == Some(column) {
             self.sort_ascending = !self.sort_ascending;
@@ -1303,7 +978,7 @@ impl TableState {
         self.rebuild_view();
     }
 
-    /// Sort by column without toggling (always sets to ascending first).
+    #[doc = " Sort by column without toggling (always sets to ascending first)."]
     pub fn sort_by(&mut self, column: usize) {
         if self.sort_column == Some(column) && self.sort_ascending {
             return;
@@ -1313,9 +988,9 @@ impl TableState {
         self.rebuild_view();
     }
 
-    /// Set the filter string. Multiple space-separated tokens are AND'd
-    /// together — all tokens must match across any cell in the same row.
-    /// Empty string disables filtering.
+    #[doc = " Set the filter string. Multiple space-separated tokens are AND'd"]
+    #[doc = " together — all tokens must match across any cell in the same row."]
+    #[doc = " Empty string disables filtering."]
     pub fn set_filter(&mut self, filter: impl Into<String>) {
         let filter = filter.into();
         if self.filter == filter {
@@ -1327,7 +1002,7 @@ impl TableState {
         self.rebuild_view();
     }
 
-    /// Clear sorting.
+    #[doc = " Clear sorting."]
     pub fn clear_sort(&mut self) {
         if self.sort_column.is_none() && self.sort_ascending {
             return;
@@ -1337,7 +1012,7 @@ impl TableState {
         self.rebuild_view();
     }
 
-    /// Move to the next page. Does nothing if already on the last page.
+    #[doc = " Move to the next page. Does nothing if already on the last page."]
     pub fn next_page(&mut self) {
         if self.page_size == 0 {
             return;
@@ -1346,12 +1021,12 @@ impl TableState {
         self.page = (self.page + 1).min(last_page);
     }
 
-    /// Move to the previous page. Does nothing if already on page 0.
+    #[doc = " Move to the previous page. Does nothing if already on page 0."]
     pub fn prev_page(&mut self) {
         self.page = self.page.saturating_sub(1);
     }
 
-    /// Total number of pages based on filtered rows and page_size. Returns 1 if page_size is 0.
+    #[doc = " Total number of pages based on filtered rows and page_size. Returns 1 if page_size is 0."]
     pub fn total_pages(&self) -> usize {
         if self.page_size == 0 {
             return 1;
@@ -1365,12 +1040,12 @@ impl TableState {
         }
     }
 
-    /// Get the visible row indices after filtering and sorting (used internally by table()).
+    #[doc = " Get the visible row indices after filtering and sorting (used internally by table())."]
     pub fn visible_indices(&self) -> &[usize] {
         &self.view_indices
     }
 
-    /// Get the currently selected row data, or `None` if the table is empty.
+    #[doc = " Get the currently selected row data, or `None` if the table is empty."]
     pub fn selected_row(&self) -> Option<&[String]> {
         if self.view_indices.is_empty() {
             return None;
@@ -1379,64 +1054,23 @@ impl TableState {
         self.rows.get(*data_idx).map(|r| r.as_slice())
     }
 
-    /// Data index (into [`rows`](TableState::rows)) of the focused row, or
-    /// `None` when the filtered view is empty.
-    ///
-    /// Maps through the current filter, sort and (absolute) page view, so it
-    /// is the index to pass to [`row`](TableState::row) or
-    /// [`remove_row`](TableState::remove_row).
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TableState;
-    ///
-    /// let mut table = TableState::new(vec!["Name"], vec![vec!["carol"], vec!["alice"]]);
-    /// table.sort_by(0); // alice, carol
-    /// assert_eq!(table.selected_view_index(), 0);
-    /// assert_eq!(table.selected_index(), Some(1)); // "alice" is data row 1
-    /// ```
-    ///
-    /// Available since `0.26.0`.
+    #[doc = " Data index (into [`rows`](TableState::rows)) of the focused row, or"]
+    #[doc = " `None` when the filtered view is empty."]
     pub fn selected_index(&self) -> Option<usize> {
         self.view_indices.get(self.view_cursor()).copied()
     }
 
-    /// Position of the focused row in the filtered and sorted view (what the
-    /// deprecated `selected` field holds). Multi-selection
-    /// ([`is_row_selected`](TableState::is_row_selected)) and the
-    /// [`table_with`](crate::Context::table_with) renderer use the same space.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TableState;
-    ///
-    /// let table = TableState::new(vec!["Name"], vec![vec!["a"], vec!["b"]]);
-    /// assert_eq!(table.selected_view_index(), 0);
-    /// ```
-    ///
-    /// Available since `0.26.0`.
+    #[doc = " Position of the focused row in the filtered and sorted view (what the"]
+    #[doc = " deprecated `selected` field holds). Multi-selection"]
+    #[doc = " ([`is_row_selected`](TableState::is_row_selected)) and the"]
+    #[doc = " [`table_with`](crate::Context::table_with) renderer use the same space."]
     pub fn selected_view_index(&self) -> usize {
         self.view_cursor()
     }
 
-    /// Focus the row at data index `data`, switching to its page when
-    /// pagination is enabled. Returns `false` (selection unchanged) when the
-    /// index is out of range or hidden by the filter.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TableState;
-    ///
-    /// let mut table = TableState::new(vec!["Name"], vec![vec!["carol"], vec!["alice"]]);
-    /// table.sort_by(0);
-    /// assert!(table.set_selected_index(0)); // "carol"
-    /// assert_eq!(table.selected_view_index(), 1);
-    /// ```
-    ///
-    /// Available since `0.26.0`.
+    #[doc = " Focus the row at data index `data`, switching to its page when"]
+    #[doc = " pagination is enabled. Returns `false` (selection unchanged) when the"]
+    #[doc = " index is out of range or hidden by the filter."]
     pub fn set_selected_index(&mut self, data: usize) -> bool {
         match self.view_indices.iter().position(|&raw| raw == data) {
             Some(view) => self.set_selected_view_index(view),
@@ -1444,22 +1078,9 @@ impl TableState {
         }
     }
 
-    /// Focus the row at position `view` of the filtered and sorted view,
-    /// switching to its page when pagination is enabled. Returns `false`
-    /// (selection unchanged) when `view` is past the end.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TableState;
-    ///
-    /// let mut table = TableState::new(vec!["Name"], vec![vec!["carol"], vec!["alice"]]);
-    /// table.sort_by(0);
-    /// assert!(table.set_selected_view_index(1));
-    /// assert_eq!(table.selected_row(), Some(&["carol".to_string()][..]));
-    /// ```
-    ///
-    /// Available since `0.26.0`.
+    #[doc = " Focus the row at position `view` of the filtered and sorted view,"]
+    #[doc = " switching to its page when pagination is enabled. Returns `false`"]
+    #[doc = " (selection unchanged) when `view` is past the end."]
     pub fn set_selected_view_index(&mut self, view: usize) -> bool {
         if view >= self.view_indices.len() {
             return false;
@@ -1471,28 +1092,13 @@ impl TableState {
         true
     }
 
-    /// Remove and return the focused row — the one the user sees
-    /// highlighted — or `None` when the filtered view is empty.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TableState;
-    ///
-    /// let mut table = TableState::new(vec!["Name"], vec![vec!["carol"], vec!["alice"]]);
-    /// table.set_filter("alice");
-    /// assert_eq!(table.remove_selected(), Some(vec!["alice".to_string()]));
-    /// assert_eq!(table.row_count(), 1);
-    /// ```
-    ///
-    /// Available since `0.26.0`.
+    #[doc = " Remove and return the focused row — the one the user sees"]
+    #[doc = " highlighted — or `None` when the filtered view is empty."]
     pub fn remove_selected(&mut self) -> Option<Vec<String>> {
         let data = self.selected_index()?;
         self.remove_row(data)
     }
 
-    /// Storage accessors for the deprecated public `selected` field (#455);
-    /// see [`ListState::view_cursor`].
     #[expect(
         deprecated,
         reason = "crate-internal storage access to the deprecated public selected field (#455)"
@@ -1511,59 +1117,13 @@ impl TableState {
         &mut self.selected
     }
 
-    /// Set the per-column width policy.
-    ///
-    /// The slice is index-aligned with [`headers`](TableState::headers); a
-    /// shorter slice leaves trailing columns at [`TableColumn::Auto`]. Passing
-    /// an empty slice resets every column to automatic sizing.
-    ///
-    /// Available since v0.21.0.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::{TableColumn, widgets::TableState};
-    ///
-    /// let mut table = TableState::new(
-    ///     vec!["Name", "Note"],
-    ///     vec![vec!["a", "a very long note that should be capped"]],
-    /// );
-    /// table.column_widths_spec(&[TableColumn::Fixed(6), TableColumn::Max(10)]);
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     ui.table(&mut table);
-    /// })?;
-    /// # Ok::<_, std::io::Error>(())
-    /// ```
+    #[doc = " Set the per-column width policy."]
     pub fn column_widths_spec(&mut self, specs: &[TableColumn]) {
         self.column_specs = specs.to_vec();
         self.widths_dirty = true;
     }
 
-    /// Return the multi-selected rows in ascending view order.
-    ///
-    /// View indices are resolved against the current sort/filter view, so the
-    /// returned slices reflect what the user sees. Stale indices (beyond the
-    /// current view) are skipped.
-    ///
-    /// Available since v0.21.0.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::widgets::TableState;
-    ///
-    /// let mut table = TableState::new(
-    ///     vec!["Name"],
-    ///     vec![vec!["a"], vec!["b"]],
-    /// );
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     ui.table(&mut table);
-    ///     for row in table.selected_rows() {
-    ///         let _ = row;
-    ///     }
-    /// })?;
-    /// # Ok::<_, std::io::Error>(())
-    /// ```
+    #[doc = " Return the multi-selected rows in ascending view order."]
     pub fn selected_rows(&self) -> Vec<&[String]> {
         let mut indices: Vec<usize> = self.multi_selected.iter().copied().collect();
         indices.sort_unstable();
@@ -1574,51 +1134,17 @@ impl TableState {
             .collect()
     }
 
-    /// Returns `true` if the row at `view_idx` is in the multi-selection set.
-    ///
-    /// Available since v0.21.0.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::widgets::TableState;
-    ///
-    /// let mut table = TableState::new(vec!["Name"], vec![vec!["a"]]);
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     ui.table(&mut table);
-    ///     let _ = table.is_row_selected(0);
-    /// })?;
-    /// # Ok::<_, std::io::Error>(())
-    /// ```
+    #[doc = " Returns `true` if the row at `view_idx` is in the multi-selection set."]
     pub fn is_row_selected(&self, view_idx: usize) -> bool {
         self.multi_selected.contains(&view_idx)
     }
 
-    /// Clear the multi-selection set and the range anchor.
-    ///
-    /// The focused cursor row ([`selected_view_index`](TableState::selected_view_index)) is unaffected.
-    ///
-    /// Available since v0.21.0.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::widgets::TableState;
-    ///
-    /// let mut table = TableState::new(vec!["Name"], vec![vec!["a"]]);
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     ui.table(&mut table);
-    ///     table.clear_selection();
-    /// })?;
-    /// # Ok::<_, std::io::Error>(())
-    /// ```
+    #[doc = " Clear the multi-selection set and the range anchor."]
     pub fn clear_selection(&mut self) {
         self.multi_selected.clear();
         self.selection_anchor = None;
     }
 
-    /// Toggle the multi-selection state for the row at `view_idx`, and set the
-    /// range anchor to it. Mirrors [`MultiSelectState::toggle`].
     pub(crate) fn toggle_row(&mut self, view_idx: usize) {
         if self.multi_selected.contains(&view_idx) {
             self.multi_selected.remove(&view_idx);
@@ -1628,16 +1154,12 @@ impl TableState {
         self.selection_anchor = Some(view_idx);
     }
 
-    /// Replace the multi-selection with the single row at `view_idx` and reset
-    /// the anchor to it.
     pub(crate) fn select_single(&mut self, view_idx: usize) {
         self.multi_selected.clear();
         self.multi_selected.insert(view_idx);
         self.selection_anchor = Some(view_idx);
     }
 
-    /// Select the inclusive contiguous range `[min(from,to)..=max(from,to)]`,
-    /// replacing the current multi-selection. The anchor is left at `from`.
     pub(crate) fn select_range(&mut self, from: usize, to: usize) {
         let (lo, hi) = if from <= to { (from, to) } else { (to, from) };
         self.multi_selected.clear();
@@ -1647,8 +1169,6 @@ impl TableState {
         self.selection_anchor = Some(from);
     }
 
-    /// Remove any multi-selection indices that are no longer valid view
-    /// indices, and clamp the anchor. Called after the view is rebuilt.
     fn prune_selection(&mut self) {
         let view_len = self.view_indices.len();
         self.multi_selected.retain(|&idx| idx < view_len);
@@ -1659,7 +1179,6 @@ impl TableState {
         }
     }
 
-    /// Recompute view_indices based on current sort + filter settings.
     fn rebuild_view(&mut self) {
         let mut indices: Vec<usize> = (0..self.rows.len()).collect();
 
@@ -1753,10 +1272,6 @@ impl TableState {
     }
 
     pub(crate) fn recompute_widths(&mut self) {
-        // Skip when no mutation since the last computation. `widths_dirty` is
-        // set by `rebuild_view` (covers `set_rows`, `set_filter`, sort),
-        // `column_widths_spec`, and at construction. Frames without data
-        // mutation become a no-op.
         if !self.widths_dirty {
             return;
         }
@@ -1777,22 +1292,14 @@ impl TableState {
                 }
             }
         }
-        // Default resolved widths to the content widths; `resolve_column_widths`
-        // overlays the per-column specs each frame once the available width is
-        // known. With no spec set the columns keep their content widths.
         self.column_widths = self.content_widths.clone();
         self.widths_dirty = false;
     }
 
-    /// Resolve per-column width specs against the content widths, using
-    /// `available` as the total table content width for `Percent`. A no-op
-    /// when no spec is set, so all-`Auto` tables render byte-identically.
     pub(crate) fn resolve_column_widths(&mut self, available: u32) {
         if self.column_specs.is_empty() {
             return;
         }
-        // Re-derive base content widths if the available width changed since
-        // the last resolution (the previous frame may have shrunk a column).
         if self.resolved_width != available {
             self.column_widths = self.content_widths.clone();
             self.resolved_width = available;
@@ -1828,67 +1335,31 @@ impl TableState {
     }
 }
 
-/// Visual style for [`Context::paginator`](crate::Context::paginator).
-///
-/// `Dots` renders one `●`/`○` glyph per page and is the default; it falls back
-/// to `Arabic` automatically once there are more than 12 pages so the indicator
-/// never overflows. `Arabic` renders a compact `{page}/{total}` counter.
+#[doc = " Visual style for [`Context::paginator`](crate::Context::paginator)."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PaginatorStyle {
-    /// One `●`/`○` glyph per page. Auto-falls back to [`Self::Arabic`] past 12 pages.
+    #[doc = " One `●`/`○` glyph per page. Auto-falls back to [`Self::Arabic`] past 12 pages."]
     #[default]
     Dots,
-    /// Compact `{page}/{total}` counter.
+    #[doc = " Compact `{page}/{total}` counter."]
     Arabic,
 }
 
-/// Standalone pagination state, decoupled from any list or table.
-///
-/// Owns a page index over an arbitrary item count, so you can paginate a
-/// wizard, slide deck, onboarding flow, carousel, or any non-table data. Pass a
-/// mutable reference to [`Context::paginator`](crate::Context::paginator) each
-/// frame; Left/`h`/PageUp move to the previous page and Right/`l`/PageDown move
-/// to the next page when the widget is focused.
-///
-/// # Example
-///
-/// ```no_run
-/// use slt::{PaginatorState, PaginatorStyle};
-///
-/// let mut state = PaginatorState::new(42, 10); // 42 items, 10 per page
-/// state.style = PaginatorStyle::Arabic;
-/// assert_eq!(state.total_pages(), 5);
-/// let (start, end) = state.page_bounds(); // slice your own data with these
-/// assert_eq!((start, end), (0, 10));
-/// ```
+#[doc = " Standalone pagination state, decoupled from any list or table."]
 #[derive(Debug, Clone)]
 pub struct PaginatorState {
-    /// Total number of items being paged over.
+    #[doc = " Total number of items being paged over."]
     pub total_items: usize,
-    /// Items per page (clamped to `>= 1` internally).
+    #[doc = " Items per page (clamped to `>= 1` internally)."]
     pub per_page: usize,
-    /// Current page (0-based).
+    #[doc = " Current page (0-based)."]
     pub page: usize,
-    /// Rendering style.
+    #[doc = " Rendering style."]
     pub style: PaginatorStyle,
 }
 
 impl PaginatorState {
-    /// Create a paginator over `total_items` with `per_page` items per page.
-    ///
-    /// `per_page` is clamped to at least `1` internally (so a `0` argument is
-    /// treated as `1`, avoiding division by zero). The current page starts at
-    /// `0` and the style defaults to [`PaginatorStyle::Dots`].
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::PaginatorState;
-    ///
-    /// let state = PaginatorState::new(30, 0); // 0 per_page -> clamped to 1
-    /// assert_eq!(state.per_page, 1);
-    /// assert_eq!(state.total_pages(), 30);
-    /// ```
+    #[doc = " Create a paginator over `total_items` with `per_page` items per page."]
     pub fn new(total_items: usize, per_page: usize) -> Self {
         Self {
             total_items,
@@ -1898,36 +1369,12 @@ impl PaginatorState {
         }
     }
 
-    /// Total number of pages; always `>= 1` (returns `1` when there are no items).
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::PaginatorState;
-    ///
-    /// assert_eq!(PaginatorState::new(0, 5).total_pages(), 1);
-    /// assert_eq!(PaginatorState::new(10, 3).total_pages(), 4);
-    /// assert_eq!(PaginatorState::new(9, 3).total_pages(), 3);
-    /// ```
+    #[doc = " Total number of pages; always `>= 1` (returns `1` when there are no items)."]
     pub fn total_pages(&self) -> usize {
         self.total_items.div_ceil(self.per_page.max(1)).max(1)
     }
 
-    /// Inclusive-start / exclusive-end item indices for the current page.
-    ///
-    /// `end` is clamped to `total_items`, so callers can slice their own data
-    /// with `&items[start..end]` without bounds-checking the tail page.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::PaginatorState;
-    ///
-    /// let mut state = PaginatorState::new(10, 3);
-    /// assert_eq!(state.page_bounds(), (0, 3));
-    /// state.set_page(3); // last (partial) page
-    /// assert_eq!(state.page_bounds(), (9, 10));
-    /// ```
+    #[doc = " Inclusive-start / exclusive-end item indices for the current page."]
     pub fn page_bounds(&self) -> (usize, usize) {
         let start = self
             .page
@@ -1937,104 +1384,47 @@ impl PaginatorState {
         (start, end)
     }
 
-    /// Advance one page, clamped to the last page (no wrap).
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::PaginatorState;
-    ///
-    /// let mut state = PaginatorState::new(6, 3); // 2 pages
-    /// state.next_page();
-    /// assert_eq!(state.page, 1);
-    /// state.next_page(); // already last page -> clamped
-    /// assert_eq!(state.page, 1);
-    /// ```
+    #[doc = " Advance one page, clamped to the last page (no wrap)."]
     pub fn next_page(&mut self) {
         self.page = (self.page + 1).min(self.total_pages().saturating_sub(1));
     }
 
-    /// Go back one page, clamped to `0` (no wrap).
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::PaginatorState;
-    ///
-    /// let mut state = PaginatorState::new(6, 3);
-    /// state.prev_page(); // already page 0 -> clamped
-    /// assert_eq!(state.page, 0);
-    /// ```
+    #[doc = " Go back one page, clamped to `0` (no wrap)."]
     pub fn prev_page(&mut self) {
         self.page = self.page.saturating_sub(1);
     }
 
-    /// Jump to a specific page, clamped into `[0, total_pages() - 1]`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::PaginatorState;
-    ///
-    /// let mut state = PaginatorState::new(10, 3); // 4 pages
-    /// state.set_page(99);
-    /// assert_eq!(state.page, 3);
-    /// ```
+    #[doc = " Jump to a specific page, clamped into `[0, total_pages() - 1]`."]
     pub fn set_page(&mut self, page: usize) {
         self.page = page.min(self.total_pages().saturating_sub(1));
     }
 
-    /// Update the item count and re-clamp the current page into range.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::PaginatorState;
-    ///
-    /// let mut state = PaginatorState::new(10, 3);
-    /// state.set_page(3); // last page
-    /// state.set_total_items(3); // now only 1 page
-    /// assert_eq!(state.page, 0);
-    /// ```
+    #[doc = " Update the item count and re-clamp the current page into range."]
     pub fn set_total_items(&mut self, total: usize) {
         self.total_items = total;
         self.page = self.page.min(self.total_pages().saturating_sub(1));
     }
 
-    /// Update items-per-page (clamped to `>= 1`) and re-clamp the current page.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::PaginatorState;
-    ///
-    /// let mut state = PaginatorState::new(10, 3); // 4 pages
-    /// state.set_page(3);
-    /// state.set_per_page(10); // now only 1 page
-    /// assert_eq!(state.per_page, 10);
-    /// assert_eq!(state.page, 0);
-    /// ```
+    #[doc = " Update items-per-page (clamped to `>= 1`) and re-clamp the current page."]
     pub fn set_per_page(&mut self, per_page: usize) {
         self.per_page = per_page.max(1);
         self.page = self.page.min(self.total_pages().saturating_sub(1));
     }
 }
 
-// ── Tree ──────────────────────────────────────────────────────────────
-
-/// A node in a tree view.
+#[doc = " A node in a tree view."]
 #[derive(Debug, Clone)]
 pub struct TreeNode {
-    /// Display label for this node.
+    #[doc = " Display label for this node."]
     pub label: String,
-    /// Child nodes.
+    #[doc = " Child nodes."]
     pub children: Vec<TreeNode>,
-    /// Whether the node is expanded in the tree view.
+    #[doc = " Whether the node is expanded in the tree view."]
     pub expanded: bool,
 }
 
 impl TreeNode {
-    /// Create a collapsed tree node with no children.
+    #[doc = " Create a collapsed tree node with no children."]
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -2043,21 +1433,21 @@ impl TreeNode {
         }
     }
 
-    /// Mark this node as expanded.
+    #[doc = " Mark this node as expanded."]
     #[must_use]
     pub fn expanded(mut self) -> Self {
         self.expanded = true;
         self
     }
 
-    /// Set child nodes for this node.
+    #[doc = " Set child nodes for this node."]
     #[must_use]
     pub fn children(mut self, children: Vec<TreeNode>) -> Self {
         self.children = children;
         self
     }
 
-    /// Returns `true` when this node has no children.
+    #[doc = " Returns `true` when this node has no children."]
     pub fn is_leaf(&self) -> bool {
         self.children.is_empty()
     }
@@ -2084,17 +1474,17 @@ pub(crate) struct FlatTreeEntry {
     pub expanded: bool,
 }
 
-/// State for a hierarchical tree view widget.
+#[doc = " State for a hierarchical tree view widget."]
 #[derive(Debug, Clone)]
 pub struct TreeState {
-    /// Root nodes of the tree.
+    #[doc = " Root nodes of the tree."]
     pub nodes: Vec<TreeNode>,
-    /// Selected row index in the flattened visible tree.
+    #[doc = " Selected row index in the flattened visible tree."]
     pub selected: usize,
 }
 
 impl TreeState {
-    /// Create tree state from root nodes.
+    #[doc = " Create tree state from root nodes."]
     pub fn new(nodes: Vec<TreeNode>) -> Self {
         Self { nodes, selected: 0 }
     }
@@ -2129,17 +1519,17 @@ impl TreeState {
     }
 }
 
-/// State for the directory tree widget.
+#[doc = " State for the directory tree widget."]
 #[derive(Debug, Clone)]
 pub struct DirectoryTreeState {
-    /// The underlying tree state (reuses existing TreeState).
+    #[doc = " The underlying tree state (reuses existing TreeState)."]
     pub tree: TreeState,
-    /// Whether to show file/folder icons.
+    #[doc = " Whether to show file/folder icons."]
     pub show_icons: bool,
 }
 
 impl DirectoryTreeState {
-    /// Create directory tree state from root nodes.
+    #[doc = " Create directory tree state from root nodes."]
     pub fn new(nodes: Vec<TreeNode>) -> Self {
         Self {
             tree: TreeState::new(nodes),
@@ -2147,7 +1537,7 @@ impl DirectoryTreeState {
         }
     }
 
-    /// Build a directory tree from slash-delimited paths.
+    #[doc = " Build a directory tree from slash-delimited paths."]
     pub fn from_paths(paths: &[&str]) -> Self {
         let mut roots: Vec<TreeNode> = Vec::new();
 
@@ -2165,7 +1555,7 @@ impl DirectoryTreeState {
         Self::new(roots)
     }
 
-    /// Return selected node label if a node is selected.
+    #[doc = " Return selected node label if a node is selected."]
     pub fn selected_label(&self) -> Option<&str> {
         let mut cursor = 0usize;
         selected_label_in_nodes(&self.tree.nodes, self.tree.selected, &mut cursor)
@@ -2223,72 +1613,42 @@ fn selected_label_in_nodes<'a>(
     None
 }
 
-/// An absolute calendar date `(year, month 1–12, day 1–31)`.
-///
-/// Used by [`CalendarState`] to represent range endpoints that can span
-/// month and year boundaries (a `selected_day` alone is scoped to the
-/// currently displayed month). Available since `0.21.0`.
-///
-/// # Example
-///
-/// ```no_run
-/// use slt::CalDate;
-///
-/// let d = CalDate { year: 2024, month: 12, day: 31 };
-/// assert_eq!((d.year, d.month, d.day), (2024, 12, 31));
-/// ```
+#[doc = " An absolute calendar date `(year, month 1–12, day 1–31)`."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CalDate {
-    /// Calendar year.
+    #[doc = " Calendar year."]
     pub year: i32,
-    /// Month of year, `1`–`12`.
+    #[doc = " Month of year, `1`–`12`."]
     pub month: u32,
-    /// Day of month, `1`–`31`.
+    #[doc = " Day of month, `1`–`31`."]
     pub day: u32,
 }
 
 impl CalDate {
-    /// Sort key ordering this date against another by year, then month, then day.
     fn key(&self) -> (i32, u32, u32) {
         (self.year, self.month, self.day)
     }
 }
 
-/// Selection behavior for [`CalendarState`].
-///
-/// Defaults to [`Single`](CalendarSelect::Single), preserving the original
-/// single-date pick. Switch to [`Range`](CalendarSelect::Range) via
-/// [`CalendarState::with_range`] for start/end range selection. Available
-/// since `0.21.0`.
-///
-/// # Example
-///
-/// ```no_run
-/// use slt::{CalendarSelect, CalendarState};
-///
-/// let mut cal = CalendarState::from_ym(2024, 3);
-/// assert_eq!(cal.mode(), CalendarSelect::Single);
-/// cal.with_range();
-/// assert_eq!(cal.mode(), CalendarSelect::Range);
-/// ```
+#[doc = " Selection behavior for [`CalendarState`]."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CalendarSelect {
-    /// Pick exactly one date (default).
+    #[doc = " Pick exactly one date (default)."]
     #[default]
     Single,
-    /// Pick a start/end date range via Shift-extend.
+    #[doc = " Pick a start/end date range via Shift-extend."]
     Range,
 }
 
-/// State for the calendar date picker widget.
+#[doc = " State for the calendar date picker widget."]
 #[derive(Debug, Clone)]
 pub struct CalendarState {
-    /// Current display year.
+    #[doc = " Current display year."]
     pub year: i32,
-    /// Current display month (1–12).
+    #[doc = " Current display month (1–12)."]
     pub month: u32,
-    /// Currently selected day, if any (single-date mode).
+    #[doc = " Currently selected day, if any (single-date mode)."]
     pub selected_day: Option<u32>,
     pub(crate) cursor_day: u32,
     pub(crate) mode: CalendarSelect,
@@ -2300,13 +1660,13 @@ pub struct CalendarState {
 }
 
 impl CalendarState {
-    /// Create a new `CalendarState` initialized to the current month.
+    #[doc = " Create a new `CalendarState` initialized to the current month."]
     pub fn new() -> Self {
         let (year, month) = Self::current_year_month();
         Self::from_ym(year, month)
     }
 
-    /// Create a `CalendarState` for a specific year and month.
+    #[doc = " Create a `CalendarState` for a specific year and month."]
     pub fn from_ym(year: i32, month: u32) -> Self {
         let month = month.clamp(1, 12);
         Self {
@@ -2323,78 +1683,29 @@ impl CalendarState {
         }
     }
 
-    /// Enable date-range selection (start/end via Shift-extend).
-    ///
-    /// Single-date mode remains the default; call this to opt in. Returns
-    /// `&mut Self` for chaining. Available since `0.21.0`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::CalendarState;
-    ///
-    /// let mut cal = CalendarState::from_ym(2024, 3);
-    /// cal.with_range();
-    /// ```
+    #[doc = " Enable date-range selection (start/end via Shift-extend)."]
     pub fn with_range(&mut self) -> &mut Self {
         self.mode = CalendarSelect::Range;
         self
     }
 
-    /// Enable hour/minute selection, rendered as `HH:MM` below the grid.
-    ///
-    /// Off by default — no time row is rendered unless enabled. Returns
-    /// `&mut Self` for chaining. Available since `0.21.0`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::CalendarState;
-    ///
-    /// let mut cal = CalendarState::from_ym(2024, 3);
-    /// cal.with_time();
-    /// ```
+    #[doc = " Enable hour/minute selection, rendered as `HH:MM` below the grid."]
     pub fn with_time(&mut self) -> &mut Self {
         self.time_enabled = true;
         self
     }
 
-    /// The active selection mode (`Single` by default).
-    ///
-    /// Available since `0.21.0`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::{CalendarSelect, CalendarState};
-    ///
-    /// let cal = CalendarState::from_ym(2024, 3);
-    /// assert_eq!(cal.mode(), CalendarSelect::Single);
-    /// ```
+    #[doc = " The active selection mode (`Single` by default)."]
     pub fn mode(&self) -> CalendarSelect {
         self.mode
     }
 
-    /// Returns the selected date as `(year, month, day)`, if any.
+    #[doc = " Returns the selected date as `(year, month, day)`, if any."]
     pub fn selected_date(&self) -> Option<(i32, u32, u32)> {
         self.selected_day.map(|day| (self.year, self.month, day))
     }
 
-    /// The normalized selected range as `(start, end)` with `start <= end`.
-    ///
-    /// Returns `None` in single-date mode or until an anchor has been set in
-    /// range mode. Endpoints are absolute [`CalDate`]s, so a range may span
-    /// month or year boundaries. Available since `0.21.0`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::CalendarState;
-    ///
-    /// let mut cal = CalendarState::from_ym(2024, 3);
-    /// cal.with_range();
-    /// assert!(cal.selected_range().is_none());
-    /// ```
+    #[doc = " The normalized selected range as `(start, end)` with `start <= end`."]
     pub fn selected_range(&self) -> Option<(CalDate, CalDate)> {
         if self.mode != CalendarSelect::Range {
             return None;
@@ -2408,25 +1719,11 @@ impl CalendarState {
         }
     }
 
-    /// The selected `(hour, minute)` when time is enabled, else `None`.
-    ///
-    /// Available since `0.21.0`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::CalendarState;
-    ///
-    /// let mut cal = CalendarState::from_ym(2024, 3);
-    /// assert!(cal.selected_time().is_none());
-    /// cal.with_time();
-    /// assert_eq!(cal.selected_time(), Some((0, 0)));
-    /// ```
+    #[doc = " The selected `(hour, minute)` when time is enabled, else `None`."]
     pub fn selected_time(&self) -> Option<(u8, u8)> {
         self.time_enabled.then_some((self.hour, self.minute))
     }
 
-    /// The cursor day as an absolute [`CalDate`] in the displayed month.
     pub(crate) fn cursor_date(&self) -> CalDate {
         CalDate {
             year: self.year,
@@ -2435,16 +1732,12 @@ impl CalendarState {
         }
     }
 
-    /// Set the range anchor to the cursor, clearing any prior extent.
     pub(crate) fn set_anchor_to_cursor(&mut self) {
         let cur = self.cursor_date();
         self.anchor = Some(cur);
         self.extent = None;
     }
 
-    /// Set the range extent endpoint to the cursor.
-    ///
-    /// If no anchor exists yet, the cursor becomes the anchor.
     pub(crate) fn extend_to_cursor(&mut self) {
         let cur = self.cursor_date();
         if self.anchor.is_none() {
@@ -2453,8 +1746,6 @@ impl CalendarState {
         self.extent = Some(cur);
     }
 
-    /// Whether the given absolute date falls inside the selected range
-    /// (inclusive of both endpoints).
     pub(crate) fn in_range(&self, d: CalDate) -> bool {
         match self.selected_range() {
             Some((start, end)) => start.key() <= d.key() && d.key() <= end.key(),
@@ -2462,7 +1753,6 @@ impl CalendarState {
         }
     }
 
-    /// Whether the given absolute date is one of the range endpoints.
     pub(crate) fn is_range_endpoint(&self, d: CalDate) -> bool {
         match self.selected_range() {
             Some((start, end)) => d == start || d == end,
@@ -2470,7 +1760,7 @@ impl CalendarState {
         }
     }
 
-    /// Navigate to the previous month.
+    #[doc = " Navigate to the previous month."]
     pub fn prev_month(&mut self) {
         if self.month == 1 {
             self.month = 12;
@@ -2481,7 +1771,7 @@ impl CalendarState {
         self.clamp_days();
     }
 
-    /// Navigate to the next month.
+    #[doc = " Navigate to the next month."]
     pub fn next_month(&mut self) {
         if self.month == 12 {
             self.month = 1;
@@ -2583,16 +1873,13 @@ mod table_column_width_tests {
 
     #[test]
     fn min_floors_content() {
-        // Content/header width is at most 1 here; Min raises it to 10.
         assert_eq!(resolved(&[TableColumn::Min(10)], "x", 80), 10);
-        // Content already exceeds the floor -> unchanged.
         assert_eq!(resolved(&[TableColumn::Min(2)], "abcdef", 80), 6);
     }
 
     #[test]
     fn max_caps_content() {
         assert_eq!(resolved(&[TableColumn::Max(4)], "abcdefghij", 80), 4);
-        // Content below the cap -> unchanged.
         assert_eq!(resolved(&[TableColumn::Max(10)], "abc", 80), 3);
     }
 
@@ -2607,7 +1894,6 @@ mod table_column_width_tests {
 
     #[test]
     fn auto_equals_content_width() {
-        // No spec -> resolve is a no-op and width is the content width.
         assert_eq!(resolved(&[], "hello", 80), 5);
         assert_eq!(resolved(&[TableColumn::Auto], "hello", 80), 5);
     }
@@ -2619,7 +1905,6 @@ mod table_column_width_tests {
         let mut got: Vec<usize> = state.multi_selected.iter().copied().collect();
         got.sort_unstable();
         assert_eq!(got, vec![1, 2, 3]);
-        // Reversed args produce the same inclusive set.
         state.select_range(3, 1);
         let mut got: Vec<usize> = state.multi_selected.iter().copied().collect();
         got.sort_unstable();
@@ -2672,7 +1957,6 @@ mod table_column_width_tests {
             state.column_widths_spec(&specs);
             state.recompute_widths();
             state.resolve_column_widths(available);
-            // Each Percent column is floor(available * pct / 100) <= available.
             for (&w, &p) in state.column_widths().iter().zip(pcts.iter()) {
                 let expected = (available.saturating_mul(p as u32)) / 100;
                 proptest::prop_assert_eq!(w, expected);
@@ -2691,9 +1975,7 @@ mod list_state_height_tests {
         let mut state = ListState::new(vec!["a", "b", "c", "d"]);
         state.set_item_heights(vec![2, 1, 3, 1]);
         state.ensure_row_prefix();
-        // row_prefix[i] = total rows occupied by items 0..i.
         assert_eq!(state.row_prefix(), &[0, 2, 3, 6, 7]);
-        // item_height reflects the stored (clamped) heights.
         assert_eq!(state.item_height(0), 2);
         assert_eq!(state.item_height(2), 3);
     }
@@ -2713,8 +1995,6 @@ mod list_state_height_tests {
         state.set_item_heights(vec![3, 2]);
         state.ensure_row_prefix();
         assert_eq!(state.row_prefix(), &[0, 3, 5]);
-        // heights_dirty is now false; a second call must be a no-op and leave
-        // the prefix intact (no panic, no recompute that changes the result).
         assert!(!state.heights_dirty);
         state.ensure_row_prefix();
         assert_eq!(state.row_prefix(), &[0, 3, 5]);
@@ -2745,7 +2025,6 @@ mod list_state_height_tests {
         let mut state = ListState::new(vec!["a", "b", "c"]).with_item_heights(vec![2, 2, 2]);
         state.ensure_row_prefix();
         assert_eq!(state.row_prefix(), &[0, 2, 4, 6]);
-        // Replacing items must invalidate the stale prefix.
         state.set_items(vec!["x", "y"]);
         assert!(state.heights_dirty);
         state.ensure_row_prefix();
@@ -2773,10 +2052,9 @@ mod list_state_reorder_tests {
     #[test]
     fn move_item_forward_reorders_and_keeps_selection() {
         let mut state = ListState::new(vec!["a", "b", "c", "d"]);
-        assert!(state.set_selected_view_index(0)); // "a"
+        assert!(state.set_selected_view_index(0));
         assert!(state.move_item(0, 2));
         assert_eq!(state.items, vec!["b", "c", "a", "d"]);
-        // Selection follows the moved item.
         assert_eq!(state.selected_item(), Some("a"));
         assert_eq!(state.selected_view_index(), 2);
     }
@@ -2784,7 +2062,7 @@ mod list_state_reorder_tests {
     #[test]
     fn move_item_backward_reorders_and_keeps_selection() {
         let mut state = ListState::new(vec!["a", "b", "c", "d"]);
-        assert!(state.set_selected_view_index(3)); // "d"
+        assert!(state.set_selected_view_index(3));
         assert!(state.move_item(3, 1));
         assert_eq!(state.items, vec!["a", "d", "b", "c"]);
         assert_eq!(state.selected_item(), Some("d"));
@@ -2795,7 +2073,6 @@ mod list_state_reorder_tests {
     fn move_item_keeps_search_cache_aligned() {
         let mut state = ListState::new(vec!["Apple", "Banana", "Cherry"]);
         assert!(state.move_item(0, 2));
-        // After the move the filter must address the reordered items.
         state.set_filter("apple");
         assert_eq!(state.visible_indices().len(), 1);
         assert_eq!(state.selected_item(), Some("Apple"));
@@ -2806,7 +2083,6 @@ mod list_state_reorder_tests {
         let mut state = ListState::new(vec!["a", "b", "c"]).with_item_heights(vec![1, 2, 3]);
         assert!(state.move_item(0, 2));
         state.ensure_row_prefix();
-        // Heights travel with their items: order is now b(2), c(3), a(1).
         assert_eq!(state.item_height(0), 2);
         assert_eq!(state.item_height(1), 3);
         assert_eq!(state.item_height(2), 1);
@@ -2838,11 +2114,9 @@ mod list_state_reorder_tests {
 
     #[test]
     fn move_item_leaves_unrelated_selection_in_place() {
-        // Moving an item that is not selected should keep selection on the
-        // same logical item.
         let mut state = ListState::new(vec!["a", "b", "c", "d"]);
-        assert!(state.set_selected_view_index(3)); // "d"
-        assert!(state.move_item(0, 1)); // swap a/b; "d" stays last
+        assert!(state.set_selected_view_index(3));
+        assert!(state.move_item(0, 1));
         assert_eq!(state.items, vec!["b", "a", "c", "d"]);
         assert_eq!(state.selected_item(), Some("d"));
         assert_eq!(state.selected_view_index(), 3);
@@ -2943,8 +2217,6 @@ mod list_height_metadata_tests {
 
 #[cfg(test)]
 mod selection_index_tests {
-    //! Issue #455: selected-item reads and removal use the data index of the
-    //! row the user sees highlighted, with or without a filter or sort.
     use super::*;
 
     fn fruit() -> ListState {
@@ -2958,7 +2230,6 @@ mod selection_index_tests {
         assert_eq!(list.selected_item(), Some("cherry"));
         assert_eq!(list.remove_selected().as_deref(), Some("cherry"));
         assert_eq!(list.items(), ["apple", "banana"]);
-        // Nothing left in the filtered view.
         assert_eq!(list.remove_selected(), None);
         assert_eq!(list.items(), ["apple", "banana"]);
     }
@@ -2970,7 +2241,7 @@ mod selection_index_tests {
         assert_eq!(list.selected_view_index(), 2);
         assert_eq!(list.selected_index(), Some(list.visible_indices()[2]));
 
-        list.set_filter("an"); // banana only
+        list.set_filter("an");
         assert_eq!(list.selected_view_index(), 0);
         assert_eq!(list.selected_index(), Some(1));
         assert_eq!(
@@ -2989,7 +2260,7 @@ mod selection_index_tests {
     #[test]
     fn set_selected_index_selects_only_visible_items() {
         let mut list = fruit();
-        list.set_filter("a"); // apple, banana
+        list.set_filter("a");
         assert!(list.set_selected_index(1));
         assert_eq!(list.selected_item(), Some("banana"));
         assert!(!list.set_selected_index(2), "cherry is filtered out");
@@ -3021,8 +2292,8 @@ mod selection_index_tests {
     #[test]
     fn table_remove_selected_under_sort_removes_the_highlighted_row() {
         let mut table = people();
-        table.sort_by(0); // alice, bob, carol
-        assert!(table.set_selected_index(2)); // bob (data index 2)
+        table.sort_by(0);
+        assert!(table.set_selected_index(2));
         assert_eq!(table.selected_view_index(), 1);
         assert_eq!(table.selected_index(), Some(2));
         assert_eq!(table.remove_selected(), Some(row(&["bob", "27"])));
@@ -3047,8 +2318,6 @@ mod selection_index_tests {
 
     #[test]
     fn set_items_to_a_smaller_list_releases_index_buffers() {
-        // #416: replacing 10k items with 2 used to keep ~10k-entry
-        // view/prefix/height buffers alive for the life of the state.
         let mut list = ListState::new((0..10_000).map(|i| i.to_string()).collect::<Vec<_>>())
             .with_item_heights(vec![2; 10_000]);
         list.ensure_row_prefix();
@@ -3064,7 +2333,6 @@ mod selection_index_tests {
         assert_eq!(list.visible_indices(), [0, 1]);
         list.ensure_row_prefix();
         assert_eq!(list.row_prefix(), [0, 2, 4]);
-        // Filter churn keeps capacity (no reallocation per keystroke).
         let mut big = ListState::new((0..1_000).map(|i| i.to_string()).collect::<Vec<_>>());
         big.set_filter("999");
         assert!(big.view_indices.capacity() >= 1_000);

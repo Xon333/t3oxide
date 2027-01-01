@@ -1,11 +1,9 @@
-//! The `qr_code` widget (`qrcode` feature).
-
 use super::*;
 
 impl Context {
     #[cfg(feature = "qrcode")]
     #[cfg_attr(docsrs, doc(cfg(feature = "qrcode")))]
-    /// Render a QR code using half-block characters.
+    #[doc = " Render a QR code using half-block characters."]
     pub fn qr_code(&mut self, data: impl AsRef<str>) -> Response {
         let code = match qrcode::QrCode::new(data.as_ref()) {
             Ok(code) => code,

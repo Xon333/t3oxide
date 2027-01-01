@@ -1,62 +1,44 @@
-//! Single-pass collection of per-frame layout feedback (hit areas, scroll
-//! regions, focus rects, raw-draw rects) into [`FrameData`].
-
 use super::*;
 use std::sync::Arc;
 
 #[derive(Default)]
 pub(crate) struct FrameData {
     pub geometry: super::focus::GeometryFeedback,
-    /// Per-scrollable feedback: `(content_extent, viewport_extent, is_horizontal)`.
-    ///
-    /// For a vertical scrollable (`Direction::Column`) the extents are content
-    /// height / viewport height and `is_horizontal` is `false`; for a
-    /// horizontal scrollable (`Direction::Row`, #247) they are content width /
-    /// viewport width and `is_horizontal` is `true`. The axis flag lets
-    /// `Context::scrollable` bind the right `ScrollState` bounds next frame even
-    /// though the builder reads this back before `.row()` / `.col()` is known.
+    #[doc = " Per-scrollable feedback: `(content_extent, viewport_extent, is_horizontal)`."]
     pub scroll_infos: Vec<(u32, u32, bool)>,
     pub scroll_rects: Vec<Rect>,
     pub hit_areas: Vec<Rect>,
-    /// Hit-test z-order metadata parallel to `hit_areas` (#439): which paint
-    /// layer, tree depth and paint order each interaction slot had, plus its
-    /// nearest interactive ancestor. Lets the next frame resolve one press to
-    /// the topmost, innermost slot instead of every slot whose rect contains
-    /// the pointer.
+    #[doc = " Hit-test z-order metadata parallel to `hit_areas` (#439): which paint"]
+    #[doc = " layer, tree depth and paint order each interaction slot had, plus its"]
+    #[doc = " nearest interactive ancestor. Lets the next frame resolve one press to"]
+    #[doc = " the topmost, innermost slot instead of every slot whose rect contains"]
+    #[doc = " the pointer."]
     pub hit_meta: Vec<HitMeta>,
-    /// Full node rectangles indexed by interaction ID, in logical layout
-    /// coordinates before scroll offsets or viewport clipping. Unlike hit
-    /// areas, these preserve offscreen sizes for next-frame measurement.
+    #[doc = " Full node rectangles indexed by interaction ID, in logical layout"]
+    #[doc = " coordinates before scroll offsets or viewport clipping. Unlike hit"]
+    #[doc = " areas, these preserve offscreen sizes for next-frame measurement."]
     pub allocated_areas: Vec<Rect>,
     pub group_rects: Vec<(Arc<str>, Rect)>,
     pub content_areas: Vec<(Rect, Rect)>,
     pub focus_rects: Vec<(usize, Rect)>,
     pub focus_groups: Vec<Option<Arc<str>>>,
     pub raw_draw_rects: Vec<RawDrawRect>,
-    /// Running paint-order counter for `hit_meta` (#439). Reset by `clear`.
     hit_order: u32,
 }
 
-/// Sentinel for "no interactive ancestor" in [`HitMeta::parent`].
 pub(crate) const NO_HIT_PARENT: u32 = u32::MAX;
 
-/// Hit-test ordering for one interaction slot, recorded at collect time.
-///
-/// Compared lexicographically by the pointer resolver: a higher `layer`
-/// (later overlay) wins, then a deeper `depth`, then a smaller rect area,
-/// then a later `order`. `parent` links to the nearest ancestor slot in the
-/// same layer so opt-in click bubbling can walk upward.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct HitMeta {
-    /// `0` for the base tree, `n` for the n-th painted overlay.
+    #[doc = " `0` for the base tree, `n` for the n-th painted overlay."]
     pub layer: u16,
-    /// Tree depth of the node that owns the slot.
+    #[doc = " Tree depth of the node that owns the slot."]
     pub depth: u16,
-    /// Paint order among slots (DFS order, overlays after the base tree).
+    #[doc = " Paint order among slots (DFS order, overlays after the base tree)."]
     pub order: u32,
-    /// Nearest interactive ancestor in the same layer, or [`NO_HIT_PARENT`].
+    #[doc = " Nearest interactive ancestor in the same layer, or [`NO_HIT_PARENT`]."]
     pub parent: u32,
-    /// Whether this entry was written this frame (gaps stay `false`).
+    #[doc = " Whether this entry was written this frame (gaps stay `false`)."]
     pub live: bool,
 }
 
@@ -93,10 +75,6 @@ impl FrameData {
 }
 
 impl FrameData {
-    /// Reset all collection vectors to `len = 0` while keeping their
-    /// allocated capacities (issue #155). The next frame's `collect_all`
-    /// call writes into these slots, so the per-frame allocation churn of
-    /// 8 fresh `Vec::new()`s is amortized to zero after warm-up.
     pub(crate) fn clear(&mut self) {
         self.geometry.clear();
         self.scroll_infos.clear();
@@ -112,11 +90,6 @@ impl FrameData {
         self.raw_draw_rects.clear();
     }
 
-    /// Swap collected feedback vectors with the runtime's previous-frame set.
-    ///
-    /// Call this once before [`collect_all`] to recover last frame's capacities,
-    /// then again after collection to publish the newly filled vectors. Raw draw
-    /// rectangles stay in `FrameData` because callbacks consume them in-frame.
     pub(crate) fn swap_feedback(&mut self, feedback: &mut crate::LayoutFeedbackState) {
         std::mem::swap(&mut self.geometry, &mut feedback.geometry);
         std::mem::swap(&mut self.scroll_infos, &mut feedback.prev_scroll_infos);
@@ -134,18 +107,17 @@ impl FrameData {
     }
 }
 
-/// Information about a raw-draw node's visible screen rect.
 pub(crate) struct RawDrawRect {
     pub draw_id: usize,
-    /// The visible portion of the node on screen (clipped to viewport).
+    #[doc = " The visible portion of the node on screen (clipped to viewport)."]
     pub rect: Rect,
-    /// How many cell columns are clipped from the left (for source crop).
+    #[doc = " How many cell columns are clipped from the left (for source crop)."]
     pub left_clip_cols: u32,
-    /// How many cell rows are clipped from the top (for pixel crop).
+    #[doc = " How many cell rows are clipped from the top (for pixel crop)."]
     pub top_clip_rows: u32,
-    /// The original unclipped width in cell columns.
+    #[doc = " The original unclipped width in cell columns."]
     pub original_width: u32,
-    /// The original unclipped height in cell rows.
+    #[doc = " The original unclipped height in cell rows."]
     pub original_height: u32,
 }
 
@@ -218,14 +190,6 @@ impl SignedRect {
     }
 }
 
-/// Collect all per-frame data from a laid-out tree in a single DFS pass.
-///
-/// Replaces the 7 individual `collect_*` functions that each traversed the
-/// tree independently, reducing per-frame traversals from 7x to 1x.
-///
-/// As of issue #155 the caller owns the `FrameData` allocation: we clear
-/// (preserving capacity) and write into it directly, so steady-state frames
-/// pay zero allocation churn for the 8 collection vectors.
 pub(crate) fn collect_all(node: &LayoutNode, data: &mut FrameData) {
     data.clear();
     let (parent_scroll, logical_clip, active_focus) =
@@ -243,8 +207,6 @@ pub(crate) fn collect_all(node: &LayoutNode, data: &mut FrameData) {
     {
         data.focus_rects.push((id, visible_rect));
     }
-    // #445: the root viewport is a selectable area too, so text rendered
-    // outside any container still has an owner for the built-in selection.
     if matches!(node.kind, NodeKind::Container(_))
         && !visible_rect.is_empty()
         && let Some(content) = screen_rect.inset(node).to_rect()
@@ -258,9 +220,6 @@ pub(crate) fn collect_all(node: &LayoutNode, data: &mut FrameData) {
         hit_parent = u32::try_from(id).unwrap_or(NO_HIT_PARENT);
     }
 
-    // #247: scrollable nodes shift their children on exactly one axis.
-    // `scroll_offset` is non-zero only for a column, `scroll_offset_x` only
-    // for a row, so seeding both is correct for either orientation.
     let (child_x_offset, child_y_offset) = if node.is_scrollable {
         (
             i64::from(node.scroll_offset_x),
@@ -310,7 +269,6 @@ pub(crate) fn collect_all(node: &LayoutNode, data: &mut FrameData) {
     }
 }
 
-/// Paint layer and nearest interactive ancestor threaded through the DFS.
 #[derive(Clone, Copy)]
 struct HitScope {
     layer: u16,
@@ -324,7 +282,6 @@ fn record_allocated_area(node: &LayoutNode, data: &mut FrameData, id: usize) {
     data.allocated_areas[id] = Rect::new(node.pos.0, node.pos.1, node.size.0, node.size.1);
 }
 
-/// Record the content and viewport extent for the container's scroll axis.
 fn push_scroll_info(node: &LayoutNode, data: &mut FrameData) {
     if node.scroll_state_id != 0
         && let Some(scroll) = data.geometry.scrolls.last()
@@ -361,11 +318,6 @@ fn collect_all_inner(
     hit_scope: HitScope,
     depth: usize,
 ) {
-    // Hard upper bound — see `tree::MAX_LAYOUT_DEPTH`. `build_children`
-    // already enforces this at construction, so reaching it here means
-    // either a future refactor introduced a new tree-mutation path or the
-    // build-side guard regressed; surfacing an explicit panic with the
-    // same message keeps diagnostics consistent across the pipeline.
     if depth > super::tree::MAX_LAYOUT_DEPTH {
         panic!(
             "layout tree depth exceeds {}: check for recursive container nesting",
@@ -378,10 +330,6 @@ fn collect_all_inner(
     let screen_rect = SignedRect::from_node(node, x_offset, y_offset);
     let visible = screen_rect.visible_within(viewport);
     let visible_rect = visible.to_rect();
-    // Single combined block — keep `scroll_infos` and `scroll_rects` writes
-    // adjacent so the `assert_eq!(scroll_infos.len(), scroll_rects.len())`
-    // invariant in `lib.rs` cannot drift if one side is edited without the
-    // other. Mirrors the root-node path in `collect_all`.
     if node.is_scrollable {
         push_scroll_info(node, data);
         data.scroll_rects.push(visible_rect.unwrap_or_default());
@@ -413,10 +361,6 @@ fn collect_all_inner(
         });
     }
 
-    // The build-time conversion in `ContainerBuilder::group_name` /
-    // `Context::begin_container` already produced an `Arc<str>`. Cloning here
-    // is a pointer bump (atomic increment), not a heap allocation — so this
-    // collect-time handoff costs zero allocations regardless of group depth.
     let node_group_arc: Option<Arc<str>> = node.group_name.clone();
 
     if let Some(name) = &node_group_arc
@@ -443,7 +387,6 @@ fn collect_all_inner(
         if id >= data.focus_groups.len() {
             data.focus_groups.resize(id + 1, None);
         }
-        // Arc<str> clone is a pointer bump, not a heap allocation.
         data.focus_groups[id] = current_group.cloned();
     }
 

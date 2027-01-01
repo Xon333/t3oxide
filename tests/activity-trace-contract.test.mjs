@@ -20,7 +20,6 @@ function snapshot(threadId, sequence, environmentId) {
   return { snapshotSequence: sequence, projection };
 }
 
-// Exercise the companion's normal reads. Only its native HTTP and socket peers are fixtures.
 function host(t, environmentId) {
   let sequence = 10;
   const subscriptions = [];
@@ -70,7 +69,7 @@ test('Activity and native offers keep their source across a continuation and rec
 
   await a.server.watch('root', false);
   assert.equal(a.server.current.activeRunId, 'resume');
-  assert.deepEqual(a.server.current.requests, []); // An assistant question alone creates no offer.
+  assert.deepEqual(a.server.current.requests, []);
   assert.equal(a.server.current.items[0].text, 'Can you review the result?');
   assert.doesNotMatch(JSON.stringify(a.server.current), /OUTPUT_FIXTURE|AUTH_FIXTURE|SECRET_FIXTURE/);
 

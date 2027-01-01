@@ -1,7 +1,3 @@
-//! Issue #469: accessible linear output mode. Each test drives the real
-//! frame kernel through a scripted line session and checks the transcript
-//! and the widget state the answers produced.
-
 use super::*;
 
 use std::collections::VecDeque;
@@ -11,8 +7,6 @@ use crate::widgets::{
 };
 use crate::{RunConfig, TestBackend};
 
-/// Scripted input; output is a transcript with answers echoed the way a
-/// terminal in cooked mode would (masked answers are not echoed).
 struct Script {
     input: VecDeque<String>,
     out: String,

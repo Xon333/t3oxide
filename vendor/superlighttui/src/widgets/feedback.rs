@@ -1,31 +1,22 @@
-//! Feedback family state — toasts, alert levels, spinners and slider
-//! options, plus the gauge response.
-//!
-//! Rendered by `context/widgets/feedback.rs`.
-
 use super::*;
 
-/// State for toast notification display.
-///
-/// Add messages with [`ToastState::info`], [`ToastState::success`],
-/// [`ToastState::warning`], or [`ToastState::error`], then pass the state to
-/// `Context::toast` each frame. Expired messages are removed automatically.
+#[doc = " State for toast notification display."]
 #[derive(Debug, Clone)]
 pub struct ToastState {
-    /// Active toast messages, ordered oldest-first.
+    #[doc = " Active toast messages, ordered oldest-first."]
     pub messages: Vec<ToastMessage>,
 }
 
-/// A single toast notification message.
+#[doc = " A single toast notification message."]
 #[derive(Debug, Clone)]
 pub struct ToastMessage {
-    /// The text content of the notification.
+    #[doc = " The text content of the notification."]
     pub text: String,
-    /// Severity level, used to choose the display color.
+    #[doc = " Severity level, used to choose the display color."]
     pub level: ToastLevel,
-    /// The tick at which this message was created.
+    #[doc = " The tick at which this message was created."]
     pub created_tick: u64,
-    /// How many ticks the message remains visible.
+    #[doc = " How many ticks the message remains visible."]
     pub duration_ticks: u64,
 }
 
@@ -40,62 +31,62 @@ impl Default for ToastMessage {
     }
 }
 
-/// Severity level for a [`ToastMessage`].
+#[doc = " Severity level for a [`ToastMessage`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToastLevel {
-    /// Informational message (primary color).
+    #[doc = " Informational message (primary color)."]
     Info,
-    /// Success message (success color).
+    #[doc = " Success message (success color)."]
     Success,
-    /// Warning message (warning color).
+    #[doc = " Warning message (warning color)."]
     Warning,
-    /// Error message (error color).
+    #[doc = " Error message (error color)."]
     Error,
 }
 
-/// Severity level for alert widgets.
+#[doc = " Severity level for alert widgets."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlertLevel {
-    /// Informational alert.
+    #[doc = " Informational alert."]
     Info,
-    /// Success alert.
+    #[doc = " Success alert."]
     Success,
-    /// Warning alert.
+    #[doc = " Warning alert."]
     Warning,
-    /// Error alert.
+    #[doc = " Error alert."]
     Error,
 }
 
 impl ToastState {
-    /// Create an empty toast state with no messages.
+    #[doc = " Create an empty toast state with no messages."]
     pub fn new() -> Self {
         Self {
             messages: Vec::new(),
         }
     }
 
-    /// Push an informational toast visible for 30 ticks.
+    #[doc = " Push an informational toast visible for 30 ticks."]
     pub fn info(&mut self, text: impl Into<String>, tick: u64) {
         self.push(text, ToastLevel::Info, tick, 30);
     }
 
-    /// Push a success toast visible for 30 ticks.
+    #[doc = " Push a success toast visible for 30 ticks."]
     pub fn success(&mut self, text: impl Into<String>, tick: u64) {
         self.push(text, ToastLevel::Success, tick, 30);
     }
 
-    /// Push a warning toast visible for 50 ticks.
+    #[doc = " Push a warning toast visible for 50 ticks."]
     pub fn warning(&mut self, text: impl Into<String>, tick: u64) {
         self.push(text, ToastLevel::Warning, tick, 50);
     }
 
-    /// Push an error toast visible for 80 ticks.
+    #[doc = " Push an error toast visible for 80 ticks."]
     pub fn error(&mut self, text: impl Into<String>, tick: u64) {
         self.push(text, ToastLevel::Error, tick, 80);
     }
 
-    /// Push a toast with a custom level and duration.
+    #[doc = " Push a toast with a custom level and duration."]
     pub fn push(
         &mut self,
         text: impl Into<String>,
@@ -111,9 +102,7 @@ impl ToastState {
         });
     }
 
-    /// Remove all messages whose display duration has elapsed.
-    ///
-    /// Called automatically by `Context::toast` before rendering.
+    #[doc = " Remove all messages whose display duration has elapsed."]
     pub fn cleanup(&mut self, current_tick: u64) {
         self.messages.retain(|message| {
             current_tick < message.created_tick.saturating_add(message.duration_ticks)
@@ -127,50 +116,30 @@ impl Default for ToastState {
     }
 }
 
-/// Named throbber preset for [`SpinnerState`].
-///
-/// Each variant maps to a fixed frame sequence (parity with the common
-/// `cli-spinners` / `ratatui-throbber` sets). Construct a spinner from a preset
-/// with [`SpinnerState::preset`], or use the matching named constructor such as
-/// [`SpinnerState::moon`].
-///
-/// # Example
-///
-/// ```
-/// # use slt::widgets::{SpinnerState, SpinnerPreset};
-/// let s = SpinnerState::preset(SpinnerPreset::Arrow);
-/// assert_eq!(s, SpinnerState::arrow());
-/// ```
-///
-/// Available since `0.21.1`.
+#[doc = " Named throbber preset for [`SpinnerState`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SpinnerPreset {
-    /// Braille dots: `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏`.
+    #[doc = " Braille dots: `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏`."]
     Dots,
-    /// ASCII line: `| / - \`.
+    #[doc = " ASCII line: `| / - \\`."]
     Line,
-    /// Moon phases: `🌑 🌒 🌓 🌔 🌕 🌖 🌗 🌘`.
+    #[doc = " Moon phases: `🌑 🌒 🌓 🌔 🌕 🌖 🌗 🌘`."]
     Moon,
-    /// Bouncing bar between brackets: `(●    )` … `(    ●)` and back.
+    #[doc = " Bouncing bar between brackets: `(●    )` … `(    ●)` and back."]
     Bounce,
-    /// Quarter-circle arc: `◜ ◠ ◝ ◞ ◡ ◟`.
+    #[doc = " Quarter-circle arc: `◜ ◠ ◝ ◞ ◡ ◟`."]
     Circle,
-    /// Travelling braille dot: `⠁ ⠂ ⠄ ⡀ ⢀ ⠠ ⠐ ⠈`.
+    #[doc = " Travelling braille dot: `⠁ ⠂ ⠄ ⡀ ⢀ ⠠ ⠐ ⠈`."]
     Points,
-    /// Half-circle arc: `◜ ◠ ◝ ◞ ◡ ◟`.
+    #[doc = " Half-circle arc: `◜ ◠ ◝ ◞ ◡ ◟`."]
     Arc,
-    /// Toggle pulse: `⊶ ⊷`.
+    #[doc = " Toggle pulse: `⊶ ⊷`."]
     Toggle,
-    /// Clockwise arrow: `← ↖ ↑ ↗ → ↘ ↓ ↙`.
+    #[doc = " Clockwise arrow: `← ↖ ↑ ↗ → ↘ ↓ ↙`."]
     Arrow,
 }
 
-/// State for an animated spinner widget.
-///
-/// Create with a named constructor such as [`SpinnerState::dots`] or
-/// [`SpinnerState::line`] (or from a [`SpinnerPreset`] via
-/// [`SpinnerState::preset`]), then pass to `Context::spinner` each frame. The
-/// frame advances automatically with the tick counter.
+#[doc = " State for an animated spinner widget."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpinnerState {
     chars: &'static [char],
@@ -195,104 +164,60 @@ static TOGGLE_CHARS: &[char] = &['⊶', '⊷'];
 static ARROW_CHARS: &[char] = &['←', '↖', '↑', '↗', '→', '↘', '↓', '↙'];
 
 impl SpinnerState {
-    /// Create a dots-style spinner using braille characters.
-    ///
-    /// Cycles through: `⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏`
+    #[doc = " Create a dots-style spinner using braille characters."]
     pub fn dots() -> Self {
         Self { chars: DOTS_CHARS }
     }
 
-    /// Create a line-style spinner using ASCII characters.
-    ///
-    /// Cycles through: `| / - \`
+    #[doc = " Create a line-style spinner using ASCII characters."]
     pub fn line() -> Self {
         Self { chars: LINE_CHARS }
     }
 
-    /// Create a moon-phase spinner.
-    ///
-    /// Cycles through: `🌑 🌒 🌓 🌔 🌕 🌖 🌗 🌘`
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Create a moon-phase spinner."]
     pub fn moon() -> Self {
         Self { chars: MOON_CHARS }
     }
 
-    /// Create a bouncing single-dot spinner.
-    ///
-    /// Cycles through `⠁ ⠂ ⠄ ⠂`, giving a dot that rises and falls in place.
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Create a bouncing single-dot spinner."]
     pub fn bounce() -> Self {
         Self {
             chars: BOUNCE_CHARS,
         }
     }
 
-    /// Create a quarter-circle arc spinner.
-    ///
-    /// Cycles through: `◜ ◠ ◝ ◞ ◡ ◟`
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Create a quarter-circle arc spinner."]
     pub fn circle() -> Self {
         Self {
             chars: CIRCLE_CHARS,
         }
     }
 
-    /// Create a travelling braille-dot ("points") spinner.
-    ///
-    /// Cycles through: `⠁ ⠂ ⠄ ⡀ ⢀ ⠠ ⠐ ⠈`
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Create a travelling braille-dot (\"points\") spinner."]
     pub fn points() -> Self {
         Self {
             chars: POINTS_CHARS,
         }
     }
 
-    /// Create a half-circle arc spinner.
-    ///
-    /// Cycles through: `◜ ◠ ◝ ◞ ◡ ◟`
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Create a half-circle arc spinner."]
     pub fn arc() -> Self {
         Self { chars: ARC_CHARS }
     }
 
-    /// Create a two-frame toggle/pulse spinner.
-    ///
-    /// Cycles through: `⊶ ⊷`
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Create a two-frame toggle/pulse spinner."]
     pub fn toggle() -> Self {
         Self {
             chars: TOGGLE_CHARS,
         }
     }
 
-    /// Create a rotating-arrow spinner.
-    ///
-    /// Cycles clockwise through: `← ↖ ↑ ↗ → ↘ ↓ ↙`
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Create a rotating-arrow spinner."]
     pub fn arrow() -> Self {
         Self { chars: ARROW_CHARS }
     }
 
-    /// Create a spinner from a named [`SpinnerPreset`].
-    ///
-    /// Equivalent to calling the matching named constructor.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # use slt::widgets::{SpinnerState, SpinnerPreset};
-    /// let s = SpinnerState::preset(SpinnerPreset::Moon);
-    /// assert_eq!(s, SpinnerState::moon());
-    /// ```
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Create a spinner from a named [`SpinnerPreset`]."]
     pub fn preset(preset: SpinnerPreset) -> Self {
         match preset {
             SpinnerPreset::Dots => Self::dots(),
@@ -307,23 +232,12 @@ impl SpinnerState {
         }
     }
 
-    /// Number of distinct frames in this spinner's cycle.
-    ///
-    /// Useful for tests and for detecting wrap-around.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # use slt::widgets::SpinnerState;
-    /// assert_eq!(SpinnerState::line().frame_count(), 4);
-    /// ```
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Number of distinct frames in this spinner's cycle."]
     pub fn frame_count(&self) -> usize {
         self.chars.len()
     }
 
-    /// Return the spinner character for the given tick.
+    #[doc = " Return the spinner character for the given tick."]
     pub fn frame(&self, tick: u64) -> char {
         if self.chars.is_empty() {
             return ' ';
@@ -338,7 +252,7 @@ impl Default for SpinnerState {
     }
 }
 
-/// Optional configuration for [`Context::slider_with`](crate::Context::slider_with).
+#[doc = " Optional configuration for [`Context::slider_with`](crate::Context::slider_with)."]
 #[derive(Debug, Clone)]
 pub struct SliderOpts {
     pub(crate) label: String,
@@ -347,7 +261,7 @@ pub struct SliderOpts {
 }
 
 impl SliderOpts {
-    /// Create slider options with an automatic step of one twentieth of the span.
+    #[doc = " Create slider options with an automatic step of one twentieth of the span."]
     pub fn new(label: impl Into<String>, range: std::ops::RangeInclusive<f64>) -> Self {
         Self {
             label: label.into(),
@@ -356,7 +270,7 @@ impl SliderOpts {
         }
     }
 
-    /// Set an explicit finite positive keyboard step.
+    #[doc = " Set an explicit finite positive keyboard step."]
     #[must_use]
     pub fn step(mut self, step: f64) -> Self {
         self.step = Some(normalize_numeric_step(step));
@@ -368,20 +282,17 @@ impl SliderOpts {
 mod spinner_tests {
     use super::{SpinnerPreset, SpinnerState};
 
-    /// Collect one full cycle of frames for a spinner.
     fn cycle(s: &SpinnerState) -> Vec<char> {
         (0..s.frame_count() as u64).map(|t| s.frame(t)).collect()
     }
 
     #[test]
     fn existing_presets_unchanged() {
-        // dots() and line() must keep their historic sequences.
         assert_eq!(
             cycle(&SpinnerState::dots()),
             vec!['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
         );
         assert_eq!(cycle(&SpinnerState::line()), vec!['|', '/', '-', '\\']);
-        // Default stays dots().
         assert_eq!(SpinnerState::default(), SpinnerState::dots());
     }
 
@@ -428,10 +339,8 @@ mod spinner_tests {
     fn frame_cycles_modulo_length() {
         let s = SpinnerState::arrow();
         let n = s.frame_count() as u64;
-        // Tick 0 and one full revolution later yield the same frame.
         assert_eq!(s.frame(0), s.frame(n));
         assert_eq!(s.frame(1), s.frame(n + 1));
-        // Wrap-around at the boundary.
         assert_eq!(s.frame(n - 1), '↙');
         assert_eq!(s.frame(n), '←');
     }
@@ -465,28 +374,20 @@ mod spinner_tests {
 
     #[test]
     fn frame_handles_large_tick_without_panicking() {
-        // Edge case: very large tick must wrap, not overflow/panic.
         let s = SpinnerState::moon();
         let n = s.frame_count() as u64;
         assert_eq!(s.frame(u64::MAX), s.frame(u64::MAX % n));
     }
 }
 
-/// Response from [`Context::gauge`](crate::Context::gauge) and
-/// [`Context::line_gauge`](crate::Context::line_gauge).
-///
-/// Wraps the row-level [`Response`] plus the rendered ratio so callers can
-/// confirm the displayed value (clamped to `0.0..=1.0`). Implements
-/// `Deref<Target = Response>` so `r.hovered` etc. work directly.
-///
-/// `ratio` is `f64` so the gauge family aligns with `animate_value`, chart
-/// APIs, and `progress_bar`.
+#[doc = " Response from [`Context::gauge`](crate::Context::gauge) and"]
+#[doc = " [`Context::line_gauge`](crate::Context::line_gauge)."]
 #[derive(Debug, Clone, Default)]
 #[must_use = "GaugeResponse contains interaction state — check .hovered or .ratio"]
 pub struct GaugeResponse {
-    /// The row-level interaction response.
+    #[doc = " The row-level interaction response."]
     pub response: Response,
-    /// The clamped ratio that was rendered (always `0.0..=1.0`).
+    #[doc = " The clamped ratio that was rendered (always `0.0..=1.0`)."]
     pub ratio: f64,
 }
 

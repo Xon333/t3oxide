@@ -1,43 +1,22 @@
-//! Half-block image rendering for terminals with truecolor support.
-//!
-//! Uses `▀` (upper half block) with foreground/background colors to render
-//! two vertical pixels per terminal cell, achieving 2x vertical resolution.
-
 #[cfg(feature = "image")]
 use image::DynamicImage;
 
 use crate::style::Color;
 
-/// A terminal-renderable image stored as a grid of [`Color`] values.
-///
-/// Each cell contains a foreground color (upper pixel) and background color
-/// (lower pixel), rendered using the `▀` half-block character.
-///
-/// Create from an [`image::DynamicImage`] with [`HalfBlockImage::from_dynamic`]
-/// (requires `image` feature), or construct manually from raw RGB data with
-/// [`HalfBlockImage::from_rgb`].
+#[doc = " A terminal-renderable image stored as a grid of [`Color`] values."]
 pub struct HalfBlockImage {
-    /// Width in terminal columns.
+    #[doc = " Width in terminal columns."]
     pub width: u32,
-    /// Height in terminal rows (each row = 2 image pixels).
+    #[doc = " Height in terminal rows (each row = 2 image pixels)."]
     pub height: u32,
-    /// Row-major pairs of (upper_color, lower_color) for each cell.
+    #[doc = " Row-major pairs of (upper_color, lower_color) for each cell."]
     pub pixels: Vec<(Color, Color)>,
 }
 
 #[cfg(feature = "image")]
 impl HalfBlockImage {
-    /// Create a half-block image from a [`DynamicImage`], resized to fit
-    /// the given terminal cell dimensions.
-    ///
-    /// The image is resized to `width x (height * 2)` pixels using Lanczos3
-    /// filtering, then each pair of vertically adjacent pixels is packed
-    /// into one terminal cell.
-    ///
-    /// If `width * height * 2` would overflow or exceed the crate-internal
-    /// image pixel cap (~16M pixels), returns an empty image rather than
-    /// panicking or allocating gigabytes. Legitimate terminal-scale inputs
-    /// are far below this cap.
+    #[doc = " Create a half-block image from a [`DynamicImage`], resized to fit"]
+    #[doc = " the given terminal cell dimensions."]
     pub fn from_dynamic(img: &DynamicImage, width: u32, height: u32) -> Self {
         let Some(pixel_height) = height.checked_mul(2) else {
             return Self::empty(width, height);
@@ -73,12 +52,7 @@ impl HalfBlockImage {
 }
 
 impl HalfBlockImage {
-    /// Create a half-block image from raw RGB pixel data.
-    ///
-    /// `rgb_data` must contain `width x pixel_height x 3` bytes in row-major
-    /// RGB order, where `pixel_height = height * 2`. Oversized inputs that
-    /// would overflow or exceed the crate-internal image pixel cap are
-    /// returned as an empty image instead of allocating.
+    #[doc = " Create a half-block image from raw RGB pixel data."]
     pub fn from_rgb(rgb_data: &[u8], width: u32, height: u32) -> Self {
         let Some(pixel_height) = height.checked_mul(2) else {
             return Self::empty(width, height);
@@ -146,8 +120,6 @@ mod tests {
 
     #[test]
     fn from_rgb_rejects_oversized_dimensions() {
-        // 10_000 × 10_000 × 2 = 2×10^8 pixels — well above MAX_IMAGE_PIXELS.
-        // Must not allocate gigabytes; must return an empty image.
         let img = HalfBlockImage::from_rgb(&[], 10_000, 10_000);
         assert!(img.pixels.is_empty());
     }

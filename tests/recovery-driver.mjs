@@ -1,10 +1,4 @@
 #!/usr/bin/env node
-// Opt-in acceptance driver: run the real adapter and SIGKILL only this helper at
-// a selected command boundary. No command is generated or retried by the driver.
-// --adapter /absolute/installed/main.mjs --config /private/host.json
-// --cut-id <operation-id> --cut-at before-dispatch|upstream-ack|journal-ack
-// Feed a normal v1 operation on stdin, then retry the identical line through a
-// fresh, ordinary installed helper. Never point this at a non-disposable task.
 import { dirname, resolve, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 const argv = process.argv.slice(2);

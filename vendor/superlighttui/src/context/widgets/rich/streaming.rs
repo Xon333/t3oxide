@@ -1,32 +1,11 @@
-//! AI-oriented streaming widgets: `streaming_text`, `streaming_markdown`,
-//! `tool_approval` and `context_bar`.
-
 use super::*;
 
 impl Context {
-    /// Render streaming text with a typing cursor indicator.
-    ///
-    /// Displays the accumulated text content. While `streaming` is true,
-    /// shows a blinking cursor (`▌`) at the end.
-    ///
-    /// ```no_run
-    /// use slt::widgets::StreamingTextState;
-    ///
-    /// let mut stream = StreamingTextState::new();
-    /// stream.start();
-    /// stream.push("Hello from ");
-    /// stream.push("the AI!");
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     // Push new tokens here as they arrive (e.g. drained from a channel).
-    ///     ui.streaming_text(&mut stream);
-    /// })?;
-    /// # Ok::<_, std::io::Error>(())
-    /// ```
+    #[doc = " Render streaming text with a typing cursor indicator."]
     pub fn streaming_text(&mut self, state: &mut StreamingTextState) -> Response {
         if state.streaming {
             state.cursor_tick = state.cursor_tick.wrapping_add(1);
             state.cursor_visible = (state.cursor_tick / 8).is_multiple_of(2);
-            // #490: the cursor blinks on rendered ticks.
             self.request_frame();
         }
 
@@ -48,26 +27,7 @@ impl Context {
         Response::none()
     }
 
-    /// Render streaming markdown with a typing cursor indicator.
-    ///
-    /// Parses accumulated markdown content line-by-line while streaming.
-    /// Supports headings, lists, inline formatting, horizontal rules, and
-    /// fenced code blocks with open/close tracking across stream chunks.
-    ///
-    /// ```no_run
-    /// use slt::widgets::StreamingMarkdownState;
-    ///
-    /// let mut stream = StreamingMarkdownState::new();
-    /// stream.start();
-    /// stream.push("# Hello\n");
-    /// stream.push("- **streaming** markdown\n");
-    /// stream.push("```rust\nlet x = 1;\n");
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     // Push new chunks here as they arrive (e.g. drained from a channel).
-    ///     ui.streaming_markdown(&mut stream);
-    /// })?;
-    /// # Ok::<_, std::io::Error>(())
-    /// ```
+    #[doc = " Render streaming markdown with a typing cursor indicator."]
     pub fn streaming_markdown(
         &mut self,
         state: &mut crate::widgets::StreamingMarkdownState,
@@ -75,7 +35,6 @@ impl Context {
         if state.streaming {
             state.cursor_tick = state.cursor_tick.wrapping_add(1);
             state.cursor_visible = (state.cursor_tick / 8).is_multiple_of(2);
-            // #490: the cursor blinks on rendered ticks.
             self.request_frame();
         }
 
@@ -305,23 +264,7 @@ impl Context {
         Response::none()
     }
 
-    /// Render a tool approval widget with approve/reject buttons.
-    ///
-    /// Shows the tool name, description, and two action buttons.
-    /// Returns the updated [`ApprovalAction`] each frame.
-    ///
-    /// ```no_run
-    /// use slt::widgets::{ApprovalAction, ToolApprovalState};
-    ///
-    /// let mut tool = ToolApprovalState::new("read_file", "Read contents of config.toml");
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     ui.tool_approval(&mut tool);
-    ///     if tool.action == ApprovalAction::Approved {
-    ///         // run the tool
-    ///     }
-    /// })?;
-    /// # Ok::<_, std::io::Error>(())
-    /// ```
+    #[doc = " Render a tool approval widget with approve/reject buttons."]
     pub fn tool_approval(&mut self, state: &mut ToolApprovalState) -> Response {
         let old_action = state.action;
         let theme = self.theme;
@@ -357,18 +300,7 @@ impl Context {
         }
     }
 
-    /// Render a context bar showing active context items with token counts.
-    ///
-    /// Displays a horizontal bar of context sources (files, URLs, etc.)
-    /// with their token counts, useful for AI chat interfaces.
-    ///
-    /// ```no_run
-    /// # use slt::widgets::ContextItem;
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// let items = vec![ContextItem::new("main.rs", 1200), ContextItem::new("lib.rs", 800)];
-    /// ui.context_bar(&items);
-    /// # });
-    /// ```
+    #[doc = " Render a context bar showing active context items with token counts."]
     pub fn context_bar(&mut self, items: &[ContextItem]) -> Response {
         if items.is_empty() {
             return Response::none();

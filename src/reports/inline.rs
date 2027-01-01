@@ -1,4 +1,3 @@
-//! Prepare inline Markdown as one word-wrapped flow. Every run retains its link target.
 use super::LinkContext;
 use percent_encoding::percent_decode_str;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd, TextMergeStream};
@@ -92,8 +91,6 @@ impl LinkTarget {
         if raw.is_empty() || raw.starts_with(['#', '?']) {
             return None;
         }
-        // CommonMark unescapes Markdown syntax. Decode URL escapes once for
-        // destinations, while bare and code paths already name literal files.
         let path = if markdown {
             percent_decode_str(raw).decode_utf8().ok()?
         } else {

@@ -1,4 +1,3 @@
-//! OS-backed ownership shared by independent client processes.
 use super::{atomic_write, read_json_record};
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -58,8 +57,6 @@ impl StateLease {
 
     fn draft_admission(path: &Path, identity: &str) -> Result<Self> {
         prepare_lease_directory(path)?;
-        // A lookup can briefly lock a vacant draft. Serialize that probe
-        // with editor admission so it cannot look like another writer.
         Self::transaction(&source_path(path, "draft-admission", identity))
     }
 
@@ -74,7 +71,6 @@ impl StateLease {
         Ok(self)
     }
 
-    /// Publish launcher metadata under the exact held draft lease.
     pub(crate) fn publish_owner(&self, owner: &Value) -> Result<()> {
         let path = self.owner.as_ref().context("A draft lease is required")?;
         let data = serde_json::to_vec(owner)?;
@@ -110,7 +106,6 @@ impl StateLease {
 
 impl Drop for StateLease {
     fn drop(&mut self) {
-        // A fork can retain this open-file description until exec.
         if let Some(path) = &self.owner {
             let _ = fs::remove_file(path);
         }
@@ -205,7 +200,6 @@ mod tests {
         let directory = tempfile::TempDir::new().unwrap();
         let path = directory.path().join("lease.lock");
         let first = StateLease::exclusive(&path, "busy").unwrap();
-        // Duplicate the open-file description a fork temporarily retains.
         let inherited = first.file.try_clone().unwrap();
         assert!(StateLease::exclusive(&path, "busy").is_err());
         drop(first);

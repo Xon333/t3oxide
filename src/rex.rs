@@ -1,10 +1,3 @@
-//! Native Rex workspace placement. The state lease identifies an existing writer.
-//!
-//! The session-label lookup and literal launch argv follow Fleet Launcher
-//! (Xon333/fleet-terminal@d3107f16, commands/configurator/workspaces.py).
-//! Stable-block targeting follows terminal-browser's MIT Rex adapter
-//! (zenbu-labs/terminal-browser@690f59f2, pixel/packages/pixel/src/terminal/terminals/rex.ts).
-
 use crate::{
     cli::Args,
     config::Environment,
@@ -28,7 +21,6 @@ use std::{
 const SHELL: &str = "com.superlogical.terminal.shell";
 const SESSION: &str = "t3oxide";
 
-/// A Rex tab, split beside the current block, or floating layer.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Placement {
     #[default]
@@ -50,7 +42,6 @@ impl FromStr for Placement {
     }
 }
 
-/// The surface to open in the new terminal.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PaneView {
     #[default]
@@ -98,7 +89,6 @@ impl FromStr for PaneView {
     }
 }
 
-/// Full IDs from Rex, suitable for later user-directed inspection or selection.
 #[derive(Debug, Serialize)]
 pub struct OpenResult {
     pub session_id: String,
@@ -137,14 +127,10 @@ fn current_rex_block() -> Option<String> {
         .filter(|block| full_block_id(block))
 }
 
-/// Check whether Rex supplied the full ID of the current block.
-///
-/// The launcher verifies the ID with the server before placing a pane.
 pub fn is_available() -> bool {
     current_rex_block().is_some()
 }
 
-/// Check whether the session's displays can use this Mac's pasteboard.
 #[cfg(target_os = "macos")]
 pub(crate) fn clipboard_is_local() -> Result<bool> {
     if env::var_os("REX_BLOCK").is_none() {
@@ -160,13 +146,11 @@ pub(crate) fn clipboard_is_local() -> Result<bool> {
 fn local_clipboard_displays(clients: &Value, session: &str) -> bool {
     let displays = array(clients, "clients").iter().filter(|client| {
         let sessions = array(client, "session_ids");
-        // Displays with no explicit session list may use attach_all.
         client["connection_state"] != "lost"
             && (sessions.is_empty() || sessions.iter().any(|id| id == session))
     });
     let mut local = false;
     for client in displays {
-        // Rex supplies the transport and principal from the actual connection.
         if client["principal"]["kind"] != "peer"
             || client["principal"]["transport"] != "unix"
             || client["info"]["platform"] != "macos"
@@ -178,11 +162,9 @@ fn local_clipboard_displays(clients: &Value, session: &str) -> bool {
     local
 }
 
-/// Open a verified local source file on the client that owns this Rex block.
 pub(crate) fn open_local_file(path: &Path) -> Result<()> {
     let output = if is_available() {
         let (rex, block) = Rex::current()?;
-        // rex open uses the originating block to choose the display client.
         Command::new(rex.bin)
             .args(["--autostart=false", "open", "--"])
             .env("REX_BLOCK", block)
@@ -207,7 +189,6 @@ pub(crate) fn open_local_file(path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the optional executable once for this client. An explicit override wins.
 pub(crate) fn leaf_executable() -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let executable = |path: PathBuf| {
@@ -228,20 +209,16 @@ pub(crate) struct LeafCommand {
     args: Vec<String>,
 }
 
-/// A Rex waiter is a read-only CLI child. Closing the TUI releases only the waiter.
 pub(crate) struct LeafWait {
     child: Child,
     event: File,
 }
 
 impl LeafWait {
-    /// Returns the Leaf exit code from Rex's terminal event. Rex uses -1 when
-    /// the child has no exit code.
     pub fn try_wait(&mut self) -> Result<Option<i32>> {
         let Some(status) = self.child.try_wait().context("Wait for Rex")? else {
             return Ok(None);
         };
-        // A regular file lets us read the completed event without waiting on a pipe.
         self.event.rewind().context("Read Rex wait event")?;
         let mut bytes = Vec::new();
         const MAX_EVENT_BYTES: u64 = 8192;
@@ -278,7 +255,6 @@ impl LeafCommand {
         }
     }
 
-    /// The caller must release the SLT session before starting a foreground child.
     pub fn foreground(&self) -> Result<std::process::Child> {
         Command::new(&self.executable)
             .args(&self.args)
@@ -363,7 +339,6 @@ impl Rex {
 
     fn current() -> Result<(Self, String)> {
         let block = current_rex_block().context("This terminal has no Rex block")?;
-        // Rex supplies the CLI helper directory to the programs it starts.
         let bin = env::var_os("REX_BIN_DIR")
             .map(PathBuf::from)
             .filter(|path| {
@@ -533,8 +508,6 @@ fn same_terminal(owner: u64, child: Option<u64>) -> Result<bool> {
     let Some(child) = child else {
         return Ok(false);
     };
-    // Rex can report its macOS login wrapper as both child and foreground.
-    // terminal-browser compares the reported process's actual tty via ps.
     let output = Command::new("/bin/ps")
         .args(["-o", "pid=,tty=", "-p", &format!("{owner},{child}")])
         .output()
@@ -574,19 +547,11 @@ fn field(
         .with_context(|| format!("Rex response missing {key:?}"))
 }
 
-/// Record the current Rex block beside the held, exact conversation draft lease.
-///
-/// # Errors
-///
-/// Returns an error if the local Rex server cannot verify the current block or
-/// if the owner record cannot be saved.
 pub(crate) fn publish_owner(lease: &StateLease) -> Result<()> {
     if !is_available() {
         return Ok(());
     }
     let (rex, block_id) = Rex::current()?;
-    // Explicit -S selects the safe local socket and makes the CLI ignore
-    // ambient block selectors. Resolve the full block ID at the server.
     rex.position(&block_id)?;
     lease.publish_owner(&serde_json::to_value(Owner {
         host_id: rex.host_id()?,
@@ -697,12 +662,6 @@ fn await_owner(args: &Args, source: Option<&ThreadIdentity>, result: &OpenResult
     }
 }
 
-/// Open beside the current Rex block or focus the existing conversation owner.
-///
-/// # Errors
-///
-/// Returns an error if Rex cannot identify the source block, the existing draft
-/// owner is outside Rex, or the native placement fails.
 pub fn open(
     args: &Args,
     source: Option<(&Environment, &str)>,
@@ -835,7 +794,6 @@ fn open_workspace(
 pub(crate) fn launch(args: &Args, source: Option<(&Environment, &str)>) -> Result<()> {
     let rex = Rex::local();
     let result = open_workspace(&rex, args, source)?;
-    // Print the IDs even if the optional client selection later fails.
     println!("{}", serde_json::to_string(&result)?);
     if let Some(client) = args.rex_client.as_deref() {
         run_rex(rex.command().args([
@@ -855,7 +813,6 @@ pub(crate) fn program_status(metadata: &Value, requests: &[Value]) -> Option<slt
     use slt::{ProgramKind, ProgramState, ProgramStatus};
 
     let status = |state, message| ProgramStatus::new(state).app("t3oxide").message(message);
-    // A verified native offer is the only source of a permission or question badge.
     for (offer, kind, message) in [
         (
             "approval_request",

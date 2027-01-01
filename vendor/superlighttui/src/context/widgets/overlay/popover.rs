@@ -1,48 +1,26 @@
-//! Element-anchored floating panels (#459): placement math with edge
-//! flipping and clamping, the floating-panel primitive shared by popovers,
-//! menus and the select dropdown, and [`Context::popover`].
-
 use super::*;
 use crate::layout::build_tree;
 use crate::widgets::PopoverResponse;
 
-/// Side of an anchor rect a [`Context::popover`] (or menu) opens on.
-///
-/// The panel flips to the opposite side when it does not fit on the
-/// requested one but fits (or has more room) there, and is clamped inside the
-/// terminal area on the cross axis, like CSS anchor positioning with
-/// `position-try-fallbacks: flip-block, flip-inline`.
-///
-/// | Placement | Panel position |
-/// |---|---|
-/// | `Below` | under the anchor, left edges aligned |
-/// | `BelowEnd` | under the anchor, right edges aligned |
-/// | `Above` | over the anchor, left edges aligned |
-/// | `AboveEnd` | over the anchor, right edges aligned |
-/// | `Right` | right of the anchor, top edges aligned |
-/// | `Left` | left of the anchor, top edges aligned |
+#[doc = " Side of an anchor rect a [`Context::popover`] (or menu) opens on."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Placement {
-    /// Below the anchor, left edges aligned (default).
+    #[doc = " Below the anchor, left edges aligned (default)."]
     #[default]
     Below,
-    /// Below the anchor, right edges aligned.
+    #[doc = " Below the anchor, right edges aligned."]
     BelowEnd,
-    /// Above the anchor, left edges aligned.
+    #[doc = " Above the anchor, left edges aligned."]
     Above,
-    /// Above the anchor, right edges aligned.
+    #[doc = " Above the anchor, right edges aligned."]
     AboveEnd,
-    /// Right of the anchor, top edges aligned.
+    #[doc = " Right of the anchor, top edges aligned."]
     Right,
-    /// Left of the anchor, top edges aligned.
+    #[doc = " Left of the anchor, top edges aligned."]
     Left,
 }
 
-/// Where a panel of `size` goes for `anchor` and `placement` inside `area`.
-///
-/// Returns the panel rect (always inside `area`, shrunk to it when larger)
-/// and the placement actually used after flipping.
 pub(crate) fn place_popover(
     anchor: Rect,
     size: (u32, u32),
@@ -55,8 +33,6 @@ pub(crate) fn place_popover(
         let hi = lo.saturating_add(extent.saturating_sub(len));
         value.clamp(lo, hi)
     };
-    // Prefer the requested side when it fits; otherwise the other side when
-    // it fits; otherwise whichever side has more room (ties keep the request).
     let choose = |preferred_room: u32, other_room: u32, len: u32| -> bool {
         len <= preferred_room || (len > other_room && preferred_room >= other_room)
     };
@@ -128,17 +104,10 @@ pub(crate) fn place_popover(
 }
 
 impl Context {
-    /// Full terminal area in screen cells.
     pub(crate) fn screen_area(&self) -> Rect {
         Rect::new(0, 0, self.area_width, self.area_height)
     }
 
-    /// Render `f` in a bordered floating panel at exactly `rect`.
-    ///
-    /// The panel lives in its own overlay layer, so it paints over the base
-    /// layout without reflowing it and blocks clicks on what it covers. With
-    /// `backdrop`, the rest of the screen also swallows presses for this
-    /// frame's hit map (light dismiss that does not click through).
     pub(crate) fn floating_panel(
         &mut self,
         rect: Rect,
@@ -172,8 +141,6 @@ impl Context {
         panel
     }
 
-    /// Measure the natural size of the container recorded at
-    /// `commands[start..]` (cells, clamped to the terminal area).
     fn measure_recorded(&self, start: usize) -> (u32, u32) {
         let mut commands: Vec<Command> = self.commands[start..].to_vec();
         let mut root = build_tree(&mut commands);
@@ -182,7 +149,6 @@ impl Context {
         (width, height)
     }
 
-    /// Move the first container recorded at or after `start` to `rect`.
     fn place_recorded(&mut self, start: usize, rect: Rect) {
         let Some(index) = (start..self.commands.len())
             .find(|&index| matches!(self.commands[index], Command::BeginContainer(_)))
@@ -197,56 +163,8 @@ impl Context {
         self.invalidate_geometry_cache_from(index);
     }
 
-    /// Render floating content next to an element, like a CSS
-    /// anchor-positioned popover.
-    ///
-    /// `anchor` is usually the [`Response::rect`] of the widget the popover
-    /// belongs to. The content is drawn in a bordered panel (one cell of
-    /// horizontal padding) on the `placement` side of the anchor. Note that a
-    /// widget in a column stretches to the column's width, so its rect may be
-    /// wider than its text. When the panel does not fit, it flips to
-    /// the opposite side, and it is clamped inside the terminal area, so a
-    /// popover for a widget near the bottom edge opens above it. The panel
-    /// floats above the layout (opening it never moves other widgets) and
-    /// blocks clicks on what it covers.
-    ///
-    /// A popover is shown while you call this method. Close it when the
-    /// returned [`PopoverResponse::dismissed`] is set: `Esc` was pressed, or a
-    /// mouse press landed outside both the panel and `anchor` (that press
-    /// still reaches the widget under the pointer, like HTML
-    /// `popover="auto"`). For menus that swallow the outside click and own
-    /// the keyboard, use [`context_menu`](Self::context_menu) or
-    /// [`menu_bar`](Self::menu_bar).
-    ///
-    /// `Response::rect` is the previous frame's layout, so on the very first
-    /// frame a widget is drawn its rect is empty and the popover opens at the
-    /// top-left; it settles next frame.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::{Placement, TestBackend};
-    ///
-    /// let mut open = true;
-    /// let mut tb = TestBackend::new(40, 10);
-    /// for _ in 0..2 {
-    ///     tb.render(|ui| {
-    ///         let info = ui.button("Info").show();
-    ///         if info.clicked {
-    ///             open = !open;
-    ///         }
-    ///         if open {
-    ///             let pop = ui.popover(info.rect, Placement::Below, |ui| {
-    ///                 ui.text("Saved 3 files");
-    ///             });
-    ///             if pop.dismissed {
-    ///                 open = false;
-    ///             }
-    ///         }
-    ///     });
-    /// }
-    /// tb.assert_contains("Saved 3 files");
-    /// ```
+    #[doc = " Render floating content next to an element, like a CSS"]
+    #[doc = " anchor-positioned popover."]
     pub fn popover(
         &mut self,
         anchor: Rect,
@@ -256,8 +174,6 @@ impl Context {
         let area = self.screen_area();
         let border = self.theme.border;
         let surface = self.theme.surface;
-        // A stable identity for the panel slot (anchor + side), so the
-        // previous frame tells whether the popover was already showing.
         let key = crate::runtime::hashed_focus_key((
             "slt-popover",
             anchor.x,
@@ -393,7 +309,6 @@ mod tests {
 
     #[test]
     fn neither_side_fits_picks_more_room_and_clamps() {
-        // 12 rows above, 7 below, 15 tall: neither fits, above has more room.
         let (rect, side) = place_popover(Rect::new(0, 12, 4, 1), (10, 15), Placement::Below, AREA);
         assert_eq!(side, Placement::Above);
         assert_eq!(rect.y, 0);

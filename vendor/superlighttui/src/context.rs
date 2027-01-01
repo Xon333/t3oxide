@@ -1,13 +1,3 @@
-//! `Context` — the per-frame handle threaded into every render closure.
-//!
-//! This file defines the [`Context`] struct itself plus the dispatching
-//! facade that imports widget impl blocks from the `widgets` sub-module,
-//! which groups them by widget family (`widgets/<family>.rs`, paired with
-//! the state file of the same name in [`crate::widgets`]).
-//! See [`crate`] root for the entry-point [`crate::run`] / [`crate::frame`]
-//! functions and `docs/internals/architecture.md` for the 5-layer model that
-//! organizes which method lives where.
-
 use crate::FrameState;
 use crate::chart::{Candle, ChartBuilder, HistogramBuilder, build_histogram_config, render_chart};
 use crate::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseKind};
@@ -88,7 +78,6 @@ pub(crate) use pointer::*;
 mod pointer_shape;
 pub use pointer_shape::PointerShape;
 
-/// Issue #234: in-frame async task API (`spawn`/`poll`), gated behind `async`.
 #[cfg(feature = "async")]
 mod async_tasks;
 #[cfg(feature = "async")]

@@ -121,7 +121,6 @@ async def run_terminal(binary, config, fixture_state, item, broadcast, updates):
     terminal = Terminal(binary, config, config.parent / "rust-state.json", columns=100, rows=32)
     try:
         frame = await wait_screen(terminal, "F1 Actions")
-        # A PTY read can contain both the shell and the populated screen.
         populated = frame
         if "Fixture response" not in terminal.text:
             populated = await wait_screen(terminal, "Fixture response")
@@ -176,7 +175,6 @@ async def idle_check(binary, host, fixture_state, item, broadcast, *, enforce):
 
         loop.add_reader(terminal.master, terminal.read_output)
         try:
-            # Let the initial ACK, layout follow-up, and startup data settle.
             await asyncio.sleep(0.5)
             output_before = terminal.bytes
             if sys.platform == "linux":
@@ -208,14 +206,12 @@ async def idle_check(binary, host, fixture_state, item, broadcast, *, enforce):
         finally:
             loop.remove_reader(terminal.master)
 
-        # A parked loop must still wake for native data and terminal input.
         item["text"] = "Update after idle"
         await broadcast("turn-item.updated", item)
         await wait_screen(terminal, "Update after idle")
         draft = "draft after idle"
         os.write(terminal.master, draft.encode())
         await wait_screen(terminal, draft)
-        # Observe the debounce before exit can flush the draft itself.
         deadline = time.monotonic() + 2
         while not state.exists() or draft not in state.read_text():
             assert time.monotonic() < deadline, "Draft deadline did not wake the idle loop"
@@ -275,7 +271,6 @@ async def benchmark(binary, host, fixture_state, item, broadcast):
 
 
 def isolated_environment(home):
-    # Keep dashboard and clipboard paths away from the invoking user's accounts.
     for name in (
         "GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
         "REX_BIN_DIR", "REX_BLOCK", "REX_CLIENT", "REX_HOME", "REX_SERVER", "REX_SESSION",

@@ -1,6 +1,3 @@
-//! Sixel image encoding: RGBA resampling, 6x6x6 palette quantization and
-//! bounded-output DCS generation.
-
 const SIXEL_START: &str = "\x1bPq";
 const SIXEL_END: &str = "\x1b\\";
 const MAX_SIXEL_WORK_UNITS: u64 = 268_435_456;
@@ -11,10 +8,6 @@ pub(crate) fn encode_sixel(rgba: &[u8], width: u32, height: u32, max_colors: u32
         return String::new();
     }
 
-    // Guard against oversized or attacker-controlled dimensions: `vec![None;
-    // pixel_count]` at `width=height=65535` would saturate at ~4 GiB. Reject
-    // anything beyond the image pixel cap and let the caller fall back to a
-    // placeholder.
     let pixels = u64::from(width).saturating_mul(u64::from(height));
     if pixels == 0 || pixels > crate::buffer::MAX_IMAGE_PIXELS {
         return String::new();
@@ -140,8 +133,6 @@ pub(crate) fn encode_sixel(rgba: &[u8], width: u32, height: u32, max_colors: u32
     out
 }
 
-/// Nearest-neighbor resampling to the final terminal footprint, with bounded
-/// work and fallible allocation before touching the source raster.
 pub(crate) fn resize_rgba(
     rgba: &[u8],
     width: u32,
@@ -182,8 +173,6 @@ fn sixel_output_budget(width: u32, height: u32, registers: usize) -> Option<usiz
         return None;
     }
 
-    // Raw columns are the worst case because Sixel RLE never expands a run.
-    // Include conservative selector, palette, separator, and envelope space.
     let overhead = register_bands
         .checked_mul(12)?
         .checked_add((registers as u64).checked_mul(24)?)?
@@ -252,9 +241,6 @@ fn row_registers(
     y_base: usize,
     reg_count: usize,
 ) -> [bool; 216] {
-    // `reg_count` is bounded by the sixel 6-cube quantization (`color_limit`
-    // in `encode_sixel` clamps `max_colors` to ≤ 216). Use a fixed-size stack
-    // array to eliminate per-row heap allocation.
     let mut used = [false; 216];
 
     for bit in 0..6 {
@@ -438,16 +424,11 @@ mod tests {
 
     #[test]
     fn sixel_image_on_test_backend_renders_fallback() {
-        // Issue #264: a headless backend has no real TTY, so the probe never
-        // runs and `capabilities()` returns the conservative default. The
-        // sixel path must degrade gracefully (no panic) to the fallback string
-        // rather than emitting raw protocol bytes.
         let rgba = vec![
             255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
         ];
         let mut tb = TestBackend::new(20, 2);
         tb.render(|ui| {
-            // Conservative default on a non-real terminal.
             let caps = ui.capabilities();
             assert!(!caps.sixel);
             assert!(!caps.kitty_graphics);
@@ -459,9 +440,6 @@ mod tests {
 
     #[test]
     fn encode_sixel_rejects_oversized_dimensions() {
-        // Would request ~65k × 65k × 1 byte-of-pixel-slot ≈ 4 GiB pre-fix.
-        // After the MAX_IMAGE_PIXELS gate, must return empty without
-        // allocating.
         let sixel = encode_sixel(&[0u8], 65_535, 65_535, 256);
         assert!(sixel.is_empty());
     }

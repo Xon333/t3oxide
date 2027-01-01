@@ -109,7 +109,6 @@ class Terminal:
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
         child_environment = {**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"}
-        # Palette assertions depend on the fixture terminal, even in a NO_COLOR shell.
         child_environment.pop("NO_COLOR", None)
         child_environment.update(environment or {})
         self.process = subprocess.Popen(arguments, stdin=slave, stdout=slave, stderr=slave,
@@ -119,8 +118,6 @@ class Terminal:
 
     @property
     def lines(self):
-        # Pyte uses empty continuation cells for wide characters. Reading cells
-        # directly also tolerates its display() edge case after a narrow resize.
         return ["".join(self.screen.buffer[y][x].data or "" for x in range(self.columns))
                 for y in range(self.rows)]
 
@@ -152,7 +149,6 @@ class Terminal:
         self.bytes += len(data)
         self.raw.extend(data)
         self.stream.feed(self.decoder.decode(data))
-        # Answer standard terminal capability queries for the Go baseline.
         for query, response in [
             (b"\x1b[6n", b"\x1b[1;1R"), (b"\x1b[?u", b"\x1b[?0u"),
             (b"\x1b[>0c", b"\x1b[>0;276;0c"), (b"\x1b[>c", b"\x1b[>0;276;0c"),
@@ -184,8 +180,6 @@ class Terminal:
     def send(self, data, settle=0.12):
         if isinstance(data, str):
             data = data.encode()
-        # A paste can exceed the Darwin PTY input queue. Drain output between
-        # short writes so both ends can progress; never discard a partial write.
         pending = memoryview(data)
         deadline = time.monotonic() + 8
         blocking = os.get_blocking(self.master)
@@ -234,8 +228,6 @@ class Terminal:
         top = next((y for y in range(footer - 1, -1, -1) if len(lines[y]) > left and lines[y][left] == "┌"), 0)
         for row in range(top + 1, footer):
             line = lines[row]
-            # Limit clicks to the current modal, excluding identical labels in
-            # the workspace beneath it and title text such as "Next step".
             column = line.find(label, left + 1, right)
             if column >= 0:
                 self.click(column + 1, row + 1)
@@ -283,8 +275,6 @@ def process_sample(pid):
 
 
 def process_tree(pid):
-    # Some managed Linux kernels omit /proc/PID/task/PID/children. The parent
-    # table needs no command arguments, environment or unrelated process data.
     listing = subprocess.run(["ps", "-eo", "pid=,ppid="], capture_output=True, text=True, check=True)
     children = {}
     for line in listing.stdout.splitlines():
@@ -563,7 +553,7 @@ def navigation_check(binary, directory):
         terminal.command("Conversation tabs")
         terminal.choose("Running")
         before_filter = f["log"].read_text()
-        terminal.send(b"\x0f/")  # Ctrl+O selects navigator; / filters loaded titles.
+        terminal.send(b"\x0f/")
         terminal.paste("needle")
         terminal.wait("Hidden child needle")
         assert f["log"].read_text() == before_filter, "Loaded-title filtering performed a native read"
@@ -573,7 +563,7 @@ def navigation_check(binary, directory):
         terminal.wait("Preview · Hidden child needle")
         assert len(native_calls(f, "orchestration.subscribeThread")) == subscriptions
         terminal.send(ESC)
-        terminal.send(ESC)  # Clear the local filter without changing attachment.
+        terminal.send(ESC)
         terminal.send(b"\x06")
         terminal.wait("Search native conversations")
         terminal.paste("server-only-marker")
@@ -774,7 +764,7 @@ def workspace_check(binary, directory):
         terminal.choose("Running")
         terminal.send(b"\x0f/")
         terminal.paste("Active implementation")
-        terminal.send(ENTER)  # Rank the highlighted exact row, independent of attachment.
+        terminal.send(ENTER)
         terminal.wait("1 shown")
         terminal.command("Task priority")
         terminal.choose("Urgent")
@@ -877,7 +867,7 @@ def acceptance(binary, directory, output):
         terminal.wait("Resize")
         terminal.resize(140, 38)
         terminal.wait("Second line remains unsent.")
-        terminal.send(F3)  # Focus -> Wide, exposing the navigator again.
+        terminal.send(F3)
         terminal.click(15, 1)
         terminal.wait("Conversations")
         terminal.send(CTRL_P)

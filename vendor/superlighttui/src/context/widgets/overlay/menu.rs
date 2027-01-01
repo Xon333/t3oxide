@@ -1,27 +1,14 @@
-//! Context menus and the menu bar (#459).
-//!
-//! An open menu renders through a non-dimming modal layer: widgets behind it
-//! ignore the mouse and keyboard, a click outside closes the menu without
-//! reaching the widget under the pointer, and when the menu closes focus
-//! returns to the widget that held it before the menu opened. Geometry is
-//! computed from the menu entries alone, so input is hit-tested against the
-//! same rects the menu was drawn at.
-
 use super::popover::place_popover;
 use super::*;
 use crate::widgets::{MenuBarState, MenuCursor, MenuItem, MenuState, level_items, step_selectable};
 use smallvec::SmallVec;
 
-/// Glyph marking an entry that opens a submenu.
 const SUBMENU_MARK: &str = "▸";
 
-/// Rects of the open menu levels, outermost first.
 type LevelRects = SmallVec<[Rect; 4]>;
 
-/// An unconsumed mouse press: `(event index, cell, button)`.
 pub(crate) type OpenPress = (usize, (u32, u32), MouseButton);
 
-/// Column widths of one menu level.
 struct MenuColumns {
     label: u32,
     shortcut: u32,
@@ -49,7 +36,6 @@ impl MenuColumns {
         columns
     }
 
-    /// Width inside the border: ` label  shortcut ▸ `.
     fn inner_width(&self) -> u32 {
         let mut width = 1 + self.label + 1;
         if self.shortcut > 0 {
@@ -93,15 +79,11 @@ impl MenuColumns {
     }
 }
 
-/// Panel size (border included) for a menu level.
 fn menu_size(items: &[MenuItem]) -> (u32, u32) {
     let inner = MenuColumns::of(items).inner_width();
     (inner + 2, items.len() as u32 + 2)
 }
 
-/// Rects of every open level of `path`, placed from `anchor` / `placement`
-/// for the root and to the right of the parent row (flipping left) for
-/// submenus.
 fn menu_level_rects(
     items: &[MenuItem],
     path: &[usize],
@@ -128,8 +110,6 @@ fn menu_level_rects(
     rects
 }
 
-/// Which level / row of the open menu is under `pos`. Deeper levels paint on
-/// top, so they are tested first. `Some((level, None))` is the panel border.
 fn menu_hit(
     rects: &[Rect],
     items: &[MenuItem],
@@ -151,17 +131,16 @@ fn menu_hit(
     None
 }
 
-/// Result of one key press on an open menu.
 enum MenuKey {
-    /// Moved the cursor or opened / closed a submenu.
+    #[doc = " Moved the cursor or opened / closed a submenu."]
     Handled,
-    /// An action entry was activated.
+    #[doc = " An action entry was activated."]
     Activated(String),
-    /// `Esc` at the root level.
+    #[doc = " `Esc` at the root level."]
     Close,
-    /// `Left` at the root level or `Right` on an action (`true` = forward).
+    #[doc = " `Left` at the root level or `Right` on an action (`true` = forward)."]
     Sideways(bool),
-    /// Not a menu key.
+    #[doc = " Not a menu key."]
     Ignored,
 }
 
@@ -223,23 +202,20 @@ fn menu_key(items: &[MenuItem], cursor: &mut MenuCursor, code: KeyCode) -> MenuK
     }
 }
 
-/// Result of this frame's pointer input on an open menu.
 enum MenuPointer {
     Idle,
     Activated(String),
-    /// A press outside every menu level, at this cell.
+    #[doc = " A press outside every menu level, at this cell."]
     Outside((u32, u32)),
 }
 
 impl Context {
-    /// Whether the pointer moved this frame (hover tracking for menus).
     fn pointer_moved(&self) -> bool {
         self.events.iter().any(|event| {
             matches!(event, Event::Mouse(mouse) if matches!(mouse.kind, MouseKind::Moved | MouseKind::Drag(_)))
         })
     }
 
-    /// Unconsumed mouse presses this frame: `(event index, cell, button)`.
     pub(crate) fn open_presses(&self) -> SmallVec<[OpenPress; 2]> {
         self.pointer
             .presses
@@ -255,19 +231,13 @@ impl Context {
             .collect()
     }
 
-    /// Hover and press handling for an open menu drawn at `rects`.
     fn menu_pointer(
         &mut self,
         items: &[MenuItem],
         cursor: &mut MenuCursor,
         rects: &[Rect],
     ) -> MenuPointer {
-        // `rects` were laid out for the path drawn last frame; hit-test
-        // every event of this frame against that path, not against cursor
-        // moves made earlier in the batch.
         let drawn: SmallVec<[usize; 4]> = cursor.path.iter().copied().collect();
-        // Point the cursor at `row` of `level` on the drawn path, opening its
-        // submenu. Returns the entry when it is selectable.
         let select = |cursor: &mut MenuCursor, level: usize, row: usize| -> Option<MenuItem> {
             let item = level_items(items, &drawn, level)
                 .get(row)
@@ -306,7 +276,6 @@ impl Context {
         MenuPointer::Idle
     }
 
-    /// Draw every open level of a menu.
     fn render_menu_levels(&mut self, items: &[MenuItem], path: &[usize], rects: &[Rect]) {
         let text = self.theme.surface_text;
         let dim = self.theme.text_dim;
@@ -335,59 +304,8 @@ impl Context {
         }
     }
 
-    /// Show a context menu for `trigger` and return the id of the entry
-    /// activated this frame.
-    ///
-    /// The menu opens at the pointer when `trigger` is right-clicked, or below
-    /// the trigger when it is focused and the user presses `Shift+F10` or the
-    /// `Menu` key. While it is open:
-    ///
-    /// - `Up` / `Down` move between entries (skipping separators and disabled
-    ///   entries), `Home` / `End` jump, `Right` / `Enter` open a submenu,
-    ///   `Left` closes it, `Enter` / `Space` activate, `Esc` closes one level.
-    /// - Hovering highlights entries and opens submenus; clicking an entry
-    ///   activates it.
-    /// - A click outside closes the menu and is **not** delivered to the
-    ///   widget under the pointer; widgets behind the menu ignore the
-    ///   keyboard too.
-    /// - The menu flips above / to the left at screen edges.
-    ///
-    /// When the menu closes, keyboard focus returns to the widget that had it
-    /// before the menu opened (the trigger, when it was focused).
-    ///
-    /// One `MenuState` can serve many triggers, such as every row of a list:
-    /// the open menu is handled and drawn once per frame, and the call whose
-    /// trigger opened it is the one after which [`MenuState::is_open`] turns
-    /// `true`, so remember that row there.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::{MenuItem, MenuState};
-    /// use slt::{EventBuilder, KeyCode, TestBackend};
-    ///
-    /// let mut menu = MenuState::new(vec![
-    ///     MenuItem::new("open", "Open"),
-    ///     MenuItem::new("rename", "Rename").shortcut("F2"),
-    /// ]);
-    /// let mut chosen = None;
-    /// let mut tb = TestBackend::new(40, 10);
-    /// let mut frame = |tb: &mut TestBackend, events| {
-    ///     tb.sequence()
-    ///         .events(events, |ui| {
-    ///             let file = ui.button("notes.md").show();
-    ///             if let Some(id) = ui.context_menu(&mut menu, &file) {
-    ///                 chosen = Some(id);
-    ///             }
-    ///         })
-    ///         .run();
-    /// };
-    /// frame(&mut tb, vec![]);
-    /// frame(&mut tb, EventBuilder::new().key_with(KeyCode::F(10), slt::KeyModifiers::SHIFT).build());
-    /// frame(&mut tb, EventBuilder::new().key_code(KeyCode::Down).build());
-    /// frame(&mut tb, EventBuilder::new().key_code(KeyCode::Enter).build());
-    /// assert_eq!(chosen.as_deref(), Some("rename"));
-    /// ```
+    #[doc = " Show a context menu for `trigger` and return the id of the entry"]
+    #[doc = " activated this frame."]
     pub fn context_menu(&mut self, menu: &mut MenuState, trigger: &Response) -> Option<String> {
         let area = self.screen_area();
         let mut activated = None;
@@ -427,7 +345,6 @@ impl Context {
                 menu.open_at(anchor);
             }
         } else if menu.drawn_tick == Some(self.tick) {
-            // Already handled and drawn by an earlier call this frame.
             return None;
         } else if menu.drawn_tick.is_some() {
             let rects = menu_level_rects(
@@ -448,7 +365,6 @@ impl Context {
                     .map(|(index, key)| (index, key.code.clone()))
                     .collect();
                 for (index, code) in keys {
-                    // The open menu owns the keyboard.
                     self.consumed[index] = true;
                     match menu_key(&menu.items, &mut menu.cursor, code) {
                         MenuKey::Activated(id) => {
@@ -484,48 +400,8 @@ impl Context {
         activated
     }
 
-    /// Render an application menu bar and return the id of the entry
-    /// activated this frame.
-    ///
-    /// Draw it as the first row of the screen. Titles open their dropdown on
-    /// click or with `Alt` + the title's first letter; `F10` activates the bar
-    /// with the first title selected. While the bar is active:
-    ///
-    /// - `Left` / `Right` switch menus (also from inside a dropdown, unless a
-    ///   submenu handles the key), `Down` / `Enter` open the selected menu.
-    /// - Inside a dropdown, `Up` / `Down` skip separators and disabled
-    ///   entries, `Right` / `Enter` open a submenu, `Left` / `Esc` close it,
-    ///   `Enter` / `Space` activate.
-    /// - `Esc` closes the dropdown, a second `Esc` (or `F10`) deactivates the
-    ///   bar. Hovering another title while a dropdown is open switches to it.
-    /// - A click outside the bar and its dropdown deactivates the bar and is
-    ///   not delivered to the widget under the pointer.
-    ///
-    /// When the bar deactivates, focus returns to the widget that had it.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::{MenuBarState, MenuItem};
-    /// use slt::{EventBuilder, KeyCode, TestBackend};
-    ///
-    /// let mut bar = MenuBarState::new(vec![
-    ///     ("File", vec![MenuItem::new("new", "New"), MenuItem::new("quit", "Quit")]),
-    ///     ("Edit", vec![MenuItem::new("undo", "Undo")]),
-    /// ]);
-    /// let mut chosen = None;
-    /// let mut tb = TestBackend::new(40, 10);
-    /// for key in [KeyCode::F(10), KeyCode::Right, KeyCode::Down, KeyCode::Enter] {
-    ///     tb.sequence()
-    ///         .events(EventBuilder::new().key_code(key).build(), |ui| {
-    ///             if let Some(id) = ui.menu_bar(&mut bar) {
-    ///                 chosen = Some(id);
-    ///             }
-    ///         })
-    ///         .run();
-    /// }
-    /// assert_eq!(chosen.as_deref(), Some("undo"));
-    /// ```
+    #[doc = " Render an application menu bar and return the id of the entry"]
+    #[doc = " activated this frame."]
     pub fn menu_bar(&mut self, state: &mut MenuBarState) -> Option<String> {
         let area = self.screen_area();
         if state.menus.is_empty() {
@@ -535,7 +411,6 @@ impl Context {
         state.selected = state.selected.min(state.menus.len() - 1);
         let bar_id = self.next_interaction_id();
         let bar_rect = self.prev_hit_map.get(bar_id).copied().unwrap_or_default();
-        // Title cells: ` Title ` per menu, laid out left to right.
         let mut spans: SmallVec<[Rect; 8]> = SmallVec::new();
         let mut x = bar_rect.x;
         for (title, _) in &state.menus {
@@ -609,11 +484,6 @@ impl Context {
             } else {
                 LevelRects::new()
             };
-            // Presses are hit-tested against the dropdown drawn last frame
-            // before hover may switch menus: a click on the title that hover
-            // switches to in this same frame then opens it like any click on
-            // another title, instead of being skipped (and left unconsumed)
-            // because the open menu no longer matches the drawn rects.
             if state.cursor.is_open() {
                 let MenuBarState { menus, cursor, .. } = &mut *state;
                 match self.menu_pointer(&menus[selected].1, cursor, &rects) {
@@ -634,7 +504,6 @@ impl Context {
                     None => state.close(),
                 }
             }
-            // Hovering another title while a dropdown is open switches menus.
             if activated.is_none()
                 && state.cursor.is_open()
                 && self.pointer_moved()
@@ -650,7 +519,6 @@ impl Context {
                     .collect();
                 let count = state.menus.len();
                 for (index, code, modifiers) in keys {
-                    // The active bar owns the keyboard.
                     self.consumed[index] = true;
                     if code == KeyCode::F(10) {
                         state.close();
@@ -710,7 +578,6 @@ impl Context {
             }
         }
 
-        // The bar itself: one full-width row in the base layout.
         let surface = self.theme.surface;
         let text = self.theme.surface_text;
         let highlight = Style::new()
@@ -810,7 +677,6 @@ mod tests {
         assert_eq!(rects.len(), 2);
         assert_eq!(rects[0].x, 3);
         assert_eq!(rects[0].y, 1);
-        // Row 2 of the root sits at y = 1 (top) + 1 (border) + 2.
         assert_eq!(rects[1].x, rects[0].right());
         assert_eq!(rects[1].y, 3);
     }

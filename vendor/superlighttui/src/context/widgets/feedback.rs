@@ -1,10 +1,3 @@
-//! Feedback family — spinners, toasts, sliders, alerts, confirm prompts,
-//! progress bars and gauges.
-//!
-//! State types ([`crate::widgets::ToastState`],
-//! [`crate::widgets::SpinnerState`], [`crate::widgets::SliderOpts`],
-//! [`crate::widgets::AlertLevel`], ...) live in `src/widgets/feedback.rs`.
-
 use super::*;
 
 mod gauge;
@@ -19,17 +12,9 @@ pub use slider::Slider;
 mod tests;
 
 impl Context {
-    /// Render an animated spinner.
-    ///
-    /// The spinner advances one frame per tick. Use [`SpinnerState::dots`] or
-    /// [`SpinnerState::line`] to create the state.
-    ///
-    /// Returns a [`Response`] with `hovered` populated correctly so callers
-    /// can attach tooltips or react to mouse interaction. `ui.spinner(&state);`
-    /// is a plain statement (`Response` is not `#[must_use]` as a type).
+    #[doc = " Render an animated spinner."]
     pub fn spinner(&mut self, state: &SpinnerState) -> Response {
         let response = self.interaction();
-        // #490: a spinner animates on every tick.
         self.request_frame();
         self.styled(
             state.frame(self.tick).to_string(),
@@ -38,16 +23,12 @@ impl Context {
         response
     }
 
-    /// Render toast notifications. Calls `state.cleanup(tick)` automatically.
-    ///
-    /// Expired messages are removed before rendering. If there are no active
-    /// messages, nothing is rendered and `self` is returned unchanged.
+    #[doc = " Render toast notifications. Calls `state.cleanup(tick)` automatically."]
     pub fn toast(&mut self, state: &mut ToastState) -> &mut Self {
         state.cleanup(self.tick);
         if state.messages.is_empty() {
             return self;
         }
-        // #490: toasts expire after a number of rendered ticks.
         self.request_frame();
 
         self.skip_interaction_slot();
@@ -95,8 +76,6 @@ impl Context {
         step: f64,
     ) -> Response {
         let focused = self.register_focusable();
-        // Capture focus-edge flags here: slider assembles its Response by
-        // hand, so it must set gained_focus/lost_focus itself (#208).
         let (gained_focus, lost_focus) = self.focus_transitions(focused);
         let mut changed = false;
 
@@ -190,22 +169,7 @@ impl Context {
         response
     }
 
-    /// Render an alert banner with icon and level-based coloring.
-    ///
-    /// Argument order is `(message, level)` — message first, then the
-    /// [`AlertLevel`](crate::widgets::AlertLevel). This is the executable
-    /// proof that [API review rules](https://github.com/subinium/superlighttui/blob/main/docs/internals/design-principles.md#api-review-rules)
-    /// Rule 3 matches the shipped signature.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::AlertLevel;
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.alert("Disk full", AlertLevel::Error);
-    /// ui.alert("Saved", AlertLevel::Success);
-    /// # });
-    /// ```
+    #[doc = " Render an alert banner with icon and level-based coloring."]
     pub fn alert(&mut self, message: &str, level: crate::widgets::AlertLevel) -> Response {
         use crate::widgets::AlertLevel;
 
@@ -255,32 +219,18 @@ impl Context {
         response
     }
 
-    /// Yes/No confirmation dialog. Returns Response with .clicked=true when answered.
-    ///
-    /// `result` is set to true for Yes, false for No.
-    ///
-    /// # Examples
-    /// ```
-    /// # use slt::*;
-    /// # TestBackend::new(80, 24).render(|ui| {
-    /// let mut answer = false;
-    /// let r = ui.confirm("Delete this file?", &mut answer);
-    /// if r.clicked && answer { /* user confirmed */ }
-    /// # });
-    /// ```
+    #[doc = " Yes/No confirmation dialog. Returns Response with .clicked=true when answered."]
     pub fn confirm(&mut self, question: &str, result: &mut bool) -> Response {
         let focused = self.register_focusable();
         let mut a11y = self.a11y_begin(focused);
         let mut is_yes = *result;
         let mut clicked = false;
-        // Issue #469: an accessible-mode y/n answer is a keyboard answer.
         if let Some(value) = crate::runtime::A11yBegin::take_bool(a11y.as_mut()) {
             is_yes = value;
             *result = value;
             clicked = true;
         }
 
-        // 1) Keyboard hit-test runs first so it can mutate `is_yes`.
         if focused {
             let mut consumed_indices = Vec::new();
             for (i, key) in self.available_key_presses() {
@@ -313,13 +263,6 @@ impl Context {
             self.consume_indices(consumed_indices);
         }
 
-        // 2) Mouse hit-test runs *before* style computation and rendering so
-        // the visual feedback for `[Yes]` / `[No]` reflects the click in the
-        // same frame the click happened. Predict the row's interaction id
-        // (the next slot the row will allocate) and look up the previous
-        // frame's rect from `prev_hit_map`. On the first frame the row has
-        // no entry yet, so we fall back to assuming the row starts at (0,0)
-        // — same behaviour as the prior implementation.
         let q_width = crate::width::unicode_width(question) as u32;
         if !clicked && let Some((mx, my)) = self.last_left_press_pos() {
             let next_id = self.rollback.interaction_count;
@@ -333,7 +276,7 @@ impl Context {
                 let yes_start = row_x + q_width + 1;
                 let yes_end = yes_start + 5;
                 let no_start = yes_end + 1;
-                let no_end = no_start + 4; // "[No]" = 4 display columns
+                let no_end = no_start + 4;
                 if mx >= yes_start && mx < yes_end {
                     is_yes = true;
                     *result = true;
@@ -346,7 +289,6 @@ impl Context {
             }
         }
 
-        // 3) Style computation reads the now-mutated `is_yes`.
         let yes_style = if is_yes {
             if focused {
                 Style::new().fg(self.theme.bg).bg(self.theme.success).bold()
@@ -366,7 +308,6 @@ impl Context {
             Style::new().fg(self.theme.text_dim)
         };
 
-        // 4) Render with the post-hit-test styles.
         let mut response = self.row(|ui| {
             ui.text(question);
             ui.text(" ");

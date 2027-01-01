@@ -1,11 +1,3 @@
-//! Tree-sitter based syntax highlighting.
-//!
-//! When one of the `syntax-*` features is enabled,
-//! [`crate::syntax::highlight_code`] uses tree-sitter grammars for accurate,
-//! language-aware highlighting. Without those features the function always
-//! returns `None` so callers can fall back to the built-in keyword
-//! highlighter.
-
 use crate::style::{Style, Theme};
 
 #[cfg(any(
@@ -29,10 +21,6 @@ use crate::style::SyntaxPalette;
 
 type HighlightedLines = Vec<Vec<(String, Style)>>;
 
-/// Ordered list of tree-sitter highlight capture names.
-///
-/// The index of each name corresponds to the `Highlight` index
-/// returned by `HighlightEvent::HighlightStart`.
 #[cfg(any(
     feature = "syntax-rust",
     feature = "syntax-python",
@@ -118,8 +106,6 @@ use std::sync::OnceLock;
 ))]
 use tree_sitter_highlight::HighlightConfiguration;
 
-/// Return a cached `HighlightConfiguration` for `lang`, or `None` if the
-/// language is unsupported or the corresponding feature is not enabled.
 #[cfg(any(
     feature = "syntax-rust",
     feature = "syntax-python",
@@ -485,13 +471,6 @@ fn get_config(lang: &str) -> Option<&'static HighlightConfiguration> {
     }
 }
 
-/// Map a tree-sitter highlight capture name to an SLT [`Style`].
-///
-/// Colorful tokens resolve through the active theme's
-/// [`SyntaxPalette`](crate::SyntaxPalette) (`theme.syntax.*`), so code blocks
-/// adopt the selected theme instead of a hardcoded scheme. Neutral tokens
-/// (comments, operators, plain variables, punctuation) resolve through
-/// [`Theme::text`] / [`Theme::text_dim`].
 #[cfg(any(
     feature = "syntax-rust",
     feature = "syntax-python",
@@ -552,9 +531,6 @@ fn highlight_name_to_style(name: &str, theme: &Theme) -> Style {
     feature = "syntax-yaml",
 ))]
 thread_local! {
-    // SAFETY: SLT runs a single-threaded synchronous event loop.
-    // Re-entrant highlight calls are architecturally impossible.
-    // If an async runtime is added later, revisit this (see issue #113).
     static HIGHLIGHTER: std::cell::RefCell<tree_sitter_highlight::Highlighter> =
         std::cell::RefCell::new(tree_sitter_highlight::Highlighter::new());
 }
@@ -691,22 +667,6 @@ impl SyntaxCache {
     }
 }
 
-/// Highlight source code using tree-sitter.
-///
-/// Returns `Some(lines)` where each line is a `Vec<(text, style)>` of
-/// styled segments, or `None` if:
-/// - The language is not recognised
-/// - The corresponding `syntax-*` feature is not enabled
-/// - Parsing fails
-///
-/// Callers should fall back to the built-in keyword highlighter when
-/// `None` is returned.
-///
-/// # Example
-///
-/// ```ignore
-/// let lines = slt::syntax::highlight_code("let x = 1;", "rust", &theme);
-/// ```
 #[cfg(any(
     feature = "syntax-rust",
     feature = "syntax-python",
@@ -765,7 +725,6 @@ fn highlight_code_uncached(code: &str, lang: &str, theme: &Theme) -> Option<High
                 HighlightEvent::Source { start, end } => {
                     let text = &code[start..end];
                     let style = *style_stack.last().unwrap_or(&default_style);
-                    // Split by newlines to produce per-line segments
                     for (i, part) in text.split('\n').enumerate() {
                         if i > 0 {
                             result.push(std::mem::take(&mut current_line));
@@ -815,8 +774,8 @@ fn highlight_code_uncached(code: &str, lang: &str, theme: &Theme) -> Option<High
     }
 }
 
-/// Highlight source code using the active theme, reusing a bounded preparation
-/// cache for repeated content/language/theme combinations.
+#[doc = " Highlight source code using the active theme, reusing a bounded preparation"]
+#[doc = " cache for repeated content/language/theme combinations."]
 pub fn highlight_code(code: &str, lang: &str, theme: &Theme) -> Option<Vec<Vec<(String, Style)>>> {
     highlight_code_cached(code, lang, theme).map(|lines| lines.as_ref().clone())
 }
@@ -909,14 +868,6 @@ pub(crate) fn highlight_code_cached(
     }
 }
 
-/// Issue #466: highlight `code` without touching the shared preparation
-/// cache, returning exactly one entry per `\n`-separated line of `code`
-/// (trailing empty lines included).
-///
-/// The code editor highlights its document in bounded chunks and keeps its
-/// own per-chunk cache, so routing every chunk through
-/// [`highlight_code_cached`] would only churn that shared cache. `None` when
-/// the language is unsupported or no `syntax-*` feature is enabled.
 pub(crate) fn highlight_lines(code: &str, lang: &str, theme: &Theme) -> Option<HighlightedLines> {
     #[cfg(any(
         feature = "syntax-rust",
@@ -964,10 +915,7 @@ pub(crate) fn highlight_lines(code: &str, lang: &str, theme: &Theme) -> Option<H
     }
 }
 
-/// Returns `true` if tree-sitter highlighting is available for `lang`.
-///
-/// This checks both that the corresponding `syntax-*` feature is enabled
-/// and that the language string is recognised.
+#[doc = " Returns `true` if tree-sitter highlighting is available for `lang`."]
 pub fn is_language_supported(lang: &str) -> bool {
     #[cfg(any(
         feature = "syntax-rust",
@@ -1069,7 +1017,6 @@ mod tests {
         assert!(result.is_some());
         let lines = result.unwrap();
         assert_eq!(lines.len(), 1);
-        // "let" should be in the first line's segments
         let flat: String = lines[0].iter().map(|(t, _)| t.as_str()).collect();
         assert!(flat.contains("let"));
         assert!(flat.contains("1"));
@@ -1148,7 +1095,6 @@ mod tests {
         let light = Theme::light();
         let dark_result = highlight_code("let x = 1;", "rust", &dark).unwrap();
         let light_result = highlight_code("let x = 1;", "rust", &light).unwrap();
-        // Keyword styles should differ between dark and light
         let dark_styles: Vec<Style> = dark_result[0].iter().map(|(_, s)| *s).collect();
         let light_styles: Vec<Style> = light_result[0].iter().map(|(_, s)| *s).collect();
         assert_ne!(dark_styles, light_styles);
@@ -1157,8 +1103,6 @@ mod tests {
     #[cfg(feature = "syntax-rust")]
     #[test]
     fn highlight_keyword_uses_theme_palette() {
-        // The `let` keyword should adopt each theme's syntax palette rather
-        // than a hardcoded One Dark color.
         let nord = Theme::nord();
         let catppuccin = Theme::catppuccin();
 
@@ -1172,8 +1116,6 @@ mod tests {
 
         assert_eq!(kw_fg(&nord), nord.syntax.keyword);
         assert_eq!(kw_fg(&catppuccin), catppuccin.syntax.keyword);
-        // The two themes resolve to different keyword colors — proving the
-        // old hardcoded One Dark purple is no longer used.
         assert_ne!(nord.syntax.keyword, catppuccin.syntax.keyword);
     }
 
@@ -1190,12 +1132,9 @@ mod tests {
             let _ = ui.code_block("fn main() {}").lang("rust").show();
         });
 
-        // The code text still renders.
         tb.assert_contains("fn");
         tb.assert_contains("main");
 
-        // Some keyword cell adopts Tokyo Night's keyword color, and the old
-        // hardcoded One Dark purple is absent from the buffer.
         let one_dark_keyword = crate::style::Color::Rgb(198, 120, 221);
         let buffer = tb.buffer();
         let mut saw_theme_keyword = false;
@@ -1328,13 +1267,10 @@ mod tests {
         assert!(highlight_code("name: slt\nversion: 0.14", "yaml", &theme).is_some());
     }
 
-    /// Regression test for issue #113:
-    /// `highlight_code()` must not panic on repeated calls (thread_local HIGHLIGHTER reuse).
     #[cfg(feature = "syntax-rust")]
     #[test]
     fn highlight_reuse_does_not_panic() {
         let theme = Theme::dark();
-        // Call twice with the same language — exercises HIGHLIGHTER.with borrow_mut reuse.
         let first = highlight_code("let x = 1;", "rust", &theme);
         let second = highlight_code("fn foo() {}", "rust", &theme);
         assert!(first.is_some(), "first call should succeed");
@@ -1350,9 +1286,6 @@ mod tests {
         let second = highlight_code_cached("let cache_probe = 17;", "rust", &dark).unwrap();
         let themed = highlight_code_cached("let cache_probe = 17;", "rust", &light).unwrap();
 
-        // Other parallel syntax tests may legitimately evict this bounded
-        // global cache between calls. Verify value reuse semantics here and
-        // pointer reuse deterministically in the cache-unit test below.
         assert_eq!(first.as_ref(), second.as_ref());
         assert_ne!(first.as_ref(), themed.as_ref());
     }
@@ -1383,8 +1316,6 @@ mod tests {
         assert!(std::sync::Arc::ptr_eq(&lines, &cached));
     }
 
-    /// Regression test for issue #113:
-    /// Multiple calls across different languages must all return Some.
     #[cfg(all(feature = "syntax-rust", feature = "syntax-python"))]
     #[test]
     fn highlight_reuse_across_languages() {

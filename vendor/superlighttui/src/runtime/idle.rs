@@ -1,32 +1,9 @@
-//! Idle frame skipping for the native and async run loops (issue #490).
-//!
-//! With [`RunConfig::idle_redraw(false)`](RunConfig::idle_redraw) a loop
-//! iteration runs the frame pipeline (closure, layout, render, flush) only
-//! when something can change what is on screen:
-//!
-//! - input, resize or focus events, or input carried over from the previous
-//!   frame;
-//! - an async message, task completion or sender wake (async loop);
-//! - a `SIGCONT` resume repaint;
-//! - a frame deadline that is due: [`Context::request_frame`],
-//!   [`Context::request_frame_after`], a running built-in animation or
-//!   time-based widget, a scheduler timer, a pending tooltip delay or hover
-//!   timeout;
-//! - a follow-up frame: every frame triggered by one of the signals above is
-//!   followed by one more frame, and follow-ups continue while the rendered
-//!   output keeps changing. This settles state SLT applies one frame late
-//!   (focus moves, hover and scroll extents measured on the previous frame).
-//!
-//! The Unix async loop parks until input, a wake signal or a frame deadline.
-//! The synchronous loops still check input at `tick_rate`.
-
 use crate::clock::Instant;
 
 use super::FrameState;
 #[cfg(feature = "crossterm")]
 use super::RunConfig;
 
-/// Idle-skip bookkeeping carried between frames inside [`FrameState`].
 #[derive(Default)]
 #[cfg_attr(
     not(feature = "crossterm"),
@@ -36,46 +13,33 @@ use super::RunConfig;
     )
 )]
 pub(crate) struct IdleState {
-    /// At least one frame has been rendered this session.
     rendered: bool,
-    /// The frame being rendered was triggered by a signal, not a follow-up.
     signalled: bool,
-    /// The next iteration must render a follow-up frame.
     follow_up: bool,
-    /// A signal raised outside the frame (resize, clipboard status) that the
-    /// next iteration must render.
     forced: bool,
-    /// The last frame asked for the next tick ([`Context::request_frame`]).
     next_tick: bool,
-    /// Earliest future instant the last frame asked to be redrawn at.
     deadline: Option<Instant>,
-    /// Start of the last rendered frame; the `max_fps` cap measures from it.
     last_render: Option<Instant>,
 }
 
 #[cfg(feature = "crossterm")]
 impl IdleState {
-    /// Request a render on the next iteration (resize, clipboard status).
     pub(crate) fn force(&mut self) {
         self.forced = true;
     }
 }
 
-/// Signals observed by a run loop since its last iteration.
 #[cfg(feature = "crossterm")]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct LoopSignals {
-    /// Input events are waiting for the next frame.
+    #[doc = " Input events are waiting for the next frame."]
     pub input: bool,
-    /// A `SIGCONT` resume repainted the screen.
+    #[doc = " A `SIGCONT` resume repainted the screen."]
     pub resumed: bool,
-    /// Async messages, a task completion or a sender wake arrived.
+    #[doc = " Async messages, a task completion or a sender wake arrived."]
     pub woken: bool,
 }
 
-/// Decide whether this loop iteration renders a frame, and mark the frame
-/// as signalled or follow-up when it does. Always `true` with the default
-/// `idle_redraw(true)`.
 #[cfg(feature = "crossterm")]
 pub(crate) fn should_render(
     state: &mut FrameState,
@@ -111,9 +75,6 @@ pub(crate) fn should_render(
     render
 }
 
-/// Elapsed time the `max_fps` cap measures. With idle skipping it counts from
-/// the last rendered frame, so a skipped iteration does not delay the frame
-/// that answers new input.
 #[cfg(feature = "crossterm")]
 pub(crate) fn idle_fps_elapsed(
     state: &FrameState,
@@ -128,8 +89,6 @@ pub(crate) fn idle_fps_elapsed(
     since.elapsed()
 }
 
-/// How long the native loops may wait for input: the tick rate, shortened to
-/// a frame deadline that falls inside it.
 #[cfg(feature = "crossterm")]
 pub(crate) fn idle_poll_wait(
     state: &FrameState,
@@ -145,7 +104,6 @@ pub(crate) fn idle_poll_wait(
     }
 }
 
-/// Wait for the earliest frame deadline. A quiet async session has no timer.
 #[cfg(all(feature = "crossterm", feature = "async"))]
 pub(crate) fn async_idle_wait(
     state: &FrameState,
@@ -168,14 +126,6 @@ pub(crate) fn async_idle_wait(
     }
 }
 
-/// Record the next frame deadline at the end of a frame (frame kernel).
-///
-/// `requested` is the earliest deadline set during the frame through
-/// [`Context::request_frame`] / [`Context::request_frame_after`] (which
-/// built-in animations and time-based widgets call); `now` is the frame
-/// instant. Deadlines owned by runtime state (scheduler timers, tooltip
-/// delay, hover timeout, toast notifications, chord timeout, selection
-/// auto-scroll, a resolvable `focus_by_name`) are added here.
 pub(crate) fn schedule_wake(state: &mut FrameState, requested: Option<Instant>, now: Instant) {
     let mut next_tick = false;
     let mut deadline: Option<Instant> = None;
@@ -190,8 +140,6 @@ pub(crate) fn schedule_wake(state: &mut FrameState, requested: Option<Instant>, 
         at(requested);
     }
 
-    // Tick-driven state: expiry is counted in rendered frames, so keep
-    // rendering at the tick rate while it is active.
     if !state.diagnostics.notification_queue.is_empty()
         || !state.chord_states.pending.is_empty()
         || state.pointer.selection_autoscroll.is_some()
@@ -204,7 +152,6 @@ pub(crate) fn schedule_wake(state: &mut FrameState, requested: Option<Instant>, 
         at(now);
     }
 
-    // Wall-clock scheduler timers: wake at the next deadline.
     for slot in state
         .scheduler
         .named
@@ -216,8 +163,6 @@ pub(crate) fn schedule_wake(state: &mut FrameState, requested: Option<Instant>, 
         }
     }
 
-    // #452: a hovered widget's tooltip appears after the configured delay,
-    // and a stale hover clears after the hover timeout, without new input.
     let pointer = &state.pointer;
     if let Some((Some(_), since)) = pointer.hover_tracked
         && !pointer.tooltip_delay.is_zero()
@@ -253,10 +198,6 @@ fn scheduler_deadline(slot: &crate::widgets::SchedulerSlot) -> Option<Instant> {
     }
 }
 
-/// Decide whether the next iteration renders a follow-up, after the backend
-/// flushed a frame. `changed` is what the flush reported: whether it wrote
-/// any cell, cursor, raw-sequence or image change. The flush's span-based
-/// diff already computes this, so the check costs nothing extra.
 #[cfg(feature = "crossterm")]
 pub(crate) fn record_frame_change(state: &mut FrameState, config: &RunConfig, changed: bool) {
     if config.idle_redraw {
@@ -266,8 +207,6 @@ pub(crate) fn record_frame_change(state: &mut FrameState, config: &RunConfig, ch
     idle.follow_up = idle.signalled || changed;
 }
 
-// Split from `cfg(all(..))` so clippy sees `cfg(test)` and applies
-// `allow-unwrap-in-tests` to the non-`#[test]` helpers below.
 #[cfg(test)]
 #[cfg(feature = "crossterm")]
 mod tests {
@@ -333,7 +272,6 @@ mod tests {
         });
         assert!(!state.idle.next_tick, "finished tween");
 
-        // #458 keyed animations sample the same tween state.
         let mut state = FrameState::default();
         frame(&mut state, &config, now, |ui| {
             let _ = ui.animate_bool_keyed("row-1", false);
@@ -383,8 +321,6 @@ mod tests {
         ));
     }
 
-    /// Render one frame through a real `Terminal` flush into a byte sink and
-    /// feed the flush's change report to the idle bookkeeping.
     fn flushed_frame(
         term: &mut crate::Terminal,
         state: &mut FrameState,
@@ -408,12 +344,10 @@ mod tests {
         let mut state = FrameState::default();
         let idle = LoopSignals::default();
 
-        // First frame always renders; it is signalled, so one follow-up runs.
         assert!(should_render(&mut state, &config, size, idle, now));
         assert!(flushed_frame(&mut term, &mut state, &config, "same"));
         assert!(should_render(&mut state, &config, size, idle, now));
         assert!(!flushed_frame(&mut term, &mut state, &config, "same"));
-        // Unchanged follow-up: the loop goes idle.
         assert!(!should_render(&mut state, &config, size, idle, now));
 
         let input = LoopSignals {
@@ -425,7 +359,6 @@ mod tests {
         assert!(!should_render(&mut state, &config, size, idle, now));
         let later = now + Duration::from_millis(5);
         assert!(should_render(&mut state, &config, size, idle, later));
-        // A resized terminal renders even without an event.
         assert!(should_render(&mut state, &config, (41, 5), idle, now));
     }
 

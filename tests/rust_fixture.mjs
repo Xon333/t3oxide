@@ -1,9 +1,4 @@
 #!/usr/bin/env node
-// Deterministic native-contract fixture for the Rust client's terminal tests.
-// It runs the REAL companion admission, T3 projection, stream reducer and host
-// journal. Only native HTTP/RPC endpoints are replaced; no T3 service is used.
-// Configure through a private --config host.json. Optional fixture fields:
-// { stateFile, logFile, dropAckOnce, rejectSend, ackDelayMs, ackPauseFile, shellPauseFile, disconnectAfterMs, unavailable, stream, scheduledTasks }.
 import { readFileSync, writeFileSync, appendFileSync, existsSync, realpathSync, renameSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
@@ -117,8 +112,6 @@ export function createFixture(config, emit) {
   const log = value => { if (options.logFile) appendFileSync(options.logFile, JSON.stringify(value) + '\n', { mode: 0o600 }); };
   const persist = () => {
     if (!options.stateFile) return;
-    // Metadata helpers may read while the active synthetic stream commits.
-    // Publish a whole JSON value, never an empty/truncated intermediate file.
     const temporary = `${options.stateFile}.${process.pid}.tmp`;
     writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
     renameSync(temporary, options.stateFile);
@@ -180,7 +173,6 @@ export function createFixture(config, emit) {
       .filter(p => p.thread.title.toLowerCase().includes(payload.query.toLowerCase()) || p.visibleTurnItems.some(r => r.item.text?.toLowerCase().includes(payload.query.toLowerCase())))
       .slice(0, payload.limit ?? 50).map(p => ({ threadId: p.thread.id, projectId: p.thread.projectId })) };
     if (!['orchestration.dispatchCommand', 'orchestration.launchThread'].includes(tag)) throw new Fault('unsupported', `Unknown fixture RPC: ${tag}`);
-    // T3 claims pending attachments before dispatch consults the command receipt.
     if (payload.type === 'message.dispatch' &&
         payload.attachments?.some(image => !state.uploads?.[image.id]))
       throw new Fault('rejected', 'Fixture pending upload expired.');

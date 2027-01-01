@@ -1,10 +1,7 @@
-//! The `file_picker` widget: directory listing with keyboard navigation and
-//! selection.
-
 use super::*;
 
 impl Context {
-    /// Render a file system browser with directory navigation.
+    #[doc = " Render a file system browser with directory navigation."]
     pub fn file_picker(&mut self, state: &mut FilePickerState) -> Response {
         if state.dirty && state.last_error().is_none() {
             let _ = state.try_refresh();

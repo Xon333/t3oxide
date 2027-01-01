@@ -1,10 +1,3 @@
-//! Adapted from Crossterm 0.28.1 `src/event/sys/unix/parse.rs`; the upstream
-//! decoder is behaviourally unchanged in 0.29.0 (only assertion literals moved
-//! to byte strings), so no re-sync was needed for the 0.29 upgrade.
-//! Copyright (c) 2019 Timon. MIT license: `LICENSE.crossterm` at the crate root.
-//! Public event types remain Crossterm types. SLT adaptations: raw-mode access,
-//! unconditional bracketed paste, and checked one-based coordinate conversion.
-
 use std::io;
 
 use crossterm::event::{
@@ -13,18 +6,6 @@ use crossterm::event::{
 };
 
 use super::InternalEvent;
-
-// Event parsing
-//
-// This code (& previous one) are kind of ugly. We have to think about this,
-// because it's really not maintainable, no tests, etc.
-//
-// Every fn returns Result<Option<InputEvent>>
-//
-// Ok(None) -> wait for more bytes
-// Err(_) -> failed to parse event, clear the buffer
-// Ok(Some(event)) -> we have event, clear the buffer
-//
 
 fn could_not_parse_event_error() -> io::Error {
     io::Error::other("Could not parse an event.")
@@ -42,7 +23,6 @@ pub(crate) fn parse_event(
         b'\x1B' => {
             if buffer.len() == 1 {
                 if input_available {
-                    // Possible Esc sequence
                     Ok(None)
                 } else {
                     Ok(Some(InternalEvent::Event(Event::Key(KeyCode::Esc.into()))))
@@ -72,7 +52,6 @@ pub(crate) fn parse_event(
                                 b'F' => {
                                     Ok(Some(InternalEvent::Event(Event::Key(KeyCode::End.into()))))
                                 }
-                                // F1-F4
                                 val @ b'P'..=b'S' => Ok(Some(InternalEvent::Event(Event::Key(
                                     KeyCode::F(1 + val - b'P').into(),
                                 )))),
@@ -99,10 +78,6 @@ pub(crate) fn parse_event(
         b'\r' => Ok(Some(InternalEvent::Event(Event::Key(
             KeyCode::Enter.into(),
         )))),
-        // Issue #371: \n = 0xA, which is also the keycode for Ctrl+J. The only reason we get
-        // newlines as input is because the terminal converts \r into \n for us. When we
-        // enter raw mode, we disable that, so \n no longer has any meaning - it's better to
-        // use Ctrl+J. Waiting to handle it here means it gets picked up later
         b'\n' if !crossterm::terminal::is_raw_mode_enabled().unwrap_or(true) => Ok(Some(
             InternalEvent::Event(Event::Key(KeyCode::Enter.into())),
         )),
@@ -132,7 +107,6 @@ pub(crate) fn parse_event(
     }
 }
 
-// converts KeyCode to KeyEvent (adds shift modifier in case of uppercase characters)
 fn char_code_to_event(code: KeyCode) -> KeyEvent {
     let modifiers = match code {
         KeyCode::Char(c) if c.is_uppercase() => KeyModifiers::SHIFT,
@@ -142,7 +116,7 @@ fn char_code_to_event(code: KeyCode) -> KeyEvent {
 }
 
 pub(crate) fn parse_csi(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    assert!(buffer.starts_with(b"\x1B[")); // ESC [
+    assert!(buffer.starts_with(b"\x1B["));
 
     if buffer.len() == 2 {
         return Ok(None);
@@ -154,8 +128,6 @@ pub(crate) fn parse_csi(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
                 None
             } else {
                 match buffer[3] {
-                    // NOTE (@imdaveho): cannot find when this occurs;
-                    // having another '[' after ESC[ not a likely scenario
                     val @ b'A'..=b'E' => Some(Event::Key(KeyCode::F(1 + val - b'A').into())),
                     _ => return Err(could_not_parse_event_error()),
                 }
@@ -177,10 +149,6 @@ pub(crate) fn parse_csi(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
         b'I' => Some(Event::FocusGained),
         b'O' => Some(Event::FocusLost),
         b';' => return parse_csi_modifier_key_code(buffer),
-        // P, Q, and S for compatibility with Kitty keyboard protocol,
-        // as the 1 in 'CSI 1 P' etc. must be omitted if there are no
-        // modifiers pressed:
-        // https://sw.kovidgoyal.net/kitty/keyboard-protocol/#legacy-functional-keys
         b'P' => Some(Event::Key(KeyCode::F(1).into())),
         b'Q' => Some(Event::Key(KeyCode::F(2).into())),
         b'S' => Some(Event::Key(KeyCode::F(4).into())),
@@ -190,12 +158,9 @@ pub(crate) fn parse_csi(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
             _ => None,
         },
         b'0'..=b'9' => {
-            // Numbered escape code.
             if buffer.len() == 3 {
                 None
             } else {
-                // The final byte of a CSI sequence can be in the range 64-126, so
-                // let's keep reading anything else.
                 let last_byte = buffer[buffer.len() - 1];
                 if !(64..=126).contains(&last_byte) {
                     None
@@ -245,10 +210,7 @@ fn modifier_and_kind_parsed(iter: &mut dyn Iterator<Item = &str>) -> io::Result<
 }
 
 pub(crate) fn parse_csi_cursor_position(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    // ESC [ Cy ; Cx R
-    //   Cy - cursor row number (starting from 1)
-    //   Cx - cursor column number (starting from 1)
-    assert!(buffer.starts_with(b"\x1B[")); // ESC [
+    assert!(buffer.starts_with(b"\x1B["));
     assert!(buffer.ends_with(b"R"));
 
     let s = std::str::from_utf8(&buffer[2..buffer.len() - 1])
@@ -267,8 +229,7 @@ pub(crate) fn parse_csi_cursor_position(buffer: &[u8]) -> io::Result<Option<Inte
 }
 
 fn parse_csi_keyboard_enhancement_flags(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    // ESC [ ? flags u
-    assert!(buffer.starts_with(b"\x1B[?")); // ESC [ ?
+    assert!(buffer.starts_with(b"\x1B[?"));
     assert!(buffer.ends_with(b"u"));
 
     if buffer.len() < 5 {
@@ -290,22 +251,13 @@ fn parse_csi_keyboard_enhancement_flags(buffer: &[u8]) -> io::Result<Option<Inte
     if bits & 8 != 0 {
         flags |= KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES;
     }
-    // *Note*: this is not yet supported by crossterm.
-    // if bits & 16 != 0 {
-    //     flags |= KeyboardEnhancementFlags::REPORT_ASSOCIATED_TEXT;
-    // }
 
     Ok(Some(InternalEvent::KeyboardEnhancementFlags(flags)))
 }
 
 fn parse_csi_primary_device_attributes(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    // ESC [ 64 ; attr1 ; attr2 ; ... ; attrn ; c
     assert!(buffer.starts_with(b"\x1B[?"));
     assert!(buffer.ends_with(b"c"));
-
-    // This is a stub for parsing the primary device attributes. This response is not
-    // exposed in the crossterm API so we don't need to parse the individual attributes yet.
-    // See <https://vt100.net/docs/vt510-rm/DA1.html>
 
     Ok(Some(InternalEvent::PrimaryDeviceAttributes))
 }
@@ -356,8 +308,7 @@ fn parse_key_event_kind(kind: u8) -> KeyEventKind {
 }
 
 pub(crate) fn parse_csi_modifier_key_code(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    assert!(buffer.starts_with(b"\x1B[")); // ESC [
-    //
+    assert!(buffer.starts_with(b"\x1B["));
     let s = std::str::from_utf8(&buffer[2..buffer.len() - 1])
         .map_err(|_| could_not_parse_event_error())?;
     let mut split = s.split(';');
@@ -505,26 +456,13 @@ fn translate_functional_key_code(codepoint: u32) -> Option<(KeyCode, KeyEventSta
 }
 
 pub(crate) fn parse_csi_u_encoded_key_code(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    assert!(buffer.starts_with(b"\x1B[")); // ESC [
+    assert!(buffer.starts_with(b"\x1B["));
     assert!(buffer.ends_with(b"u"));
 
-    // This function parses `CSI … u` sequences. These are sequences defined in either
-    // the `CSI u` (a.k.a. "Fix Keyboard Input on Terminals - Please", https://www.leonerd.org.uk/hacks/fixterms/)
-    // or Kitty Keyboard Protocol (https://sw.kovidgoyal.net/kitty/keyboard-protocol/) specifications.
-    // This CSI sequence is a tuple of semicolon-separated numbers.
     let s = std::str::from_utf8(&buffer[2..buffer.len() - 1])
         .map_err(|_| could_not_parse_event_error())?;
     let mut split = s.split(';');
 
-    // In `CSI u`, this is parsed as:
-    //
-    //     CSI codepoint ; modifiers u
-    //     codepoint: ASCII Dec value
-    //
-    // The Kitty Keyboard Protocol extends this with optional components that can be
-    // enabled progressively. The full sequence is parsed as:
-    //
-    //     CSI unicode-key-code:alternate-key-codes ; modifiers:event-type ; text-as-codepoints u
     let mut codepoints = split
         .next()
         .ok_or_else(could_not_parse_event_error)?
@@ -555,10 +493,6 @@ pub(crate) fn parse_csi_u_encoded_key_code(buffer: &[u8]) -> io::Result<Option<I
                 match c {
                     '\x1B' => KeyCode::Esc,
                     '\r' => KeyCode::Enter,
-                    // Issue #371: \n = 0xA, which is also the keycode for Ctrl+J. The only reason we get
-                    // newlines as input is because the terminal converts \r into \n for us. When we
-                    // enter raw mode, we disable that, so \n no longer has any meaning - it's better to
-                    // use Ctrl+J. Waiting to handle it here means it gets picked up later
                     '\n' if !crossterm::terminal::is_raw_mode_enabled().unwrap_or(true) => {
                         KeyCode::Enter
                     }
@@ -603,10 +537,6 @@ pub(crate) fn parse_csi_u_encoded_key_code(buffer: &[u8]) -> io::Result<Option<I
         }
     }
 
-    // When the "report alternate keys" flag is enabled in the Kitty Keyboard Protocol
-    // and the terminal sends a keyboard event containing shift, the sequence will
-    // contain an additional codepoint separated by a ':' character which contains
-    // the shifted character according to the keyboard layout.
     if modifiers.contains(KeyModifiers::SHIFT)
         && let Some(shifted_c) = codepoints
             .next()
@@ -628,14 +558,13 @@ pub(crate) fn parse_csi_u_encoded_key_code(buffer: &[u8]) -> io::Result<Option<I
 }
 
 pub(crate) fn parse_csi_special_key_code(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    assert!(buffer.starts_with(b"\x1B[")); // ESC [
+    assert!(buffer.starts_with(b"\x1B["));
     assert!(buffer.ends_with(b"~"));
 
     let s = std::str::from_utf8(&buffer[2..buffer.len() - 1])
         .map_err(|_| could_not_parse_event_error())?;
     let mut split = s.split(';');
 
-    // This CSI sequence can be a list of semicolon-separated numbers.
     let first = next_parsed::<u8>(&mut split)?;
 
     let (modifiers, kind, state) =
@@ -672,10 +601,7 @@ pub(crate) fn parse_csi_special_key_code(buffer: &[u8]) -> io::Result<Option<Int
 }
 
 pub(crate) fn parse_csi_rxvt_mouse(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    // rxvt mouse encoding:
-    // ESC [ Cb ; Cx ; Cy ; M
-
-    assert!(buffer.starts_with(b"\x1B[")); // ESC [
+    assert!(buffer.starts_with(b"\x1B["));
     assert!(buffer.ends_with(b"M"));
 
     let s = std::str::from_utf8(&buffer[2..buffer.len() - 1])
@@ -703,9 +629,7 @@ pub(crate) fn parse_csi_rxvt_mouse(buffer: &[u8]) -> io::Result<Option<InternalE
 }
 
 pub(crate) fn parse_csi_normal_mouse(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    // Normal mouse encoding: ESC [ M CB Cx Cy (6 characters only).
-
-    assert!(buffer.starts_with(b"\x1B[M")); // ESC [ M
+    assert!(buffer.starts_with(b"\x1B[M"));
 
     if buffer.len() < 6 {
         return Ok(None);
@@ -716,9 +640,6 @@ pub(crate) fn parse_csi_normal_mouse(buffer: &[u8]) -> io::Result<Option<Interna
         .ok_or_else(could_not_parse_event_error)?;
     let (kind, modifiers) = parse_cb(cb)?;
 
-    // See http://www.xfree86.org/current/ctlseqs.html#Mouse%20Tracking
-    // The upper left character position on the terminal is denoted as 1,1.
-    // Subtract 1 to keep it synced with cursor
     let cx = u16::from(buffer[4])
         .checked_sub(33)
         .ok_or_else(could_not_parse_event_error)?;
@@ -735,9 +656,7 @@ pub(crate) fn parse_csi_normal_mouse(buffer: &[u8]) -> io::Result<Option<Interna
 }
 
 pub(crate) fn parse_csi_sgr_mouse(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    // ESC [ < Cb ; Cx ; Cy (;) (M or m)
-
-    assert!(buffer.starts_with(b"\x1B[<")); // ESC [ <
+    assert!(buffer.starts_with(b"\x1B[<"));
 
     if !buffer.ends_with(b"m") && !buffer.ends_with(b"M") {
         return Ok(None);
@@ -750,9 +669,6 @@ pub(crate) fn parse_csi_sgr_mouse(buffer: &[u8]) -> io::Result<Option<InternalEv
     let cb = next_parsed::<u8>(&mut split)?;
     let (kind, modifiers) = parse_cb(cb)?;
 
-    // See http://www.xfree86.org/current/ctlseqs.html#Mouse%20Tracking
-    // The upper left character position on the terminal is denoted as 1,1.
-    // Subtract 1 to keep it synced with cursor
     let cx = next_parsed::<u16>(&mut split)?
         .checked_sub(1)
         .ok_or_else(could_not_parse_event_error)?;
@@ -760,12 +676,6 @@ pub(crate) fn parse_csi_sgr_mouse(buffer: &[u8]) -> io::Result<Option<InternalEv
         .checked_sub(1)
         .ok_or_else(could_not_parse_event_error)?;
 
-    // When button 3 in Cb is used to represent mouse release, you can't tell which button was
-    // released. SGR mode solves this by having the sequence end with a lowercase m if it's a
-    // button release and an uppercase M if it's a button press.
-    //
-    // We've already checked that the last character is a lowercase or uppercase M at the start of
-    // this function, so we just need one if.
     let kind = if buffer.last() == Some(&b'm') {
         match kind {
             MouseEventKind::Down(button) => MouseEventKind::Up(button),
@@ -783,19 +693,6 @@ pub(crate) fn parse_csi_sgr_mouse(buffer: &[u8]) -> io::Result<Option<InternalEv
     }))))
 }
 
-/// Cb is the byte of a mouse input that contains the button being used, the key modifiers being
-/// held and whether the mouse is dragging or not.
-///
-/// Bit layout of cb, from low to high:
-///
-/// - button number
-/// - button number
-/// - shift
-/// - meta (alt)
-/// - control
-/// - mouse is dragging
-/// - button number
-/// - button number
 fn parse_cb(cb: u8) -> io::Result<(MouseEventKind, KeyModifiers)> {
     let button_number = (cb & 0b0000_0011) | ((cb & 0b1100_0000) >> 4);
     let dragging = cb & 0b0010_0000 == 0b0010_0000;
@@ -813,7 +710,6 @@ fn parse_cb(cb: u8) -> io::Result<(MouseEventKind, KeyModifiers)> {
         (5, false) => MouseEventKind::ScrollDown,
         (6, false) => MouseEventKind::ScrollLeft,
         (7, false) => MouseEventKind::ScrollRight,
-        // We do not support other buttons.
         _ => return Err(could_not_parse_event_error()),
     };
 
@@ -833,7 +729,6 @@ fn parse_cb(cb: u8) -> io::Result<(MouseEventKind, KeyModifiers)> {
 }
 
 pub(crate) fn parse_csi_bracketed_paste(buffer: &[u8]) -> io::Result<Option<InternalEvent>> {
-    // ESC [ 2 0 0 ~ pasted text ESC 2 0 1 ~
     assert!(buffer.starts_with(b"\x1B[200~"));
 
     if !buffer.ends_with(b"\x1b[201~") {
@@ -852,19 +747,14 @@ pub(crate) fn parse_utf8_char(buffer: &[u8]) -> io::Result<Option<char>> {
             Ok(Some(ch))
         }
         Err(_) => {
-            // from_utf8 failed, but we have to check if we need more bytes for code point
-            // and if all the bytes we have no are valid
-
             let required_bytes = match buffer[0] {
-                // https://en.wikipedia.org/wiki/UTF-8#Description
-                (0x00..=0x7F) => 1, // 0xxxxxxx
-                (0xC0..=0xDF) => 2, // 110xxxxx 10xxxxxx
-                (0xE0..=0xEF) => 3, // 1110xxxx 10xxxxxx 10xxxxxx
-                (0xF0..=0xF7) => 4, // 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
+                (0x00..=0x7F) => 1,
+                (0xC0..=0xDF) => 2,
+                (0xE0..=0xEF) => 3,
+                (0xF0..=0xF7) => 4,
                 (0x80..=0xBF) | (0xF8..=0xFF) => return Err(could_not_parse_event_error()),
             };
 
-            // More than 1 byte, check them for 10xxxxxx pattern
             if required_bytes > 1 && buffer.len() > 1 {
                 for byte in &buffer[1..] {
                     if byte & !0b0011_1111 != 0b1000_0000 {
@@ -874,7 +764,6 @@ pub(crate) fn parse_utf8_char(buffer: &[u8]) -> io::Result<Option<char>> {
             }
 
             if buffer.len() < required_bytes {
-                // All bytes looks good so far, but we need more of them
                 Ok(None)
             } else {
                 Err(could_not_parse_event_error())
@@ -937,22 +826,16 @@ mod tests {
 
     #[test]
     fn test_parse_event_subsequent_calls() {
-        // The main purpose of this test is to check if we're passing
-        // correct slice to other parse_ functions.
-
-        // parse_csi_cursor_position
         assert_eq!(
             parse_event(b"\x1B[20;10R", false).unwrap(),
             Some(InternalEvent::CursorPosition(9, 19))
         );
 
-        // parse_csi
         assert_eq!(
             parse_event(b"\x1B[D", false).unwrap(),
             Some(InternalEvent::Event(Event::Key(KeyCode::Left.into()))),
         );
 
-        // parse_csi_modifier_key_code
         assert_eq!(
             parse_event(b"\x1B[2D", false).unwrap(),
             Some(InternalEvent::Event(Event::Key(KeyEvent::new(
@@ -961,13 +844,11 @@ mod tests {
             ))))
         );
 
-        // parse_csi_special_key_code
         assert_eq!(
             parse_event(b"\x1B[3~", false).unwrap(),
             Some(InternalEvent::Event(Event::Key(KeyCode::Delete.into()))),
         );
 
-        // parse_csi_bracketed_paste
         assert_eq!(
             parse_event(b"\x1B[200~on and on and on\x1B[201~", false).unwrap(),
             Some(InternalEvent::Event(Event::Paste(
@@ -975,7 +856,6 @@ mod tests {
             ))),
         );
 
-        // parse_csi_rxvt_mouse
         assert_eq!(
             parse_event(b"\x1B[32;30;40;M", false).unwrap(),
             Some(InternalEvent::Event(Event::Mouse(MouseEvent {
@@ -986,7 +866,6 @@ mod tests {
             })))
         );
 
-        // parse_csi_normal_mouse
         assert_eq!(
             parse_event(b"\x1B[M0\x60\x70", false).unwrap(),
             Some(InternalEvent::Event(Event::Mouse(MouseEvent {
@@ -997,7 +876,6 @@ mod tests {
             })))
         );
 
-        // parse_csi_sgr_mouse
         assert_eq!(
             parse_event(b"\x1B[<0;20;10;M", false).unwrap(),
             Some(InternalEvent::Event(Event::Mouse(MouseEvent {
@@ -1008,7 +886,6 @@ mod tests {
             })))
         );
 
-        // parse_utf8_char
         assert_eq!(
             parse_event("Ž".as_bytes(), false).unwrap(),
             Some(InternalEvent::Event(Event::Key(KeyEvent::new(
@@ -1074,7 +951,6 @@ mod tests {
 
     #[test]
     fn test_parse_csi_bracketed_paste() {
-        //
         assert_eq!(
             parse_event(b"\x1B[200~o", false).unwrap(),
             None,
@@ -1167,45 +1043,32 @@ mod tests {
 
     #[test]
     fn test_utf8() {
-        // https://www.php.net/manual/en/reference.pcre.pattern.modifiers.php#54805
-
-        // 'Valid ASCII' => "a",
         assert_eq!(parse_utf8_char(b"a").unwrap(), Some('a'),);
 
-        // 'Valid 2 Octet Sequence' => "\xc3\xb1",
         assert_eq!(parse_utf8_char(&[0xC3, 0xB1]).unwrap(), Some('ñ'),);
 
-        // 'Invalid 2 Octet Sequence' => "\xc3\x28",
         assert!(parse_utf8_char(&[0xC3, 0x28]).is_err());
 
-        // 'Invalid Sequence Identifier' => "\xa0\xa1",
         assert!(parse_utf8_char(&[0xA0, 0xA1]).is_err());
 
-        // 'Valid 3 Octet Sequence' => "\xe2\x82\xa1",
         assert_eq!(
             parse_utf8_char(&[0xE2, 0x81, 0xA1]).unwrap(),
             Some('\u{2061}'),
         );
 
-        // 'Invalid 3 Octet Sequence (in 2nd Octet)' => "\xe2\x28\xa1",
         assert!(parse_utf8_char(&[0xE2, 0x28, 0xA1]).is_err());
 
-        // 'Invalid 3 Octet Sequence (in 3rd Octet)' => "\xe2\x82\x28",
         assert!(parse_utf8_char(&[0xE2, 0x82, 0x28]).is_err());
 
-        // 'Valid 4 Octet Sequence' => "\xf0\x90\x8c\xbc",
         assert_eq!(
             parse_utf8_char(&[0xF0, 0x90, 0x8C, 0xBC]).unwrap(),
             Some('𐌼'),
         );
 
-        // 'Invalid 4 Octet Sequence (in 2nd Octet)' => "\xf0\x28\x8c\xbc",
         assert!(parse_utf8_char(&[0xF0, 0x28, 0x8C, 0xBC]).is_err());
 
-        // 'Invalid 4 Octet Sequence (in 3rd Octet)' => "\xf0\x90\x28\xbc",
         assert!(parse_utf8_char(&[0xF0, 0x90, 0x28, 0xBC]).is_err());
 
-        // 'Invalid 4 Octet Sequence (in 4th Octet)' => "\xf0\x28\x8c\x28",
         assert!(parse_utf8_char(&[0xF0, 0x28, 0x8C, 0x28]).is_err());
     }
 
@@ -1467,7 +1330,6 @@ mod tests {
     #[test]
     fn test_parse_csi_u_with_shifted_keycode() {
         assert_eq!(
-            // A-S-9 is equivalent to A-(
             parse_event(b"\x1B[57:40;4u", false).unwrap(),
             Some(InternalEvent::Event(Event::Key(KeyEvent::new(
                 KeyCode::Char('('),
@@ -1475,7 +1337,6 @@ mod tests {
             )))),
         );
         assert_eq!(
-            // A-S-minus is equivalent to A-_
             parse_event(b"\x1B[45:95;4u", false).unwrap(),
             Some(InternalEvent::Event(Event::Key(KeyEvent::new(
                 KeyCode::Char('_'),

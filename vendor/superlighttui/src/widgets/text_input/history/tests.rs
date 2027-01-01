@@ -1,7 +1,3 @@
-//! Delta history tests (#415): edit records round-trip, the delta engine
-//! matches the original full-snapshot implementation step for step, and
-//! retained memory scales with edit size.
-
 use super::*;
 use proptest::prelude::*;
 
@@ -12,9 +8,6 @@ fn cases() -> u32 {
         .unwrap_or(256)
 }
 
-// ── reference: the pre-#415 snapshot implementations ──────────────────
-
-/// Retained bytes the delta engine charges for a run of stored documents.
 fn chain_bytes<D: HistoryDoc>(docs: impl Iterator<Item = D>) -> usize {
     let docs: Vec<D> = docs.collect();
     docs.windows(2)
@@ -22,8 +15,6 @@ fn chain_bytes<D: HistoryDoc>(docs: impl Iterator<Item = D>) -> usize {
         .sum()
 }
 
-/// `TextareaState`'s former `Vec<TextareaSnapshot>` + `redo_tip` history,
-/// plus the byte budget evaluated on full snapshots.
 struct RefTextarea {
     history: Vec<(Vec<String>, TextareaMeta)>,
     index: usize,
@@ -85,7 +76,6 @@ impl RefTextarea {
     }
 }
 
-/// `TextInputState`'s former undo / redo snapshot stacks.
 #[derive(Default)]
 struct RefTextInput {
     undo: Vec<(String, TextInputMeta)>,
@@ -119,11 +109,6 @@ impl RefTextInput {
     }
 }
 
-// ── generators ─────────────────────────────────────────────────────────
-
-/// Short strings over an alphabet with multi-byte scalars, a ZWJ sequence
-/// part, CR and an embedded newline (rows of the public `lines` field may
-/// contain anything).
 fn text() -> impl Strategy<Value = String> {
     proptest::collection::vec(
         prop::sample::select(vec![
@@ -146,7 +131,6 @@ fn rows() -> impl Strategy<Value = Vec<String>> {
     proptest::collection::vec(text(), 0..5)
 }
 
-/// Floor `byte` to a char boundary of `s`.
 fn floor_boundary(s: &str, byte: usize) -> usize {
     let mut byte = byte.min(s.len());
     while !s.is_char_boundary(byte) {
@@ -155,8 +139,6 @@ fn floor_boundary(s: &str, byte: usize) -> usize {
     byte
 }
 
-/// One mutation of the live textarea document, chosen and positioned by
-/// raw numbers so shrinking stays meaningful.
 #[derive(Debug, Clone)]
 enum RowsEdit {
     InsertText(usize, usize, String),
@@ -235,12 +217,8 @@ fn apply_rows_edit(doc: &mut Vec<String>, edit: &RowsEdit) {
 
 #[derive(Debug, Clone)]
 enum Step<E> {
-    /// Mutate the live document without recording (typing inside a burst,
-    /// or app code writing the public field).
     Edit(E),
-    /// Record an undo step, then mutate (what every editing primitive does).
     RecordedEdit(E),
-    /// Move the cursor (metadata only).
     Cursor(usize),
     Undo,
     Redo,
@@ -292,9 +270,6 @@ proptest! {
         prop_assert_eq!(&doc, &from);
     }
 
-    /// The delta engine reproduces the snapshot implementation: same live
-    /// document, same restored cursor and same history length after every
-    /// step, including byte-budget eviction.
     #[test]
     fn textarea_history_matches_snapshot_reference(
         initial in rows(),
@@ -344,7 +319,6 @@ proptest! {
         }
     }
 
-    /// Same for the text input's undo / redo stacks.
     #[test]
     fn text_input_history_matches_snapshot_reference(
         initial in text(),
@@ -391,16 +365,12 @@ proptest! {
     }
 }
 
-// ── memory bounds ──────────────────────────────────────────────────────
-
 fn big_document() -> Vec<String> {
     (0..25_000)
         .map(|i| format!("{i:08} {}", "a".repeat(31)))
         .collect()
 }
 
-/// 100 one-byte edits of a ~1 MB document retain edit records of a few
-/// kilobytes, not 100 documents.
 #[test]
 fn textarea_history_memory_scales_with_edit_size() {
     let mut lines = big_document();
@@ -416,7 +386,6 @@ fn textarea_history_memory_scales_with_edit_size() {
         "edit records retain {} bytes",
         history.bytes()
     );
-    // Every step still undoes exactly.
     let mut expected = lines.clone();
     for i in (50..150).rev() {
         history.undo(&mut lines, meta(0)).expect("undo step");
@@ -427,7 +396,6 @@ fn textarea_history_memory_scales_with_edit_size() {
     assert!(history.undo(&mut lines, meta(0)).is_none());
 }
 
-/// Typing into one huge line records the typed bytes, not the line.
 #[test]
 fn single_line_edits_record_bytes_not_lines() {
     let mut lines = vec!["\u{d55c}".repeat(300_000)];
@@ -456,7 +424,6 @@ fn single_line_edits_record_bytes_not_lines() {
     assert!(input.bytes() < 100 * 128, "{}", input.bytes());
 }
 
-/// The byte budget evicts the oldest steps but always keeps the newest one.
 #[test]
 fn byte_budget_evicts_oldest_and_keeps_newest() {
     let mut lines = vec![String::new()];
@@ -466,7 +433,6 @@ fn byte_budget_evicts_oldest_and_keeps_newest() {
         history.push(&lines, meta(i));
         lines.push("p".repeat(20_000));
     }
-    // Each step after the first is a ~20 KB record: two fit the budget.
     assert_eq!(history.len(), 3);
     assert!(history.bytes() <= 50_000);
     for _ in 0..3 {
@@ -475,7 +441,6 @@ fn byte_budget_evicts_oldest_and_keeps_newest() {
     assert_eq!(lines.len(), 8, "only the three newest steps are undoable");
     assert!(history.undo(&mut lines, meta(0)).is_none());
 
-    // A single step larger than the budget is still recorded.
     let mut history = TextareaHistory::new(100);
     history.max_bytes = 10;
     let mut lines = vec![String::new()];
@@ -488,8 +453,6 @@ fn byte_budget_evicts_oldest_and_keeps_newest() {
     assert_eq!(lines, vec!["q".repeat(1_000)]);
 }
 
-/// Changing the public document outside the history after an undo still
-/// restores the recorded states exactly on redo, like the snapshots did.
 #[test]
 fn external_mutation_after_undo_restores_recorded_states() {
     let mut lines = vec!["one".to_string()];

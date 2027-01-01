@@ -1,43 +1,13 @@
-//! The `code_block` builder: syntax-highlighted code with an optional
-//! line-number gutter, rendered on `show()` or drop.
-
 use super::*;
 
 impl Context {
-    /// Begin building a syntax-highlighted code block.
-    ///
-    /// Chain `.lang(...)` for language-aware highlighting and `.numbered()`
-    /// for a line-number gutter. The returned [`CodeBlock`] auto-renders when
-    /// dropped, so a bare `ui.code_block(code);` produces a default block.
-    /// Call `.show()` (instead of dropping) to capture the [`Response`].
-    ///
-    /// This is the consuming-builder shape shared with [`Context::gauge`] /
-    /// [`Context::breadcrumb`] — see the [API review rules](https://github.com/subinium/superlighttui/blob/main/docs/internals/design-principles.md#api-review-rules), Rule 1.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.code_block("let x = 1;");
-    /// let r = ui.code_block("fn main() {}").lang("rust").numbered().show();
-    /// if r.hovered { /* attach tooltip */ }
-    /// # });
-    /// ```
+    #[doc = " Begin building a syntax-highlighted code block."]
     pub fn code_block<'a>(&'a mut self, code: &'a str) -> CodeBlock<'a> {
         CodeBlock::new(self, code)
     }
 }
 
-/// Syntax-highlighted code block builder. Auto-renders on `Drop`.
-///
-/// Constructed via [`Context::code_block`]. Chain `.lang(...)` for
-/// language-aware highlighting and `.numbered()` for a line-number gutter.
-/// Drop the value to render without capturing a response, or call
-/// [`Self::show`] to render and obtain a [`Response`].
-///
-/// Consuming-builder shape, mirroring [`Gauge`](super::Gauge) /
-/// [`Breadcrumb`]: `Drop` is intentional so `ui.code_block(code);` is the
-/// idiomatic form when the response isn't needed (egui's `ui.add(...)` idiom).
+#[doc = " Syntax-highlighted code block builder. Auto-renders on `Drop`."]
 pub struct CodeBlock<'a> {
     ctx: Option<&'a mut Context>,
     code: &'a str,
@@ -59,27 +29,26 @@ impl<'a> CodeBlock<'a> {
         }
     }
 
-    /// Set the language for syntax highlighting (e.g. `"rust"`). Empty string
-    /// (the default) falls back to keyword-based highlighting.
+    #[doc = " Set the language for syntax highlighting (e.g. `\"rust\"`). Empty string"]
+    #[doc = " (the default) falls back to keyword-based highlighting."]
     pub fn lang(mut self, lang: &'a str) -> Self {
         self.lang = lang;
         self
     }
 
-    /// Enable the line-number gutter.
+    #[doc = " Enable the line-number gutter."]
     pub fn numbered(mut self) -> Self {
         self.numbered = true;
         self
     }
 
-    /// Render now and return the [`Response`].
-    ///
-    /// # Panics
-    ///
-    /// Does not panic: `show` consumes the builder, so the context is taken
-    /// exactly once.
+    #[doc = " Render now and return the [`Response`]."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Does not panic: `show` consumes the builder, so the context is taken"]
+    #[doc = " exactly once."]
     pub fn show(mut self) -> Response {
-        // SAFETY: ctx is Some until Drop runs; show consumes self before Drop.
         let ctx = self.ctx.take().expect("CodeBlock::show called twice");
         render_code_block(ctx, self.code, self.lang, self.numbered)
     }
@@ -93,10 +62,6 @@ impl Drop for CodeBlock<'_> {
     }
 }
 
-/// Internal code-block rendering shared by the [`CodeBlock`] builder and the
-/// deprecated `code_block_*` aliases. Folds the language-aware and
-/// line-numbered paths on the `numbered` flag — no behavior change versus the
-/// previous separate `code_block_lang` / `code_block_numbered_lang` bodies.
 fn render_code_block(ctx: &mut Context, code: &str, lang: &str, numbered: bool) -> Response {
     if code.is_empty() {
         return Response::none();
@@ -161,13 +126,11 @@ mod code_block_tests {
             let _ = ui.code_block("let x = 1;").lang("rust").numbered().show();
         });
         tb.assert_contains("let");
-        // Line-number gutter from the numbered path (`status.rs` render).
         tb.assert_contains("1 │");
     }
 
     #[test]
     fn code_block_default_drop_renders() {
-        // Bare drop-render (no chain) must produce the same content as `.show()`.
         let mut tb_drop = TestBackend::new(40, 8);
         tb_drop.render(|ui| {
             ui.code_block("a\nb");

@@ -1,6 +1,3 @@
-// Content-free repeatable projection component measurement. Pass either the
-// untouched baseline or resulting source root; the workload is identical.
-// It measures synchronous flushView only: no transport, terminal or pixels.
 import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {performance} from 'node:perf_hooks';

@@ -1,6 +1,3 @@
-//! Keyword-based fallback syntax highlighter and tree-sitter line renderer
-//! for code blocks.
-
 use super::*;
 
 const KEYWORDS: &[&str] = &[

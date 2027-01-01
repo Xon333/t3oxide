@@ -7,7 +7,6 @@ use slt::{Border, BorderSides, Context, KeyCode, KeyModifiers};
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-/// Local transcript selection and expansion, scoped to the currently loaded page.
 #[derive(Debug, Default)]
 pub(super) struct CardState {
     source: String,
@@ -172,7 +171,6 @@ fn transcript_rows<'a>(messages: &'a [ui::MessageView], cards: &CardState) -> Ve
         }
         after_card = card.is_some();
 
-        // Geometry keys include the presentation that was actually measured.
         let mut shape = DefaultHasher::new();
         message.role.hash(&mut shape);
         message.time.hash(&mut shape);
@@ -208,7 +206,6 @@ fn transcript_rows<'a>(messages: &'a [ui::MessageView], cards: &CardState) -> Ve
     rows
 }
 
-/// Draw the conversation and emit intents for its exact native cards.
 pub(super) fn draw_transcript(
     ctx: &mut Context,
     view: &ui::View,
@@ -383,7 +380,6 @@ pub(super) fn draw_transcript(
     state.transcript.stick_to_bottom = view.follow && state.transcript_jump.is_none();
     ctx.group(&group).grow(1).col(|ctx| {
         let focused = ctx.register_focusable_named("transcript");
-        // An old focus slot cannot scroll a replacement source or stale geometry.
         let keys: Vec<_> = ctx
             .key_presses_when(focused && state.controller_scroll.is_some())
             .filter(|(_, key)| {
@@ -426,7 +422,6 @@ pub(super) fn draw_transcript(
         }
 
         let mut viewport = ctx.scrollable(&mut state.transcript);
-        // Bind before overriding SLT's accepted offset.
         if let Some(target) = target
             && state.transcript.viewport_height() > 0
         {
@@ -452,8 +447,6 @@ pub(super) fn draw_transcript(
             }
         }
 
-        // Preserve measured row heights for offscreen items. Two viewports
-        // of overscan cover wheel and page keys while SLT binds the new offset.
         let visible = state.transcript.viewport_height() as usize;
         let offset = state.transcript.offset.min(state.transcript.max_offset());
         let head = offset.saturating_sub(visible.saturating_mul(2));
@@ -559,7 +552,6 @@ pub(super) fn draw_transcript(
                                 viewport_row,
                             },
                         ));
-                        // Keep the offset available when a fold removes rows at the end.
                         state.cards.min_content_height =
                             (top as u32).saturating_add(state.transcript.viewport_height());
                     }
@@ -577,7 +569,6 @@ pub(super) fn draw_transcript(
         } else {
             None
         };
-        // Feedback uses SLT's accepted state. The controller can carry it to the next frame.
         state.controller_scroll = Some((top, follow));
         state.transcript_layout = Some(ui::TranscriptLayout { follow, ..layout });
         if jumped {
@@ -586,8 +577,6 @@ pub(super) fn draw_transcript(
         }
     } else {
         state.pending_transcript_down = down_origin;
-        // A collapsed transcript cannot supply scroll feedback until resize.
-        // SLT's follow-up frame handles the first layout in that case.
         if measured.is_none_or(|rect| rect.height > 1) {
             ctx.request_frame();
         }
@@ -916,7 +905,6 @@ pub(super) fn draw_message(
 
 fn message_revision(message: &ui::MessageView) -> std::borrow::Cow<'_, str> {
     if message.revision.is_empty() {
-        // Small standalone render fixtures can omit the controller's cached revision.
         std::borrow::Cow::Owned(reports::content_revision(&message.text))
     } else {
         std::borrow::Cow::Borrowed(&message.revision)
@@ -1088,7 +1076,6 @@ mod tests {
         let (x, fold_y) = transcript.backend.find_text("▾").expect("visible fold");
         assert_eq!(fold_y, y, "expansion keeps the header under the pointer");
 
-        // Follow the expanded card down, then fold while its header is still visible.
         transcript.view.transcript_scroll = transcript.layout().max;
         transcript.settle();
         let (_, fold_y) = transcript.backend.find_text("▾").expect("header near top");
@@ -1235,7 +1222,7 @@ mod tests {
             .find_text("Review")
             .expect("visible review control");
         let click = || EventBuilder::new().click(x, y).build();
-        transcript.view.loading = true; // An unrelated profile is refreshing its catalog.
+        transcript.view.loading = true;
         assert!(
             transcript.frame(click(), true).is_empty(),
             "overlay owns click"

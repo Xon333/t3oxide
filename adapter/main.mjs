@@ -7,8 +7,6 @@ import { deflateSync } from 'node:zlib';
 import { Fault, LIMIT, identifier, requireThat } from './core.mjs';
 import { T3, readConfig } from './t3.mjs';
 
-// Stop has reserved admission and its own serial lane. All other operations keep
-// their input order; in particular no mutation can overtake another mutation.
 const MAX_REGULAR = 8, MAX_STOP = 2, MAX_OUTPUT = 12;
 const MAX_OUTPUT_BYTES = 4 * LIMIT.frame;
 const MIN_DEFLATE_BYTES = 2048;
@@ -34,8 +32,6 @@ export async function run(argv = process.argv.slice(2), {
   const lanes = { regular: { tail: Promise.resolve(), pending: 0, limit: MAX_REGULAR },
     stop: { tail: Promise.resolve(), pending: 0, limit: MAX_STOP } };
   function mark(stage, extra = {}) {
-    // Optional content-free measurements of admission and Writable callbacks.
-    // No command IDs, text, targets, credentials or native payloads escape.
     if (typeof trace === 'function') trace({stage,at:now(),queuedFrames:queued.length,queuedBytes,
       regularPending:lanes.regular.pending,stopPending:lanes.stop.pending,...extra});
   }
@@ -54,8 +50,6 @@ export async function run(argv = process.argv.slice(2), {
     if (ended) return;
     mark('output-fail-close',{code:error.code ?? 'internal'});
     close();
-    // A dropped delta would silently corrupt the view. Close the pipe instead:
-    // the client must reconnect and acquire a new snapshot and revision base.
     input.destroy(); output.destroy();
     onFailure(error);
   }
@@ -67,7 +61,6 @@ export async function run(argv = process.argv.slice(2), {
     let bytes = Buffer.byteLength(encoded);
     requireThat(bytes <= LIMIT.frame, 'Companion output exceeded its byte limit.', 'too_large');
     if (viewDeflate && bytes >= MIN_DEFLATE_BYTES && ['view','delta'].includes(packet.event)) {
-      // The decoded packet is the same v1 event and fits the ordinary frame budget.
       const deflated = deflateSync(encoded).toString('base64');
       const envelope = JSON.stringify({...header,viewDeflate:{bytes,body:deflated}})+'\n';
       const wireBytes = Buffer.byteLength(envelope);
@@ -159,7 +152,7 @@ export async function run(argv = process.argv.slice(2), {
       if (a.op === 'cancel-read') {
         identifier(a.requestId, 'read request id');
         reads.get(a.requestId)?.abort();
-        return; // One-way control: no admission slot, journal or mutation dispatch.
+        return;
       }
       requireThat(!reads.has(id), 'Duplicate active read id.');
       if (a.op !== 'thread-preview') backend.cancelPreview?.();
@@ -169,8 +162,6 @@ export async function run(argv = process.argv.slice(2), {
       if (NAVIGATION.has(a.op)) {
         if (a.op === 'watch') identifier(a.threadId, 'thread id');
         else requireThat(typeof a.cursor === 'string' && a.cursor.length > 0, 'Missing history cursor.');
-        // Cancel at admission, before waiting for the normal lane. The backend
-        // owns aborting the read and guarding installation of its stale result.
         generation = ++navigation;
         backend.cancelNavigation();
       }
@@ -201,8 +192,6 @@ export async function run(argv = process.argv.slice(2), {
   input.on('data', receive); input.on('end', close); input.on('error', fail);
   return { close };
 }
-// The host installer selects a release through current/. Node resolves that
-// symlink for import.meta.url but leaves argv[1] as the invoked client path.
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   run().catch(e => { process.stderr.write(`t3oxide: ${e instanceof Fault ? e.message : 'Could not initialize host configuration.'}\n`); process.exitCode = 1; });
 }

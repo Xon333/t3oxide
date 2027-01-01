@@ -36,7 +36,6 @@ test('quiet presentation has no recurring view or snapshot work', async t => {
   await advance(60_000);
   assert.equal(frames.length, 0); assert.equal(reads.length, 0);
   assert.equal(server.emitTimer, null); assert.equal(server.refreshTimer, null);
-  // RPC liveness heartbeats belong to wire.mjs and are intentionally separate.
 });
 
 test('continuous text updates publish useful latest frames at bounded cadence without a snapshot read', async t => {
@@ -77,7 +76,6 @@ test('a first structural change reaches presentation within the two explicit sch
 
 test('sustained structural events are rate bounded rather than a new snapshot per frame', async t => {
   const { server, reads, advance } = fixture(t);
-  // Returning the newest stream sequence makes every subsequent fixture event new.
   server.bounded = async () => { reads.push(Date.now()); return snapshot('Refreshed', server.lastStreamSequence); };
   for (let i = 0; i < 200; i++) {
     structure(server, 11 + i);

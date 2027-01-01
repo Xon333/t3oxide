@@ -86,7 +86,6 @@ def ordered_sends(binary, directory):
         terminal = Terminal(binary, paths["config"], paths["state"], columns=86, rows=31)
         try:
             terminal.wait("Ready for review")
-            # One PTY write: preceding edits, activation Press/Release, next draft.
             terminal.send(b"first" + CTRL_ENTER + b"second", settle=0.3)
             saved = wait_file(terminal, paths["state"], lambda value:
                               value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "second")
@@ -213,16 +212,14 @@ def commands_pointer_and_copy(binary, directory):
         saved = wait_file(terminal, paths["state"], lambda value:
                           value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "/help")
         assert not saved.get("pending") and not native_payloads(paths)
-        # Forwarded Control Press+Release must reach a selected focused textarea.
         click_composer(terminal)
         terminal.send(b"\x1b[97;5:1u\x1b[97;5:3u\x1b[99;5:1u\x1b[99;5:3u")
         assert terminal.process.poll() is None
         expected = b"\x1b]52;c;" + base64.b64encode(b"/help")
         terminal.wait_bytes(expected)
         terminal.send(b"\x7f")
-        terminal.send(b"\x03")  # No selection: no copied text and no reader-level exit.
+        terminal.send(b"\x03")
         assert terminal.process.poll() is None
-        # The compact composer retains exact edit/send/tail ordering without a Send button.
         terminal.send(b"mouse-first" + CTRL_ENTER + b"mouse-next", settle=0.3)
         saved = wait_file(terminal, paths["state"], lambda value:
                           value.get("drafts", {}).get(draft_key("fixture-env", "thread-a")) == "mouse-next")
@@ -241,7 +238,6 @@ def commands_pointer_and_copy(binary, directory):
         terminal.wait("Unknown action /layout")
         assert "Workspace layout" not in terminal.text
         terminal.send(ESC)
-        # Exact text before modal save; tail is routed to the next prompt draft.
         click(terminal, "Actions")
         terminal.send(b"command\r")
         terminal.wait("Continue")
@@ -316,8 +312,7 @@ def run(binary, directory):
         wait_file(terminal, paths["state"], lambda value: value.get("drafts", {}).get(draft_key("fixture-env", "thread-review")) == "independent conversation draft")
         terminal.send(F3)
         click(terminal, "Active implementation")
-        terminal.wait("second line▎")  # The painted caret confirms composer focus.
-        # Enhanced Ctrl+Enter Press + Release: exactly one native send, no newline.
+        terminal.wait("second line▎")
         terminal.send(CTRL_ENTER)
         wait_file(terminal, paths["native"], lambda value: value["effects"] == 1)
         wait_file(terminal, paths["state"], lambda value: not value.get("pending"))
@@ -325,14 +320,13 @@ def run(binary, directory):
         assert len(sent) == 1 and sent[0]["text"] == draft, sent
         terminal.pump(0.3)
         assert json.loads(paths["native"].read_text())["effects"] == 1
-        # A typed slash enters command mode; Enter opens help and preserves text.
         terminal.send("/")
         terminal.send("help")
         terminal.send(ENTER)
         terminal.wait("Keyboard shortcuts")
         assert json.loads(paths["native"].read_text())["effects"] == 1
         terminal.send(ESC)
-        terminal.send(b"\x1bOQ")  # F2: actual human queue, not failed/prose rows.
+        terminal.send(b"\x1bOQ")
         terminal.wait("Needs you")
         terminal.wait("Question to answer")
         terminal.send(ESC)
@@ -545,7 +539,7 @@ def answers(binary, directory):
     terminal = Terminal(binary, paths["config"], paths["state"])
     try:
         terminal.wait("Ready for review")
-        terminal.send(b"\x1bOQ")  # F2 opens the native question queue.
+        terminal.send(b"\x1bOQ")
         terminal.wait("Needs you")
         click(terminal, "Question to answer")
         terminal.wait("What should happen next?")
@@ -677,8 +671,6 @@ def concurrent_writable_processes(binary, directory):
         finally:
             duplicate.close()
 
-        # Both live processes save to the same path. The second operation can
-        # enter its own lane while pane one has an unresolved native effect.
         first.paste(original_text)
         second.send(b"A send from pane two" + CTRL_ENTER + next_text.encode())
         both = wait_file(second, state, lambda value: saved_operation(value, "thread-review"))
@@ -704,7 +696,6 @@ def concurrent_writable_processes(binary, directory):
         while "Refreshing native conversation metadata" in first.text and time.monotonic() < deadline:
             first.pump()
         assert "Refreshing native conversation metadata" not in first.text
-        # Use the painted position from before the asynchronous notice disappears.
         first.click(x, y)
         wait_file(first, paths["native"], lambda value: value["effects"] == 3)
         wait_file(first, state, lambda value: not value.get("pendingStops"))
@@ -731,7 +722,6 @@ def concurrent_writable_processes(binary, directory):
 
 
 def prompt_recall(binary, directory):
-    # Adapted from Codex OSS TUI chat_composer_history.rs (Apache-2.0).
     paths = fixture(directory / "prompt-recall", stream=False)
     terminal = Terminal(binary, paths["config"], paths["state"])
     try:
@@ -814,7 +804,7 @@ def browse_and_themes(binary, directory):
         click(terminal, "Next pins")
         terminal.wait("Ordinary pin 15")
         assert "Ordinary pin 09" not in terminal.text
-        terminal.send(ENTER)  # Focus moves to the remaining paging control.
+        terminal.send(ENTER)
         terminal.wait("Ordinary pin 09")
         click(terminal, "More pins (7)")
         terminal.wait("▸ More pins (7)")
@@ -913,8 +903,6 @@ def launcher_and_native_card(binary, directory):
         click(terminal, "▸")
         terminal.wait("▾")
         assert "▾" in terminal.lines[row], terminal.text
-        # The card grows below its header. A short viewport may need to scroll
-        # to reach the result at the bottom of the expanded card.
         for _ in range(5):
             if "fixture tests passed" in terminal.text:
                 break
@@ -958,10 +946,8 @@ def thread_links_and_input(binary, directory):
         text = "café 行🙂 " * 120
         paste = "transcribed words\n" * 24
         burst = text.encode() + b"\x1b[200~" + paste.encode() + b"\x1b[201~tail"
-        # Drain terminal output between bursts so a full PTY cannot block its own reader.
         for start in range(0, len(burst), 256):
             terminal.send(burst[start:start + 256], settle=0.01)
-        # Kitty press, two printable repeats and release.
         terminal.send(b"\x1b[113;1:1u\x1b[113;1:2u\x1b[113;1:2u\x1b[113;1:3u")
         expected = text + paste + "tailqqq"
         wait_file(terminal, paths["state"], lambda value:
@@ -1078,7 +1064,6 @@ def image_attachment_recovery(binary, directory):
                     dropSendAck=True, uploadPauseFile=str(pause))
     key = draft_key("fixture-env", "thread-a")
     source = root / "draft picture.gif"
-    # A one-pixel GIF with a comment extension larger than a companion frame.
     pixel = base64.b64decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
     data = pixel[:-1] + b"\x21\xfe" + (b"\xff" + bytes(range(255))) * 1000 + b"\x00;"
 
@@ -1171,7 +1156,6 @@ def image_attachment_recovery(binary, directory):
         assert saved_operation(saved)["id"] == sent["commandId"]
         assert terminal.close() == 0
 
-        # The accepted message survives the sweep of its pending upload source.
         native = json.loads(paths["native"].read_text())
         del native["uploads"]["pending-2"]
         private_json(paths["native"], native)

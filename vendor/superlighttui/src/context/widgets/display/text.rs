@@ -1,49 +1,9 @@
-//! Text widgets and the scoped [`Text`] builder: `text`, `styled`, `link`,
-//! `timer_display`, keymap help and the per-element style modifiers.
-
 use super::*;
 use crate::KeyMap;
 
-/// Scoped builder for one text element.
-///
-/// Returned by [`Context::text`], [`Context::styled`], [`Context::link`] and
-/// [`Context::timer_display`]. The element is recorded when the builder is
-/// created and every chained method edits that one element in place, so a
-/// chain renders exactly where it is written, in call order, and the builder
-/// can be dropped at any point:
-///
-/// ```
-/// # use slt::*;
-/// # TestBackend::new(40, 6).render(|ui| {
-/// ui.text("hello").bold().fg(Color::Cyan);
-/// ui.text("a longer body that wraps").wrap().w(16).mt(1);
-/// ui.text("Status").with_if(true, |t| {
-///     t.fg(Color::Red);
-/// });
-/// if ui.text("hover me").show().hovered {
-///     // show a hint
-/// }
-/// # });
-/// ```
-///
-/// Only text options follow `text()`, so a modifier always styles the element
-/// it visibly follows. Chaining another widget does not compile:
-///
-/// ```compile_fail
-/// # slt::TestBackend::new(40, 4).render(|ui| {
-/// let _ = ui.text("Name:").bold().button("Save");
-/// # });
-/// ```
-///
-/// The builder owns no heap data: it is a `&mut Context` plus an optional
-/// [`Response`], so `ui.text(s)` costs one recorded command. The `Context`-level modifiers
-/// (`ui.bold()`, `ui.fg(..)`, ...) that styled "the last text" are deprecated
-/// in its favour; see `docs/reference/migration.md`.
+#[doc = " Scoped builder for one text element."]
 pub struct Text<'a> {
     ctx: &'a mut Context,
-    /// Response computed when the element was recorded, for widgets that
-    /// already reserved their hit slot (`link`). Plain text reserves one
-    /// lazily in [`Text::show`].
     response: Option<Response>,
 }
 
@@ -52,14 +12,11 @@ pub struct Text<'a> {
     reason = "the widget call already recorded the element (or renders on drop); modifiers edit it in place, so a statement-terminated chain is the intended use"
 )]
 impl<'a> Text<'a> {
-    /// Wrap the text element that `ctx` recorded last.
     #[inline]
     fn new(ctx: &'a mut Context, response: Option<Response>) -> Self {
         Self { ctx, response }
     }
 
-    /// Index of this builder's element. Holding `&mut Context` exclusively
-    /// guarantees nothing is recorded after it while the builder lives.
     #[inline]
     fn idx(&self) -> usize {
         self.ctx.commands.len().saturating_sub(1)
@@ -72,14 +29,14 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Bold.
+    #[doc = " Bold."]
     #[inline]
     pub fn bold(self) -> Self {
         self.style(|s| s.modifiers |= Modifiers::BOLD)
     }
 
-    /// Dim. Also switches an inherited foreground to the theme's `text_dim`
-    /// color; an explicit [`fg`](Self::fg) is kept.
+    #[doc = " Dim. Also switches an inherited foreground to the theme's `text_dim`"]
+    #[doc = " color; an explicit [`fg`](Self::fg) is kept."]
     #[inline]
     pub fn dim(self) -> Self {
         let idx = self.idx();
@@ -87,43 +44,43 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Italic.
+    #[doc = " Italic."]
     #[inline]
     pub fn italic(self) -> Self {
         self.style(|s| s.modifiers |= Modifiers::ITALIC)
     }
 
-    /// Underline.
+    #[doc = " Underline."]
     #[inline]
     pub fn underline(self) -> Self {
         self.style(|s| s.modifiers |= Modifiers::UNDERLINE)
     }
 
-    /// Reverse video.
+    #[doc = " Reverse video."]
     #[inline]
     pub fn reversed(self) -> Self {
         self.style(|s| s.modifiers |= Modifiers::REVERSED)
     }
 
-    /// Strikethrough.
+    #[doc = " Strikethrough."]
     #[inline]
     pub fn strikethrough(self) -> Self {
         self.style(|s| s.modifiers |= Modifiers::STRIKETHROUGH)
     }
 
-    /// Foreground color.
+    #[doc = " Foreground color."]
     #[inline]
     pub fn fg(self, color: Color) -> Self {
         self.style(|s| s.fg = Some(color))
     }
 
-    /// Background color.
+    #[doc = " Background color."]
     #[inline]
     pub fn bg(self, color: Color) -> Self {
         self.style(|s| s.bg = Some(color))
     }
 
-    /// Per-character foreground gradient from `from` to `to`.
+    #[doc = " Per-character foreground gradient from `from` to `to`."]
     #[inline]
     pub fn gradient(self, from: Color, to: Color) -> Self {
         let idx = self.idx();
@@ -132,22 +89,7 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Per-character multi-stop foreground gradient.
-    ///
-    /// `stops` is a slice of `(position, color)` pairs where `position` lies
-    /// in `0.0..=1.0`. Stops do not need to be pre-sorted. An empty slice is a
-    /// no-op; a single stop produces a solid color.
-    ///
-    /// ```
-    /// # use slt::*;
-    /// # TestBackend::new(20, 2).render(|ui| {
-    /// ui.text("rainbow").gradient_stops_f64(&[
-    ///     (0.0, Color::Red),
-    ///     (0.5, Color::Yellow),
-    ///     (1.0, Color::Green),
-    /// ]);
-    /// # });
-    /// ```
+    #[doc = " Per-character multi-stop foreground gradient."]
     #[inline]
     pub fn gradient_stops_f64(self, stops: &[(f64, Color)]) -> Self {
         let idx = self.idx();
@@ -155,7 +97,7 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Per-character background gradient from `from` to `to`.
+    #[doc = " Per-character background gradient from `from` to `to`."]
     #[inline]
     pub fn bg_gradient(self, from: Color, to: Color) -> Self {
         let idx = self.idx();
@@ -164,8 +106,8 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Per-character multi-stop background gradient; stop handling matches
-    /// [`gradient_stops_f64`](Self::gradient_stops_f64).
+    #[doc = " Per-character multi-stop background gradient; stop handling matches"]
+    #[doc = " [`gradient_stops_f64`](Self::gradient_stops_f64)."]
     #[inline]
     pub fn bg_gradient_stops_f64(self, stops: &[(f64, Color)]) -> Self {
         let idx = self.idx();
@@ -173,8 +115,8 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Foreground color applied while the enclosing
-    /// [`group`](Context::group) is hovered or focused.
+    #[doc = " Foreground color applied while the enclosing"]
+    #[doc = " [`group`](Context::group) is hovered or focused."]
     #[inline]
     pub fn group_hover_fg(self, color: Color) -> Self {
         if self.ctx.group_style_active() {
@@ -184,8 +126,8 @@ impl<'a> Text<'a> {
         }
     }
 
-    /// Background color applied while the enclosing
-    /// [`group`](Context::group) is hovered or focused.
+    #[doc = " Background color applied while the enclosing"]
+    #[doc = " [`group`](Context::group) is hovered or focused."]
     #[inline]
     pub fn group_hover_bg(self, color: Color) -> Self {
         if self.ctx.group_style_active() {
@@ -195,7 +137,7 @@ impl<'a> Text<'a> {
         }
     }
 
-    /// Wrap at word boundaries instead of overflowing.
+    #[doc = " Wrap at word boundaries instead of overflowing."]
     #[inline]
     pub fn wrap(self) -> Self {
         let idx = self.idx();
@@ -203,8 +145,8 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Truncate with `…` when the text exceeds its allocated width. Use with
-    /// [`w`](Self::w), or let the parent container constrain it.
+    #[doc = " Truncate with `…` when the text exceeds its allocated width. Use with"]
+    #[doc = " [`w`](Self::w), or let the parent container constrain it."]
     #[inline]
     pub fn truncate(self) -> Self {
         let idx = self.idx();
@@ -212,7 +154,7 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Flex-grow factor; `1` fills the remaining main-axis space.
+    #[doc = " Flex-grow factor; `1` fills the remaining main-axis space."]
     #[inline]
     pub fn grow(self, value: u16) -> Self {
         let idx = self.idx();
@@ -220,7 +162,7 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Horizontal alignment within the element's width.
+    #[doc = " Horizontal alignment within the element's width."]
     #[inline]
     pub fn align(self, align: Align) -> Self {
         let idx = self.idx();
@@ -228,14 +170,14 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Center horizontally; shorthand for `.align(Align::Center)`. Needs a
-    /// width (via [`w`](Self::w) or the parent) to be visible.
+    #[doc = " Center horizontally; shorthand for `.align(Align::Center)`. Needs a"]
+    #[doc = " width (via [`w`](Self::w) or the parent) to be visible."]
     #[inline]
     pub fn text_center(self) -> Self {
         self.align(Align::Center)
     }
 
-    /// Right-align; shorthand for `.align(Align::End)`.
+    #[doc = " Right-align; shorthand for `.align(Align::End)`."]
     #[inline]
     pub fn text_right(self) -> Self {
         self.align(Align::End)
@@ -255,49 +197,49 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Fixed width in columns (padded or truncated).
+    #[doc = " Fixed width in columns (padded or truncated)."]
     #[inline]
     pub fn w(self, value: u32) -> Self {
         self.constraints(|c| *c = c.w(value))
     }
 
-    /// Fixed height in rows.
+    #[doc = " Fixed height in rows."]
     #[inline]
     pub fn h(self, value: u32) -> Self {
         self.constraints(|c| *c = c.h(value))
     }
 
-    /// Minimum width in columns.
+    #[doc = " Minimum width in columns."]
     #[inline]
     pub fn min_w(self, value: u32) -> Self {
         self.constraints(|c| c.set_min_width(Some(value)))
     }
 
-    /// Maximum width in columns.
+    #[doc = " Maximum width in columns."]
     #[inline]
     pub fn max_w(self, value: u32) -> Self {
         self.constraints(|c| c.set_max_width(Some(value)))
     }
 
-    /// Minimum height in rows.
+    #[doc = " Minimum height in rows."]
     #[inline]
     pub fn min_h(self, value: u32) -> Self {
         self.constraints(|c| c.set_min_height(Some(value)))
     }
 
-    /// Maximum height in rows.
+    #[doc = " Maximum height in rows."]
     #[inline]
     pub fn max_h(self, value: u32) -> Self {
         self.constraints(|c| c.set_max_height(Some(value)))
     }
 
-    /// Uniform margin on all sides.
+    #[doc = " Uniform margin on all sides."]
     #[inline]
     pub fn m(self, value: u32) -> Self {
         self.margin(|m| *m = Margin::all(value))
     }
 
-    /// Horizontal margin (left and right).
+    #[doc = " Horizontal margin (left and right)."]
     #[inline]
     pub fn mx(self, value: u32) -> Self {
         self.margin(|m| {
@@ -306,7 +248,7 @@ impl<'a> Text<'a> {
         })
     }
 
-    /// Vertical margin (top and bottom).
+    #[doc = " Vertical margin (top and bottom)."]
     #[inline]
     pub fn my(self, value: u32) -> Self {
         self.margin(|m| {
@@ -315,48 +257,31 @@ impl<'a> Text<'a> {
         })
     }
 
-    /// Top margin.
+    #[doc = " Top margin."]
     #[inline]
     pub fn mt(self, value: u32) -> Self {
         self.margin(|m| m.top = value)
     }
 
-    /// Right margin.
+    #[doc = " Right margin."]
     #[inline]
     pub fn mr(self, value: u32) -> Self {
         self.margin(|m| m.right = value)
     }
 
-    /// Bottom margin.
+    #[doc = " Bottom margin."]
     #[inline]
     pub fn mb(self, value: u32) -> Self {
         self.margin(|m| m.bottom = value)
     }
 
-    /// Left margin.
+    #[doc = " Left margin."]
     #[inline]
     pub fn ml(self, value: u32) -> Self {
         self.margin(|m| m.left = value)
     }
 
-    /// Apply `f` only if `cond` is true, keeping the chain intact.
-    ///
-    /// The closure gets a builder for the same element; it is skipped
-    /// entirely when `cond` is `false`.
-    ///
-    /// ```
-    /// # use slt::*;
-    /// # TestBackend::new(20, 2).render(|ui| {
-    /// let is_error = true;
-    /// ui.text("Status")
-    ///     .with_if(is_error, |t| {
-    ///         t.bold().fg(Color::Red);
-    ///     })
-    ///     .with_if(!is_error, |t| {
-    ///         t.dim();
-    ///     });
-    /// # });
-    /// ```
+    #[doc = " Apply `f` only if `cond` is true, keeping the chain intact."]
     #[inline]
     pub fn with_if(self, cond: bool, f: impl FnOnce(Text<'_>)) -> Self {
         if cond {
@@ -365,29 +290,14 @@ impl<'a> Text<'a> {
         self
     }
 
-    /// Apply `f` unconditionally; useful for factoring out a block of
-    /// modifiers.
+    #[doc = " Apply `f` unconditionally; useful for factoring out a block of"]
+    #[doc = " modifiers."]
     #[inline]
     pub fn with(self, f: impl FnOnce(Text<'_>)) -> Self {
         self.with_if(true, f)
     }
 
-    /// Finish the chain and return the element's [`Response`].
-    ///
-    /// Plain text reserves its hover / click hit area only when `show()` is
-    /// called, so call it on the same element every frame to keep the slot
-    /// stable. For [`Context::link`] the response is the link's own, with
-    /// `clicked` set when it was activated by mouse or keyboard.
-    ///
-    /// ```
-    /// # use slt::*;
-    /// # TestBackend::new(20, 2).render(|ui| {
-    /// let r = ui.text("hover me").fg(Color::Cyan).show();
-    /// if r.hovered {
-    ///     // ...
-    /// }
-    /// # });
-    /// ```
+    #[doc = " Finish the chain and return the element's [`Response`]."]
     #[must_use = "show() only returns the Response; drop the builder instead if you do not need it"]
     #[inline]
     pub fn show(self) -> Response {
@@ -398,7 +308,6 @@ impl<'a> Text<'a> {
         let Some(command) = ctx.commands.pop() else {
             return Response::none();
         };
-        // The hit slot marker must precede the element it describes.
         let idx = ctx.commands.len();
         ctx.invalidate_geometry_cache_from(idx);
         let response = ctx.interaction();
@@ -411,19 +320,7 @@ impl<'a> Text<'a> {
 }
 
 impl Context {
-    /// Render a text element and return its [`Text`] builder.
-    ///
-    /// Chain style, size and margin options on the result; it renders where
-    /// it is written whether or not anything is chained.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// use slt::Color;
-    /// ui.text("hello").bold().fg(Color::Cyan);
-    /// # });
-    /// ```
+    #[doc = " Render a text element and return its [`Text`] builder."]
     pub fn text(&mut self, s: impl Into<String>) -> Text<'_> {
         let content = s.into();
         let default_fg = self.inherited_text_fg();
@@ -443,54 +340,34 @@ impl Context {
         Text::new(self, None)
     }
 
-    /// Route links with this scheme to the application for this frame.
-    /// The caller can drain activations after drawing its widgets.
+    #[doc = " Route links with this scheme to the application for this frame."]
+    #[doc = " The caller can drain activations after drawing its widgets."]
     pub fn capture_link_scheme(&mut self, scheme: &'static str) {
         self.app_link_scheme = Some(scheme);
     }
 
-    /// Deliver every widget activation to the application, including file links.
-    /// The OSC 8 preview remains independent of the activation target.
+    #[doc = " Deliver every widget activation to the application, including file links."]
+    #[doc = " The OSC 8 preview remains independent of the activation target."]
     pub fn capture_all_links(&mut self) {
         self.capture_all_links = true;
     }
 
-    /// Use the same validated, terminal-safe opener as an ordinary link widget.
+    #[doc = " Use the same validated, terminal-safe opener as an ordinary link widget."]
     pub fn open_web_link(url: &str) -> Result<(), String> {
         open_url(url).map_err(|error| error.to_string())
     }
 
-    /// Take the captured link activations from this frame.
+    #[doc = " Take the captured link activations from this frame."]
     pub fn take_activated_links(&mut self) -> Vec<String> {
         std::mem::take(&mut self.activated_links)
     }
 
-    /// Render a clickable hyperlink and return its [`Text`] builder.
-    ///
-    /// The link is interactive: clicking it (or pressing Enter/Space when
-    /// focused) opens the URL with the system opener (`open` on macOS,
-    /// `xdg-open` on Linux, `rundll32 url.dll,FileProtocolHandler` on
-    /// Windows; never through a shell). OSC 8 is also emitted for terminals
-    /// that support native hyperlinks. [`Text::show`] returns the link's
-    /// [`Response`]; `clicked` is set when it was activated.
-    ///
-    /// # Safety of link targets
-    ///
-    /// Only `http`, `https` and `mailto` URLs (case-insensitive) are opened.
-    /// URLs with any other scheme (`file:`, `javascript:`, `data:`, custom
-    /// protocol handlers, ...), with whitespace, control characters or `"`,
-    /// or without a scheme are still rendered, but activating them only shows
-    /// a warning toast; no process is spawned.
-    ///
-    /// When running over SSH or mosh (`SSH_CONNECTION`, `SSH_TTY` or
-    /// `MOSH_IP` set), SLT does not spawn an opener at all, since it would
-    /// open on the remote host. The OSC 8 hyperlink still lets the local
-    /// terminal open the link.
+    #[doc = " Render a clickable hyperlink and return its [`Text`] builder."]
     pub fn link(&mut self, text: impl Into<String>, url: impl Into<String>) -> Text<'_> {
         self.link_target(text, url.into(), None)
     }
 
-    /// Render a link whose terminal hyperlink differs from its widget target.
+    #[doc = " Render a link whose terminal hyperlink differs from its widget target."]
     pub fn link_with_preview(
         &mut self,
         text: impl Into<String>,
@@ -513,8 +390,6 @@ impl Context {
         let activated = response.clicked || self.consume_activation_keys(focused);
         response.clicked = activated;
 
-        // Never print here: writing to stderr would corrupt the alternate
-        // screen. Surface the failure as a toast instead.
         if activated {
             if self.capture_all_links
                 || target
@@ -554,9 +429,7 @@ impl Context {
         Text::new(self, Some(response))
     }
 
-    /// Render an elapsed time display and return its [`Text`] builder.
-    ///
-    /// Formats as `HH:MM:SS.CC` when hours are non-zero, otherwise `MM:SS.CC`.
+    #[doc = " Render an elapsed time display and return its [`Text`] builder."]
     pub fn timer_display(&mut self, elapsed: std::time::Duration) -> Text<'_> {
         let total_centis = elapsed.as_millis() / 10;
         let centis = total_centis % 100;
@@ -587,7 +460,7 @@ impl Context {
         Text::new(self, None)
     }
 
-    /// Render help bar from a KeyMap. Shows visible bindings as key-description pairs.
+    #[doc = " Render help bar from a KeyMap. Shows visible bindings as key-description pairs."]
     pub fn help_from_keymap(&mut self, keymap: &KeyMap) -> Response {
         let pairs: Vec<(&str, &str)> = keymap
             .visible_bindings()
@@ -596,11 +469,8 @@ impl Context {
         self.help(&pairs).show()
     }
 
-    /// Render a text element with an explicit [`Style`] and return its
-    /// [`Text`] builder.
-    ///
-    /// Equivalent to `text(s)` followed by style-chain methods, but more
-    /// concise when you already have a `Style` value.
+    #[doc = " Render a text element with an explicit [`Style`] and return its"]
+    #[doc = " [`Text`] builder."]
     pub fn styled(&mut self, s: impl Into<String>, style: Style) -> Text<'_> {
         self.styled_with_cursor(s, style, None);
         Text::new(self, None)
@@ -638,9 +508,7 @@ impl Context {
         self
     }
 
-    /// Render an invisible spacer that expands to fill available space.
-    ///
-    /// Useful for pushing siblings to opposite ends of a row or column.
+    #[doc = " Render an invisible spacer that expands to fill available space."]
     pub fn spacer(&mut self) -> &mut Self {
         self.commands.push(Command::Spacer { grow: 1 });
         self.rollback.last_text_idx = None;
@@ -655,8 +523,6 @@ impl Context {
             .find_map(|color| *color)
             .unwrap_or(self.theme.text)
     }
-
-    // ── element editors shared by `Text` and the deprecated modifiers ──
 
     fn style_text_at(&mut self, idx: usize, mut f: impl FnMut(&mut Style)) {
         match self.commands.get_mut(idx) {
@@ -757,7 +623,6 @@ impl Context {
         }
     }
 
-    /// Whether the innermost [`group`](Context::group) is hovered or focused.
     fn group_style_active(&self) -> bool {
         self.rollback
             .group_stack
@@ -774,8 +639,6 @@ impl Context {
         self.apply_char_gradient(idx, is_bg, |t| Self::sample_gradient_stops(&sorted, t));
     }
 
-    /// Return `stops` sorted ascending by clamped position. Positions are
-    /// clamped into `0.0..=1.0` so out-of-range inputs degrade gracefully.
     fn sorted_gradient_stops(stops: &[(f64, Color)]) -> Vec<(f64, Color)> {
         let mut sorted: Vec<(f64, Color)> = stops
             .iter()
@@ -792,15 +655,12 @@ impl Context {
         sorted
     }
 
-    /// Sample the color at position `t` (in `0.0..=1.0`) from pre-sorted,
-    /// non-empty `stops`, linearly interpolating between the bracketing stops.
     fn sample_gradient_stops(stops: &[(f64, Color)], t: f64) -> Color {
         let t = if t.is_finite() {
             t.clamp(0.0, 1.0)
         } else {
             0.0
         };
-        // Non-empty is guaranteed by callers; fall back defensively otherwise.
         let first = match stops.first() {
             Some(stop) => *stop,
             None => return Color::Rgb(0, 0, 0),
@@ -827,9 +687,6 @@ impl Context {
         last.1
     }
 
-    /// Replace the `Text` command at `idx` with a `RichText` gradient, mapping
-    /// each grapheme's starting cell to a position in `0.0..=1.0`. `is_bg`
-    /// selects background vs foreground.
     fn apply_char_gradient(&mut self, idx: usize, is_bg: bool, color_at: impl Fn(f64) -> Color) {
         let replacement = match self.commands.get(idx) {
             Some(Command::Text {
@@ -881,28 +738,12 @@ impl Context {
     }
 }
 
-/// Deprecated "modify the last text" modifiers (issue #457).
-///
-/// Each one keeps its v0.25 behaviour for one release: it edits the most
-/// recent `text` / `styled` / `link` / `timer_display` / separator element,
-/// and silently does nothing after any other widget. Chain the same method on
-/// the [`Text`] builder instead.
 impl Context {
     fn last_text(&self) -> Option<usize> {
         self.rollback.last_text_idx
     }
 
-    /// Apply bold to the last rendered text element.
-    ///
-    /// Deprecated with the other "last text" modifiers; using one warns:
-    ///
-    /// ```compile_fail
-    /// #![deny(deprecated)]
-    /// # slt::TestBackend::new(20, 2).render(|ui| {
-    /// ui.text("x");
-    /// ui.bold();
-    /// # });
-    /// ```
+    #[doc = " Apply bold to the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).bold()`"
@@ -914,7 +755,7 @@ impl Context {
         self
     }
 
-    /// Apply dim styling to the last rendered text element.
+    #[doc = " Apply dim styling to the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).dim()`"
@@ -926,7 +767,7 @@ impl Context {
         self
     }
 
-    /// Apply italic to the last rendered text element.
+    #[doc = " Apply italic to the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).italic()`"
@@ -938,7 +779,7 @@ impl Context {
         self
     }
 
-    /// Apply underline to the last rendered text element.
+    #[doc = " Apply underline to the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).underline()`"
@@ -950,7 +791,7 @@ impl Context {
         self
     }
 
-    /// Apply reverse-video to the last rendered text element.
+    #[doc = " Apply reverse-video to the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).reversed()`"
@@ -962,7 +803,7 @@ impl Context {
         self
     }
 
-    /// Apply strikethrough to the last rendered text element.
+    #[doc = " Apply strikethrough to the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).strikethrough()`"
@@ -974,7 +815,7 @@ impl Context {
         self
     }
 
-    /// Set the foreground color of the last rendered text element.
+    #[doc = " Set the foreground color of the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).fg(color)`"
@@ -986,7 +827,7 @@ impl Context {
         self
     }
 
-    /// Set the background color of the last rendered text element.
+    #[doc = " Set the background color of the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).bg(color)`"
@@ -998,7 +839,7 @@ impl Context {
         self
     }
 
-    /// Apply a per-character foreground gradient to the last rendered text.
+    #[doc = " Apply a per-character foreground gradient to the last rendered text."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).gradient(from, to)`"
@@ -1010,7 +851,7 @@ impl Context {
         self
     }
 
-    /// Apply a per-character multi-stop foreground gradient to the last text.
+    #[doc = " Apply a per-character multi-stop foreground gradient to the last text."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).gradient_stops_f64(stops)`"
@@ -1022,7 +863,7 @@ impl Context {
         self
     }
 
-    /// Apply a per-character background gradient to the last rendered text.
+    #[doc = " Apply a per-character background gradient to the last rendered text."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).bg_gradient(from, to)`"
@@ -1034,7 +875,7 @@ impl Context {
         self
     }
 
-    /// Apply a per-character multi-stop background gradient to the last text.
+    #[doc = " Apply a per-character multi-stop background gradient to the last text."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).bg_gradient_stops_f64(stops)`"
@@ -1046,7 +887,7 @@ impl Context {
         self
     }
 
-    /// Set foreground color when the current group is hovered or focused.
+    #[doc = " Set foreground color when the current group is hovered or focused."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).group_hover_fg(color)`"
@@ -1060,7 +901,7 @@ impl Context {
         self
     }
 
-    /// Set background color when the current group is hovered or focused.
+    #[doc = " Set background color when the current group is hovered or focused."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).group_hover_bg(color)`"
@@ -1074,7 +915,7 @@ impl Context {
         self
     }
 
-    /// Enable word-boundary wrapping on the last rendered text element.
+    #[doc = " Enable word-boundary wrapping on the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).wrap()`"
@@ -1086,7 +927,7 @@ impl Context {
         self
     }
 
-    /// Truncate the last rendered text with `…` when it exceeds its width.
+    #[doc = " Truncate the last rendered text with `…` when it exceeds its width."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).truncate()`"
@@ -1098,7 +939,7 @@ impl Context {
         self
     }
 
-    /// Set the flex-grow factor of the last rendered text element.
+    #[doc = " Set the flex-grow factor of the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).grow(n)`"
@@ -1110,7 +951,7 @@ impl Context {
         self
     }
 
-    /// Set the text alignment of the last rendered text element.
+    #[doc = " Set the text alignment of the last rendered text element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).align(a)`"
@@ -1122,7 +963,7 @@ impl Context {
         self
     }
 
-    /// Center-align the last rendered text element horizontally.
+    #[doc = " Center-align the last rendered text element horizontally."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).text_center()`"
@@ -1134,7 +975,7 @@ impl Context {
         self
     }
 
-    /// Right-align the last rendered text element horizontally.
+    #[doc = " Right-align the last rendered text element horizontally."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).text_right()`"
@@ -1160,7 +1001,7 @@ impl Context {
         self
     }
 
-    /// Set a fixed width on the last rendered text or link element.
+    #[doc = " Set a fixed width on the last rendered text or link element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).w(n)`"
@@ -1169,7 +1010,7 @@ impl Context {
         self.last_constraints(|c| *c = c.w(value))
     }
 
-    /// Set a fixed height on the last rendered text or link element.
+    #[doc = " Set a fixed height on the last rendered text or link element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).h(n)`"
@@ -1178,7 +1019,7 @@ impl Context {
         self.last_constraints(|c| *c = c.h(value))
     }
 
-    /// Set the minimum width on the last rendered text or link element.
+    #[doc = " Set the minimum width on the last rendered text or link element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).min_w(n)`"
@@ -1187,7 +1028,7 @@ impl Context {
         self.last_constraints(|c| c.set_min_width(Some(value)))
     }
 
-    /// Set the maximum width on the last rendered text or link element.
+    #[doc = " Set the maximum width on the last rendered text or link element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).max_w(n)`"
@@ -1196,7 +1037,7 @@ impl Context {
         self.last_constraints(|c| c.set_max_width(Some(value)))
     }
 
-    /// Set the minimum height on the last rendered text or link element.
+    #[doc = " Set the minimum height on the last rendered text or link element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).min_h(n)`"
@@ -1205,7 +1046,7 @@ impl Context {
         self.last_constraints(|c| c.set_min_height(Some(value)))
     }
 
-    /// Set the maximum height on the last rendered text or link element.
+    #[doc = " Set the maximum height on the last rendered text or link element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).max_h(n)`"
@@ -1214,7 +1055,7 @@ impl Context {
         self.last_constraints(|c| c.set_max_height(Some(value)))
     }
 
-    /// Set uniform margin on all sides of the last rendered text or link.
+    #[doc = " Set uniform margin on all sides of the last rendered text or link."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).m(n)`"
@@ -1223,7 +1064,7 @@ impl Context {
         self.last_margin(|m| *m = Margin::all(value))
     }
 
-    /// Set horizontal margin (left + right) on the last rendered text or link.
+    #[doc = " Set horizontal margin (left + right) on the last rendered text or link."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).mx(n)`"
@@ -1235,7 +1076,7 @@ impl Context {
         })
     }
 
-    /// Set vertical margin (top + bottom) on the last rendered text or link.
+    #[doc = " Set vertical margin (top + bottom) on the last rendered text or link."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).my(n)`"
@@ -1247,7 +1088,7 @@ impl Context {
         })
     }
 
-    /// Set top margin on the last rendered text or link element.
+    #[doc = " Set top margin on the last rendered text or link element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).mt(n)`"
@@ -1256,7 +1097,7 @@ impl Context {
         self.last_margin(|m| m.top = value)
     }
 
-    /// Set right margin on the last rendered text or link element.
+    #[doc = " Set right margin on the last rendered text or link element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).mr(n)`"
@@ -1265,7 +1106,7 @@ impl Context {
         self.last_margin(|m| m.right = value)
     }
 
-    /// Set bottom margin on the last rendered text or link element.
+    #[doc = " Set bottom margin on the last rendered text or link element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).mb(n)`"
@@ -1274,7 +1115,7 @@ impl Context {
         self.last_margin(|m| m.bottom = value)
     }
 
-    /// Set left margin on the last rendered text or link element.
+    #[doc = " Set left margin on the last rendered text or link element."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).ml(n)`"
@@ -1283,7 +1124,7 @@ impl Context {
         self.last_margin(|m| m.left = value)
     }
 
-    /// Apply `f` only if `cond` is true. Returns `self` so chaining continues.
+    #[doc = " Apply `f` only if `cond` is true. Returns `self` so chaining continues."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).with_if(cond, |t| { t.bold(); })`"
@@ -1295,7 +1136,7 @@ impl Context {
         self
     }
 
-    /// Apply `f` unconditionally.
+    #[doc = " Apply `f` unconditionally."]
     #[deprecated(
         since = "0.26.0",
         note = "chain on the Text returned by text(): `ui.text(..).with(|t| { t.bold(); })`"
@@ -1322,8 +1163,6 @@ mod gradient_tests {
         });
 
         let buf = backend.buffer();
-        // i=0 → t=0 → stop at 0.0 (red); i=2 → t=1 → stop at 1.0 (blue);
-        // i=1 → t=0.5 → halfway blend.
         assert_eq!(
             buf.get(0, 0).style.fg,
             Some(red),
@@ -1362,7 +1201,6 @@ mod gradient_tests {
         let blue = Color::Rgb(0, 0, 255);
         let mut backend = TestBackend::new(20, 4);
         backend.render(|ui| {
-            // Deliberately out of order — must behave identically to sorted.
             ui.text("ABC")
                 .gradient_stops_f64(&[(1.0, blue), (0.0, red)]);
         });
@@ -1379,7 +1217,6 @@ mod gradient_tests {
         let blue = Color::Rgb(0, 0, 255);
         let mut backend = TestBackend::new(20, 4);
         backend.render(|ui| {
-            // len=3, denom=2 → columns map to t = 0.0, 0.5, 1.0.
             ui.text("ABC")
                 .gradient_stops_f64(&[(0.0, red), (0.5, green), (1.0, blue)]);
         });
@@ -1416,7 +1253,6 @@ mod gradient_tests {
     fn gradient_stops_empty_is_noop() {
         let mut backend = TestBackend::new(20, 4);
         backend.render(|ui| {
-            // Empty slice must not panic and must leave content intact.
             ui.text("HELLO").gradient_stops_f64(&[]);
         });
 

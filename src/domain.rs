@@ -1,4 +1,3 @@
-//! Client projections and discoverable actions. Native facts remain native facts.
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use serde_json::Value;
@@ -34,12 +33,10 @@ pub fn plain(value: &str) -> String {
         .collect()
 }
 
-/// A conversation's widget key is local to the current profile set.
 pub(crate) fn thread_key(profile: usize, thread: &str) -> String {
     format!("{profile}\0{thread}")
 }
 
-/// Enabled T3 task projected for display. Native scheduling stays on the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduledTask {
     pub id: String,
@@ -51,14 +48,12 @@ pub struct ScheduledTask {
     pub blocked: bool,
 }
 
-/// Show an instant in the client’s local time zone when its offset is available.
 pub(crate) fn local_schedule_time(at: OffsetDateTime) -> Option<OffsetDateTime> {
     time::UtcOffset::local_offset_at(at)
         .ok()
         .and_then(|offset| at.checked_to_offset(offset))
 }
 
-/// The last read state for a profile's scheduled tasks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ScheduledTaskStatus {
     #[default]
@@ -68,7 +63,6 @@ pub enum ScheduledTaskStatus {
     Unavailable,
 }
 
-/// Bounded task data for one verified environment. Unavailable feeds can retain stale rows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScheduledTaskFeed {
     pub status: ScheduledTaskStatus,
@@ -157,7 +151,6 @@ impl ScheduledTaskFeed {
     }
 }
 
-/// Fleet's configured hub names, resolved against the native pin shelf.
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct HubRouting {
     hubs: BTreeMap<String, Hub>,
@@ -178,7 +171,6 @@ struct HubProject {
 }
 
 impl HubRouting {
-    /// Read Fleet's existing manifest through an explicit path or alongside the profiles.
     pub fn load(environment_config: &Path) -> Result<Self> {
         let path = match std::env::var_os("T3OXIDE_HUB_ROUTING") {
             Some(path) => path.into(),
@@ -214,7 +206,6 @@ impl HubRouting {
         Ok(routing)
     }
 
-    /// Give the companion exact hub targets so pagination keeps them on the first page.
     pub(crate) fn targets(&self, profile_id: &str) -> Vec<(&str, &str)> {
         self.hubs
             .values()
@@ -229,7 +220,6 @@ impl HubRouting {
             .collect()
     }
 
-    /// Resolve the same project ID and pin title used by Fleet's hubPin lookup.
     pub fn hub_name(&self, thread: &Thread, profile_id: &str) -> Option<&str> {
         if !thread.shelf_pinned_at(OffsetDateTime::now_utc()) {
             return None;
@@ -336,7 +326,6 @@ impl Thread {
             .iter()
             .any(|field| self.raw[*field].as_str().is_some_and(|at| !at.is_empty()))
     }
-    /// Native shelf membership and legacy navigation tags are independent.
     pub fn native_pinned(&self) -> bool {
         self.pin_field("pinnedAt").is_some()
     }
@@ -353,10 +342,7 @@ impl Thread {
             None
         }
     }
-    /// Preserve T3 shelf order.
     pub fn pin_order(&self, other: &Self) -> Ordering {
-        // Ported from T3 Code's sortPinnedThreadsByOrderKey
-        // (packages/client-runtime/src/state/threadSort.ts, MIT, see NOTICE).
         let created = |row: &Self| {
             row.raw["createdAt"]
                 .as_str()
@@ -428,7 +414,6 @@ impl Thread {
             _ => None,
         }
     }
-    /// The owner can act on a pending native request, child request or plan review.
     pub fn needs_you(&self) -> bool {
         self.action_label_at(OffsetDateTime::now_utc()).is_some()
     }
@@ -450,21 +435,16 @@ impl Thread {
             None if flag(self.inbox(), "pendingReview") => "Plan review",
             None => return None,
         };
-        // A shell refresh is not native activity. Older offers stay in Requests.
         let active = matches!(self.status.as_str(), "preparing" | "starting" | "running")
             && self.inbox()["activeRunId"].as_str().is_some_and(valid_id);
-        // Even a shell revision older than the cutoff can rule out recent work
-        // when an older companion lacks native event timestamps.
         let last = OffsetDateTime::parse(self.activity_at(), &Rfc3339)
             .or_else(|_| OffsetDateTime::parse(&self.updated_at, &Rfc3339))
             .ok();
         (active || last.is_none_or(|at| now - at <= time::Duration::days(14))).then_some(label)
     }
-    /// Running view membership is independent of read and settlement state.
     pub fn running(&self) -> bool {
         self.working() || self.attention()
     }
-    /// Native meaningful-event time; adapter observations never promote a row.
     pub fn activity_at(&self) -> &str {
         if let Some(at) = self.inbox()["activityAt"]
             .as_str()
@@ -472,8 +452,6 @@ impl Thread {
         {
             return at;
         }
-        // Older adapters may expose fewer lifecycle timestamps. Missing native
-        // evidence stays unordered rather than promoting on observation churn.
         [
             "latestRunCompletedAt",
             "latestUserMessageAt",
@@ -487,7 +465,6 @@ impl Thread {
         .max()
         .unwrap_or("")
     }
-    /// A source-qualified reply, request or failure marker, never token churn.
     pub fn activity_generation(&self) -> Option<String> {
         if let Some(generation) = self.inbox().get("activityGeneration") {
             return generation
@@ -517,7 +494,6 @@ impl Thread {
         .then(|| self.completion_generation())
         .flatten()
     }
-    /// Full-shell direct subagent count; absence stays distinct from zero.
     pub fn child_count(&self) -> Option<u64> {
         self.raw["knownChildCount"].as_u64()
     }
@@ -552,7 +528,6 @@ impl Thread {
         self.snooze_wake_at().is_some_and(|at| at > now)
     }
 
-    /// The native wake time after applying any newer wake condition.
     pub(crate) fn snooze_wake_at(&self) -> Option<OffsetDateTime> {
         self.inbox()["effectiveSnoozeUntil"]
             .as_str()
@@ -660,8 +635,6 @@ impl ThreadPage {
     }
 }
 
-/// Produce a stable, source-qualified local tree. Filtering includes collapsed
-/// children; no title can retarget a click or join identities across hosts.
 pub fn visible_threads(
     threads: &[Thread],
     query: &str,
@@ -681,7 +654,6 @@ pub fn visible_threads(
     )
 }
 
-/// View-one unread priority uses exact qualified keys and retains native lineage.
 pub fn visible_threads_with_unread(
     threads: &[Thread],
     query: &str,
@@ -789,7 +761,6 @@ pub fn visible_threads_with_unread(
             }
         }
     }
-    // Malformed/cyclic native lineage remains reachable without inventing ancestry.
     let mut cycles: Vec<usize> = eligible
         .iter()
         .copied()
@@ -1217,7 +1188,6 @@ pub const ACTIONS: &[Action] = &[
     },
 ];
 
-/// Local context for the first screen of the action picker.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ActionContext {
     pub conversation: bool,
@@ -1226,7 +1196,6 @@ pub struct ActionContext {
     pub recovery: bool,
 }
 
-/// Recommend a short list on open, or search the action index.
 pub fn ranked_actions(query: &str, context: ActionContext) -> Vec<usize> {
     use nucleo_matcher::{
         Config, Matcher, Utf32Str,
@@ -1263,7 +1232,6 @@ pub fn ranked_actions(query: &str, context: ActionContext) -> Vec<usize> {
     matches.into_iter().map(|(_, _, index)| index).collect()
 }
 
-/// Slash names complete by prefix using the same action index as the picker.
 pub fn slash_actions(prefix: &str, context: ActionContext) -> Vec<usize> {
     if prefix.is_empty() {
         return recommended_actions(context);

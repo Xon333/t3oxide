@@ -1,7 +1,3 @@
-//! Shared helpers for widget implementations: deferred raw-draw invocation
-//! with balanced clips, grapheme and width utilities, table cell clamping,
-//! intrinsic-size queries and the platform URL opener.
-
 use super::*;
 
 struct DeferredDrawClipGuard<'a> {
@@ -57,11 +53,6 @@ impl Drop for DeferredDrawClipGuard<'_> {
     }
 }
 
-/// Invoke one deferred raw-draw callback with balanced cell and Kitty clips.
-///
-/// The callback panic is returned to the frame kernel instead of crossing the
-/// cleanup boundary. The caller decides whether to render an error-boundary
-/// fallback or write persistent frame state back and resume unwinding.
 pub(crate) fn invoke_deferred_draw(
     buffer: &mut crate::buffer::Buffer,
     rect: Rect,
@@ -86,15 +77,6 @@ pub(crate) fn invoke_deferred_draw(
     result
 }
 
-/// Byte offset of the `char_index`-th Unicode scalar boundary (clamped to
-/// `value.len()`).
-///
-/// Prefer [`byte_index_for_grapheme`] at cursor / wrap sites: a scalar index
-/// can fall inside a grapheme cluster (e.g. between the two regional indicators
-/// of a flag emoji, or between a base char and its combining mark), so slicing
-/// at a scalar boundary can cut a user-perceived character in half. This scalar
-/// form is retained only for the few remaining callers whose state column is
-/// still defined in scalar terms.
 #[inline]
 pub(crate) fn byte_index_for_char(value: &str, char_index: usize) -> usize {
     if char_index == 0 {
@@ -106,21 +88,11 @@ pub(crate) fn byte_index_for_char(value: &str, char_index: usize) -> usize {
         .map_or(value.len(), |(idx, _)| idx)
 }
 
-/// Number of extended grapheme clusters (user-perceived characters) in `s`.
-///
-/// This is the cluster-aware replacement for `s.chars().count()` at cursor /
-/// column sites. A ZWJ flag (`🇰🇷`), family emoji (`👨‍👩‍👧‍👦`), Devanagari
-/// syllable (`क्षि`), or Thai cluster (`กำ`) each counts as one.
 #[inline]
 pub(crate) fn grapheme_count(s: &str) -> usize {
     s.graphemes(true).count()
 }
 
-/// Byte offset of the `cluster_index`-th extended-grapheme-cluster boundary
-/// (clamped to `s.len()`).
-///
-/// Replaces the scalar-based [`byte_index_for_char`] at cursor sites so that a
-/// slice / insert / delete never falls inside a cluster.
 #[inline]
 pub(crate) fn byte_index_for_grapheme(s: &str, cluster_index: usize) -> usize {
     if cluster_index == 0 {
@@ -131,11 +103,6 @@ pub(crate) fn byte_index_for_grapheme(s: &str, cluster_index: usize) -> usize {
         .map_or(s.len(), |(idx, _)| idx)
 }
 
-/// Display width (in terminal columns) of a single grapheme cluster string.
-///
-/// Measured on the whole cluster via [`UnicodeWidthStr::width`], which is
-/// correct for ZWJ emoji — a cluster's column count is the width of its visible
-/// glyph, not the per-scalar sum.
 #[inline]
 pub(crate) fn cluster_width(cluster: &str) -> u32 {
     crate::width::str_width(cluster) as u32
@@ -151,8 +118,6 @@ pub(crate) fn format_token_count(count: usize) -> String {
     }
 }
 
-/// Append the decimal digits of `n` to `out` (no `fmt` machinery, no
-/// temporary `String`).
 pub(crate) fn push_usize(out: &mut String, mut n: usize) {
     let mut digits = [0u8; 20];
     let mut start = digits.len();
@@ -169,14 +134,6 @@ pub(crate) fn push_usize(out: &mut String, mut n: usize) {
     }
 }
 
-/// Build one table row (cells padded/truncated to `widths`, joined by
-/// `separator`) into a single `String`.
-///
-/// Every cell is written straight into the row buffer through
-/// [`push_table_cell`], so a row costs exactly one allocation regardless of
-/// the column count (no per-cell `String`). Missing cells render as blanks.
-/// Widgets use [`push_table_row`] into a pooled buffer; this owned form is
-/// the reference the tests compare against.
 #[cfg(test)]
 pub(crate) fn format_table_row<S: AsRef<str>>(
     cells: &[S],
@@ -188,11 +145,6 @@ pub(crate) fn format_table_row<S: AsRef<str>>(
     row
 }
 
-/// Byte capacity [`push_table_row`] needs for an ASCII row.
-///
-/// A padded cell needs `len + (width - display_width)` bytes, bounded by
-/// `max(width, len)` for ASCII content. Multi-byte padding may grow the
-/// buffer once; ASCII rows never reallocate.
 pub(crate) fn table_row_capacity<S: AsRef<str>>(
     cells: &[S],
     widths: &[u32],
@@ -208,8 +160,6 @@ pub(crate) fn table_row_capacity<S: AsRef<str>>(
     capacity
 }
 
-/// Append one table row to `row`: the [`format_table_row`] output without
-/// allocating when `row` has room (see [`table_row_capacity`]).
 pub(crate) fn push_table_row<S: AsRef<str>>(
     row: &mut String,
     cells: &[S],
@@ -224,27 +174,17 @@ pub(crate) fn push_table_row<S: AsRef<str>>(
     }
 }
 
-/// Pad or truncate `cell` so its display width is exactly `width` cells.
-///
-/// Shorter content is right-padded with spaces (current behavior); longer
-/// content is truncated with a `…` ellipsis. With an `Auto` column the
-/// resolved width already equals the content width, so this is a pure pad
-/// and an all-`Auto` table renders the plain string grid byte-for-byte.
 pub(crate) fn clamp_table_cell(cell: &str, width: u32) -> String {
     let mut out = String::with_capacity((width as usize).max(cell.len()));
     push_table_cell(&mut out, cell, width);
     out
 }
 
-/// Append `cell`, padded or truncated to exactly `width` display cells, to
-/// `out`. Same output as [`clamp_table_cell`] without allocating.
 pub(crate) fn push_table_cell(out: &mut String, cell: &str, width: u32) {
     let width = width as usize;
     if width == 0 {
         return;
     }
-    // `display_width` equals `str_width` and skips the width tables for
-    // printable ASCII, the common table cell.
     let cell_width = crate::cell::display_width(cell);
     if cell_width <= width {
         out.push_str(cell);
@@ -267,13 +207,10 @@ pub(crate) fn push_table_cell(out: &mut String, cell: &str, width: u32) {
         acc += ch_width;
     }
     out.push('\u{2026}');
-    // Pad in case the last char was wide and left a one-cell gap before `…`.
     let out_width = crate::width::str_width(&out[start..]);
     out.extend(std::iter::repeat_n(' ', width.saturating_sub(out_width)));
 }
 
-/// [`clamp_table_cell`] for an owned cell: pads in place when the content
-/// fits, so a renderer-produced `String` is reused instead of copied.
 pub(crate) fn fit_table_cell_owned(mut cell: String, width: u32) -> String {
     let width_usize = width as usize;
     if width_usize == 0 {
@@ -288,7 +225,6 @@ pub(crate) fn fit_table_cell_owned(mut cell: String, width: u32) -> String {
     clamp_table_cell(&cell, width)
 }
 
-/// Append the table header rule (`─` per column joined by `─┼─`) to `out`.
 pub(crate) fn push_table_separator(out: &mut String, widths: &[u32]) {
     for (i, width) in widths.iter().enumerate() {
         if i > 0 {
@@ -369,7 +305,6 @@ mod table_truncation_tests {
                 );
             }
         }
-        // Missing trailing cells render as blanks.
         assert_eq!(format_table_row(&["x"], &[2, 3], "|"), "x |   ");
         let mut rule = String::new();
         push_table_separator(&mut rule, &[2, 1]);
@@ -442,20 +377,10 @@ pub(crate) fn center_text(text: &str, width: usize) -> String {
 
 pub(crate) struct TextareaVLine {
     pub(crate) logical_row: usize,
-    /// Cluster index (extended grapheme cluster) of this visual segment's
-    /// start within its logical row.
     pub(crate) char_start: usize,
-    /// Number of grapheme clusters this visual segment spans.
     pub(crate) char_count: usize,
 }
 
-/// Build the visual (soft-wrapped) line layout for a textarea.
-///
-/// `char_start` / `char_count` are **grapheme-cluster** indices, not scalar
-/// indices, so a soft-wrap break never lands inside a cluster (a ZWJ emoji or
-/// combining sequence stays whole on one visual line).
-/// Prefer the last fitting whitespace boundary; preserve every cluster,
-/// including spaces, so editor coordinates and copied source stay exact.
 pub(crate) fn textarea_build_visual_lines(lines: &[String], wrap_width: u32) -> Vec<TextareaVLine> {
     let mut out = Vec::new();
     for (row, line) in lines.iter().enumerate() {
@@ -537,55 +462,11 @@ pub(crate) fn textarea_visual_to_logical(
     }
 }
 
-/// Intrinsic-size measurement API.
-///
-/// These read-only queries expose the layout engine's text-wrapping math and
-/// the previous frame's named-container geometry without changing any rendering
-/// path. They let app code reserve space, decide pagination, or position
-/// floating UI relative to a widget that was laid out last frame.
 impl Context {
-    /// The intrinsic `(width, height_in_rows)` `text` would occupy, in cells.
-    ///
-    /// Reuses the exact word-wrap kernel the layout engine runs
-    /// (`wrap_lines` via this crate's `tree`
-    /// module), so the answer always matches what a `ui.text(text).wrap()`
-    /// would actually render — width logic is never duplicated here.
-    ///
-    /// * When `max_width` is `None`, the text is measured unwrapped: width is
-    ///   the widest hard-break line, height is the number of `'\n'`-separated
-    ///   lines (at least 1).
-    /// * When `max_width` is `Some(w)` with `w > 0`, the text is wrapped to
-    ///   `w` columns; the returned width is the widest wrapped line (`<= w`)
-    ///   and the height is the wrapped line count.
-    /// * `Some(0)` is treated like `None` (no width budget — honor hard breaks
-    ///   only), mirroring the layout kernel's zero-width contract.
-    ///
-    /// Width is the terminal display width (wide CJK glyphs count as 2,
-    /// zero-width combining marks as 0). The result is clamped to `u16`; a
-    /// pathological line wider than `u16::MAX` cells saturates rather than
-    /// wrapping.
-    ///
-    /// # Examples
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// // Unwrapped: width is the longest line, height the line count.
-    /// let (w, h) = ui.measure_text("hello\nworld!", None);
-    /// assert_eq!((w, h), (6, 2));
-    ///
-    /// // Wrapped to 5 columns: the long word breaks across rows.
-    /// let (w, h) = ui.measure_text("alpha beta gamma", Some(5));
-    /// assert!(w <= 5 && h >= 1);
-    /// # });
-    /// ```
+    #[doc = " The intrinsic `(width, height_in_rows)` `text` would occupy, in cells."]
     pub fn measure_text(&self, text: &str, max_width: Option<u16>) -> (u16, u16) {
-        // `Some(0)` collapses to the "no budget" path so we never feed a
-        // zero-width wrap (which the kernel treats as hard-break-only anyway).
         let budget = match max_width {
             Some(w) if w > 0 => w as u32,
-            // `u32::MAX` is the layout engine's "unbounded width" sentinel
-            // (see `textarea_build_visual_lines`); `wrap_lines` honors only
-            // hard breaks at that width, giving the unwrapped measurement.
             _ => u32::MAX,
         };
 
@@ -600,26 +481,8 @@ impl Context {
         (clamp_u16(width), clamp_u16(height))
     }
 
-    /// The [`Rect`] a named widget/container occupied on the **last completed
-    /// frame**, or `None` if no group with that `name` was rendered.
-    ///
-    /// Reads the same `name → rect` bookkeeping that powers group hover/focus
-    /// styling (`prev_group_rects`), captured at the end of the previous
-    /// frame's collect pass. Register a name with
-    /// [`Context::group`](crate::Context::group):
-    ///
-    /// ```ignore
-    /// ui.group("sidebar").border(slt::Border::Rounded).col(|ui| { /* … */ });
-    /// // …next frame:
-    /// if let Some(r) = ui.measured_rect("sidebar") {
-    ///     ui.text(format!("sidebar is {}x{}", r.width, r.height));
-    /// }
-    /// ```
-    ///
-    /// Returns `None` on the first frame (nothing measured yet) and for any
-    /// name that was not rendered as a `group(...)` last frame. If the same
-    /// name is used for multiple groups, the first match in render order is
-    /// returned.
+    #[doc = " The [`Rect`] a named widget/container occupied on the **last completed"]
+    #[doc = " frame**, or `None` if no group with that `name` was rendered."]
     pub fn measured_rect(&self, name: &str) -> Option<Rect> {
         self.prev_group_rects
             .iter()
@@ -627,14 +490,7 @@ impl Context {
             .map(|(_, rect)| *rect)
     }
 
-    /// Full border-box layout of a named group on the previous completed frame.
-    ///
-    /// Unlike [`measured_rect`](Self::measured_rect), this includes offscreen
-    /// portions and does not subtract any ancestor scroll offsets. Coordinates
-    /// are in the logical layout space of the root or overlay, not screen or
-    /// scroll-content-local coordinates. Border and padding are included.
-    /// Returns `None` before measurement, after resize, or if the group was
-    /// absent. Duplicate names use the first group in paint order.
+    #[doc = " Full border-box layout of a named group on the previous completed frame."]
     pub fn measured_layout_rect(&self, name: &str) -> Option<Rect> {
         self.prev_geometry
             .groups
@@ -643,13 +499,7 @@ impl Context {
             .map(|(_, rect)| *rect)
     }
 
-    /// Full previous-frame layout rectangle of the currently focused widget.
-    ///
-    /// This is the widget's border box before scrolling or clipping, in the
-    /// same coordinate space as [`measured_layout_rect`](Self::measured_layout_rect).
-    /// It is not a mouse hit rectangle. Positional focus IDs must remain stable
-    /// across frames. Returns `None` on the first frame, after resize, or when
-    /// the focus slot had no layout node on the previous frame.
+    #[doc = " Full previous-frame layout rectangle of the currently focused widget."]
     pub fn focused_layout_rect(&self) -> Option<Rect> {
         let id = self.rollback.focused_widget_id.unwrap_or_else(|| {
             if self.prev_focus_count > 0 {
@@ -667,35 +517,24 @@ impl Context {
     }
 }
 
-/// Saturating `usize -> u16` for intrinsic-size results.
-///
-/// A measured extent wider/taller than `u16::MAX` cells is pathological (no
-/// real terminal is that large); saturating keeps the public return type a
-/// compact `u16` without an overflow panic.
 #[inline]
 fn clamp_u16(value: usize) -> u16 {
     value.min(u16::MAX as usize) as u16
 }
 
-/// URL schemes [`Context::link`] is allowed to hand to the system opener.
-///
-/// Anything else (`file:`, `javascript:`, `data:`, custom protocol handlers,
-/// ...) is still rendered and emitted as an OSC 8 hyperlink, but SLT never
-/// launches it itself.
 const ALLOWED_LINK_SCHEMES: [&str; 3] = ["http", "https", "mailto"];
 
-/// Why a link target was refused before any process was spawned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LinkError {
-    /// The URL is empty.
+    #[doc = " The URL is empty."]
     Empty,
-    /// The URL contains whitespace, a control character or a double quote.
+    #[doc = " The URL contains whitespace, a control character or a double quote."]
     InvalidCharacter,
-    /// The URL has no `scheme:` prefix.
+    #[doc = " The URL has no `scheme:` prefix."]
     MissingScheme,
-    /// The scheme is not in the allow-list (`http`, `https`, `mailto`).
+    #[doc = " The scheme is not in the allow-list (`http`, `https`, `mailto`)."]
     UnsupportedScheme,
-    /// The scheme is allowed but the rest of the URL is missing or malformed.
+    #[doc = " The scheme is allowed but the rest of the URL is missing or malformed."]
     MalformedUrl,
 }
 
@@ -714,12 +553,11 @@ impl std::fmt::Display for LinkError {
 
 impl std::error::Error for LinkError {}
 
-/// Failure while trying to open a link with the system opener.
 #[derive(Debug)]
 pub(crate) enum OpenUrlError {
-    /// The URL was refused by [`validate_link_url`]; nothing was spawned.
+    #[doc = " The URL was refused by [`validate_link_url`]; nothing was spawned."]
     Rejected(LinkError),
-    /// The opener process could not be spawned.
+    #[doc = " The opener process could not be spawned."]
     Spawn(std::io::Error),
 }
 
@@ -732,19 +570,6 @@ impl std::fmt::Display for OpenUrlError {
     }
 }
 
-/// Validate a link target before it is handed to the system opener.
-///
-/// Rules (applied on every platform):
-/// - the URL must be non-empty and is never trimmed: leading/trailing
-///   whitespace is rejected rather than silently removed;
-/// - whitespace, control characters (C0, DEL, C1) and `"` are rejected;
-/// - the scheme must be `http`, `https` or `mailto` (case-insensitive);
-/// - `http`/`https` URLs need a non-empty `//authority`, `mailto` URLs a
-///   non-empty address part.
-///
-/// Characters such as `&`, `|` or `%` are legitimate in URLs (query strings,
-/// percent-encoding) and are *not* rejected: no opener path goes through a
-/// shell, so they are never interpreted as metacharacters.
 pub(crate) fn validate_link_url(url: &str) -> Result<&str, LinkError> {
     if url.is_empty() {
         return Err(LinkError::Empty);
@@ -783,14 +608,6 @@ pub(crate) fn validate_link_url(url: &str) -> Result<&str, LinkError> {
     Ok(url)
 }
 
-/// Build the platform opener invocation for an already-validated URL.
-///
-/// The URL is always passed as a single argv entry to a program spawned
-/// directly via [`std::process::Command`], never through a shell. Windows
-/// uses `rundll32.exe url.dll,FileProtocolHandler <url>` rather than
-/// `cmd /c start`, because cmd.exe would interpret `&`, `|`, `^`, `<`, `>`
-/// and `%` inside the URL. Returns `None` on platforms without a known
-/// opener.
 pub(crate) fn opener_command(url: &str) -> Option<(&'static str, Vec<&str>)> {
     #[cfg(target_os = "macos")]
     {
@@ -811,8 +628,6 @@ pub(crate) fn opener_command(url: &str) -> Option<(&'static str, Vec<&str>)> {
     }
 }
 
-/// Whether the process runs inside a remote session (SSH or mosh), judged
-/// from the environment flags those sessions set.
 pub(crate) fn terminal_is_remote_env(
     has_ssh_connection: bool,
     has_ssh_tty: bool,
@@ -821,7 +636,6 @@ pub(crate) fn terminal_is_remote_env(
     has_ssh_connection || has_ssh_tty || has_mosh_ip
 }
 
-/// Whether the current process runs inside a remote session.
 pub(crate) fn session_is_remote() -> bool {
     terminal_is_remote_env(
         std::env::var_os("SSH_CONNECTION").is_some(),
@@ -830,13 +644,6 @@ pub(crate) fn session_is_remote() -> bool {
     )
 }
 
-/// Open a link target with the system opener, if it is safe to do so.
-///
-/// The URL is validated with [`validate_link_url`] first. In a remote
-/// session nothing is spawned: the opener would run on the remote host, not
-/// on the user's machine; the OSC 8 hyperlink lets the local terminal open
-/// it instead. The opener's stdio is detached so it cannot write over the
-/// alternate screen.
 pub(crate) fn open_url(url: &str) -> Result<(), OpenUrlError> {
     let url = validate_link_url(url).map_err(OpenUrlError::Rejected)?;
     if session_is_remote() {
@@ -885,7 +692,6 @@ mod link_url_tests {
             "ms-settings:display",
             "vbscript:msgbox",
             "ftp://example.com",
-            // A Windows drive letter parses as a one-letter scheme.
             "C:\\Windows\\System32\\calc.exe",
         ] {
             assert_eq!(
@@ -996,14 +802,11 @@ mod measure_tests {
         let mut state = FrameState::default();
         let ui = Context::new(Vec::new(), 40, 10, &mut state, Theme::dark());
 
-        // Two hard-break lines: width = widest line, height = line count.
         let (w, h) = ui.measure_text("hello\nworld!", None);
         assert_eq!((w, h), (6, 2));
 
-        // Single line, no breaks → height 1.
         assert_eq!(ui.measure_text("abc", None), (3, 1));
 
-        // Empty string is one blank line of zero width.
         assert_eq!(ui.measure_text("", None), (0, 1));
     }
 
@@ -1012,15 +815,11 @@ mod measure_tests {
         let mut state = FrameState::default();
         let ui = Context::new(Vec::new(), 40, 10, &mut state, Theme::dark());
 
-        // "alpha beta gamma" wrapped to 5 columns: every word is <= 5 wide so
-        // it lands one word per line → 3 rows, widest line "gamma" = 5.
         let (w, h) = ui.measure_text("alpha beta gamma", Some(5));
         assert!(w <= 5, "wrapped width {w} must not exceed the budget");
         assert_eq!(h, 3, "three 5-wide words wrap onto three rows");
         assert_eq!(w, 5);
 
-        // A word longer than the budget is hard-split across rows; height
-        // grows but width still stays within the budget.
         let (w, h) = ui.measure_text("abcdefghij", Some(4));
         assert!(w <= 4);
         assert!(h >= 3, "10 chars at width 4 need at least 3 rows, got {h}");
@@ -1028,8 +827,6 @@ mod measure_tests {
 
     #[test]
     fn measure_text_some_zero_is_treated_as_unbounded() {
-        // Edge case: `Some(0)` must not feed a zero-width wrap. It honors hard
-        // breaks only, identical to `None`.
         let mut state = FrameState::default();
         let ui = Context::new(Vec::new(), 40, 10, &mut state, Theme::dark());
         assert_eq!(
@@ -1042,7 +839,6 @@ mod measure_tests {
     fn measure_text_counts_wide_cjk_glyphs_as_two_cells() {
         let mut state = FrameState::default();
         let ui = Context::new(Vec::new(), 40, 10, &mut state, Theme::dark());
-        // Two double-width CJK glyphs measure as 4 cells, one row.
         assert_eq!(ui.measure_text("한글", None), (4, 1));
     }
 
@@ -1050,14 +846,11 @@ mod measure_tests {
     fn measured_rect_is_none_on_first_frame() {
         let mut state = FrameState::default();
         let ui = Context::new(Vec::new(), 40, 10, &mut state, Theme::dark());
-        // Nothing has been rendered yet → no prior geometry.
         assert!(ui.measured_rect("panel").is_none());
     }
 
     #[test]
     fn measured_rect_returns_group_geometry_after_a_render() {
-        // Render a named group on frame 1; on frame 2 the previous frame's
-        // collected `prev_group_rects` makes the rect queryable.
         let mut backend = TestBackend::new(40, 10);
 
         backend.render(|ui| {
@@ -1069,7 +862,6 @@ mod measure_tests {
         let mut seen: Option<crate::Rect> = None;
         backend.render(|ui| {
             seen = ui.measured_rect("panel");
-            // A name that was never rendered stays `None` — edge case guard.
             assert!(ui.measured_rect("does-not-exist").is_none());
         });
 
@@ -1078,7 +870,6 @@ mod measure_tests {
             rect.width > 0 && rect.height > 0,
             "measured rect must be non-empty, got {rect:?}"
         );
-        // The group fits inside the 40x10 backend area.
         assert!(rect.x + rect.width <= 40);
         assert!(rect.y + rect.height <= 10);
     }

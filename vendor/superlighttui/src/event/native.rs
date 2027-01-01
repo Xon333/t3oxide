@@ -1,5 +1,3 @@
-//! Owned Unix input: never return to a competing parser or lose read readiness.
-
 use std::collections::VecDeque;
 use std::io::{self, IsTerminal, Write};
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -204,8 +202,6 @@ impl Drop for InputSource {
 
 impl InputSource {
     fn new(generation: u64) -> io::Result<Self> {
-        // Reopen the terminal, not dup(stdin): dup would share O_NONBLOCK with
-        // caller-owned stdin/stdout. ttyname also works without a controlling tty.
         let path = if io::stdin().is_terminal() {
             rustix::termios::ttyname(io::stdin(), Vec::new())?
         } else {
@@ -310,9 +306,6 @@ impl InputSource {
                 Err(rustix::io::Errno::INTR) => {}
                 Err(error) => return Err(error.into()),
             }
-            // Keep readiness after every successful read, including a full
-            // buffer. Only WouldBlock consumes the edge; the next call can
-            // resume without either waiting for a new edge or blocking on read.
         }
         Ok(woken)
     }
@@ -438,8 +431,6 @@ fn with_source<T>(
     if source.is_none() {
         *source = Some(InputSource::new(generation)?);
     }
-    // A release can arrive while opening/registering the new source, before
-    // its waker is published. Do not enter an I/O wait for that ended session.
     if generation != GENERATION.load(Ordering::Acquire) {
         source.take();
         return Err(cancelled());
@@ -455,8 +446,6 @@ fn with_source<T>(
             io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
         )
     {
-        // A timed-out CPR has no request identifier. Refuse stream reuse rather
-        // than interpreting its late prefix/suffix as a new reply or user input.
         fail_input(error, generation);
         source.take();
     }
@@ -511,8 +500,6 @@ pub(super) fn release() {
         wake.cancelled.store(true, Ordering::Release);
         let _ = wake.waker.wake();
     }
-    // The waker cancels an in-flight read before waiting for its guard. No
-    // Source operation acquires the terminal session registry lock.
     let mut source = SOURCE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -718,7 +705,6 @@ mod tests {
             waker.wake().unwrap();
             let result = result_rx.recv_timeout(Duration::from_secs(1));
             if result.is_err() {
-                // Failure cleanup only; a rescue byte never counts as a pass.
                 let _ = writer.write_all(b"!");
             }
             reader.join().unwrap();

@@ -1,4 +1,3 @@
-//! Build display rows from the exact attached projection.
 use super::*;
 use crate::{
     projection::{Row, Snapshot},
@@ -348,7 +347,6 @@ impl App {
                     Some("user_input_request") => "Question",
                     _ => continue,
                 };
-                // The live offer can predate the loaded transcript page.
                 let prompt = request_preview(offer).unwrap_or_default();
                 let supported = offer["supported"] == true;
                 messages.push(ui::MessageView {

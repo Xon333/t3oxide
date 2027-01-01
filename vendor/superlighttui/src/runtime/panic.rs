@@ -1,5 +1,3 @@
-//! Panic hook installation and recoverable-panic scopes for terminal sessions.
-
 #[cfg(feature = "crossterm")]
 use crate::terminal;
 
@@ -62,9 +60,6 @@ impl Drop for PanicHookGuard {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.active_sessions = state.active_sessions.saturating_sub(1);
 
-        // `take_hook` panics while the current thread is unwinding. In that
-        // case the dispatcher remains installed but inactive and forwards
-        // directly to the previous hook. A later normal session restores it.
         if state.active_sessions == 0 && state.installed && !std::thread::panicking() {
             let dispatcher = std::panic::take_hook();
             drop(dispatcher);

@@ -75,7 +75,6 @@ def process_table():
     for line in output.splitlines():
         try:
             pid, parent, rss, cpu, executable = line.strip().split(None, 4)
-            # Deliberately store basename only: no arguments, usernames, paths or prompts.
             rows[int(pid)] = {'pid': int(pid), 'ppid': int(parent), 'name': Path(executable).name,
                               'rss_bytes': int(rss) * 1024, 'cpu_seconds_total': cpu_seconds(cpu)}
         except (ValueError, IndexError):

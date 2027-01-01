@@ -1,5 +1,3 @@
-//! Unit tests for the media widget family and its headless fallbacks.
-
 use super::*;
 use crate::TestBackend;
 
@@ -19,7 +17,6 @@ fn big_text_renders_half_block_grid() {
 
 #[test]
 fn image_single_rawdraw_renders_halfblock_cells() {
-    // 40x20 image — each pixel pair is a distinct color so we can verify fg/bg
     let width: u32 = 40;
     let height: u32 = 20;
     let red = Color::Rgb(255, 0, 0);
@@ -38,13 +35,11 @@ fn image_single_rawdraw_renders_halfblock_cells() {
 
     let buf = backend.buffer();
 
-    // Top-left cell
     let tl = buf.get(0, 0);
     assert_eq!(tl.symbol.as_str(), "▀", "top-left char should be ▀");
     assert_eq!(tl.style.fg, Some(red), "top-left fg should be red");
     assert_eq!(tl.style.bg, Some(blue), "top-left bg should be blue");
 
-    // Bottom-right cell
     let br = buf.get(width - 1, height - 1);
     assert_eq!(br.symbol.as_str(), "▀", "bottom-right char should be ▀");
     assert_eq!(br.style.fg, Some(red), "bottom-right fg should be red");
@@ -62,7 +57,6 @@ fn image_empty_does_not_panic() {
     backend.render(|ui| {
         let _ = ui.image(&img);
     });
-    // No assertion needed — must not panic
 }
 
 #[test]

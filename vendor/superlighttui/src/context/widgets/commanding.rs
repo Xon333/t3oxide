@@ -1,40 +1,12 @@
-//! Commanding family — screen stacks, the command palette, and key chords /
-//! key sequences.
-//!
-//! State types ([`crate::widgets::ScreenState`],
-//! [`crate::widgets::CommandPaletteState`], [`crate::widgets::ChordState`],
-//! [`crate::widgets::ModeState`]) live in `src/widgets/commanding.rs`.
-
 use super::*;
 use crate::DEFAULT_CHORD_TIMEOUT_TICKS;
 
 impl Context {
-    /// Conditionally render content when the named screen is active.
-    ///
-    /// Each screen gets an isolated hook segment — `use_state` / `use_memo`
-    /// calls inside one screen do not interfere with another screen's hooks,
-    /// even when you switch between screens across frames.
-    ///
-    /// Focus state is saved and restored per screen automatically.
-    /// Navigation requested inside a screen mutates `ScreenState` when that
-    /// closure returns, while the frame finishes rendering the screen that was
-    /// active at its start. The destination renders on the next frame, so
-    /// source and destination content are never composed together.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if an internal invariant is broken: the active screen always owns the navigation scope it pops.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # let mut screens = slt::ScreenState::new("main");
-    /// # slt::run(|ui| {
-    /// ui.screen("main", &mut screens, |ui| {
-    ///     ui.text("Main screen");
-    /// });
-    /// # });
-    /// ```
+    #[doc = " Conditionally render content when the named screen is active."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics only if an internal invariant is broken: the active screen always owns the navigation scope it pops."]
     pub fn screen(&mut self, name: &str, screens: &mut ScreenState, f: impl FnOnce(&mut Context)) {
         let screen_key = screens as *mut ScreenState as usize;
         let screen_state_id = screens.id();
@@ -44,9 +16,6 @@ impl Context {
             .map_or_else(|| screens.current() == name, |origin| origin == name);
 
         if is_active {
-            // Allocate a segment only when this exact ScreenState/name pair is
-            // active for the first time. Inactive declarations do not reserve
-            // the same zero-length segment as a later active screen.
             let existing = self
                 .screen_hook_map
                 .get(&screen_state_id)
@@ -92,8 +61,6 @@ impl Context {
                 } else {
                     0
                 });
-                // A restored slot belongs to this screen, not the previous
-                // screen's total. Do not modulo it by that unrelated count.
                 self.prev_focus_count = 0;
                 self.prev_focus_index = None;
                 self.rollback.focus_origin = None;
@@ -138,16 +105,12 @@ impl Context {
             });
             self.rollback.new_focus_slot = false;
 
-            // Set hook cursor to this screen's segment start
             self.rollback.hook_cursor = seg_start;
 
-            // Scope deferred navigation to this exact screen closure. Nested
-            // screens get their own range and cannot drain an outer request.
             let nav_scope_start = self.pending_screen_nav.len();
             self.screen_nav_depth += 1;
             let request_generation = self.rollback.focus_generation;
 
-            // Execute the screen's closure
             f(self);
 
             self.screen_nav_depth = self
@@ -155,12 +118,6 @@ impl Context {
                 .checked_sub(1)
                 .expect("active screen must own a navigation scope");
 
-            // Record the hook count for this screen.
-            //
-            // The first-frame path above already inserted an owned `String`
-            // key for this screen; subsequent frames reuse it. Locate that
-            // existing slot via `&str` and overwrite the value in place,
-            // avoiding a second `to_string()` allocation per active frame.
             let hooks_used = self.rollback.hook_cursor - seg_start;
             if let Some(slot) = self
                 .screen_hook_map
@@ -175,14 +132,10 @@ impl Context {
                     .insert(name.to_string(), (seg_start, hooks_used));
             }
 
-            // Store local slots, then let the frame's post-widget Tab pass
-            // deliver its final request through an owned update handle.
             let screen_focus_count = self.rollback.focus_count - focus_count_before;
             let end = focus_count_before.saturating_add(screen_focus_count);
             if request_generation == self.rollback.focus_generation {
                 if (restored || owned_previous_focus) && self.focus_index >= end {
-                    // A removed/restored slot must not spill its activation into
-                    // a footer that happens to reuse the old numeric index.
                     self.consume_activation_keys(true);
                     self.focus_index =
                         focus_count_before.saturating_add(screen_focus_count.saturating_sub(1));
@@ -247,16 +200,7 @@ impl Context {
                 generation,
             });
 
-            // Issue #279: apply navigation requested from inside the closure
-            // now that the closure's `&mut Context` borrow has ended. We still
-            // hold `&mut screens` here, so there is no double mutable borrow —
-            // app code can call `ui.push_screen(...)` / `ui.pop_screen()` from
-            // within the closure without the borrow conflict from the issue.
             if self.pending_screen_nav.len() > nav_scope_start {
-                // Preserve the screen that rendered at the start of this
-                // transition. ScreenState changes immediately, but later
-                // declarations wait until the next frame to render the new
-                // destination, avoiding a one-frame source/destination blend.
                 self.screen_nav_render_origins
                     .entry(screen_key)
                     .or_insert_with(|| screens.current().to_owned());
@@ -265,8 +209,6 @@ impl Context {
                 }
             }
         } else {
-            // Skip an already-initialized segment without allocating one for a
-            // screen that has never been active.
             if let Some(&(seg_start, seg_count)) = self
                 .screen_hook_map
                 .get(&screen_state_id)
@@ -279,64 +221,38 @@ impl Context {
         }
     }
 
-    /// Request pushing a new screen onto the active [`ScreenState`] stack.
-    ///
-    /// Call this from inside a [`Context::screen`] closure to navigate forward.
-    /// The push is deferred and applied to your `ScreenState` the moment the
-    /// closure returns, so it does not conflict with the `&mut ScreenState`
-    /// already borrowed by `screen(...)` (issue #279). Rendering stays on the
-    /// source screen for that transition frame; the destination appears on the
-    /// next frame.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # let mut screens = slt::ScreenState::new("home");
-    /// # slt::run(|ui| {
-    /// ui.screen("home", &mut screens, |ui| {
-    ///     if ui.button("Settings").clicked {
-    ///         ui.push_screen("settings");
-    ///     }
-    /// });
-    /// # });
-    /// ```
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside an active [`Context::screen`] closure. Use
-    /// [`ScreenState::push`] directly when navigating outside a screen.
+    #[doc = " Request pushing a new screen onto the active [`ScreenState`] stack."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics when called outside an active [`Context::screen`] closure. Use"]
+    #[doc = " [`ScreenState::push`] directly when navigating outside a screen."]
     #[track_caller]
     pub fn push_screen(&mut self, name: impl Into<String>) {
         self.assert_screen_nav_scope();
         self.pending_screen_nav.push(ScreenNav::Push(name.into()));
     }
 
-    /// Request popping the current screen off the active [`ScreenState`] stack
-    /// (the root screen is preserved).
-    ///
-    /// Like [`Self::push_screen`], the pop is deferred and applied when the
-    /// enclosing [`Context::screen`] closure returns (issue #279).
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside an active [`Context::screen`] closure. Use
-    /// [`ScreenState::pop`] directly when navigating outside a screen.
+    #[doc = " Request popping the current screen off the active [`ScreenState`] stack"]
+    #[doc = " (the root screen is preserved)."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics when called outside an active [`Context::screen`] closure. Use"]
+    #[doc = " [`ScreenState::pop`] directly when navigating outside a screen."]
     #[track_caller]
     pub fn pop_screen(&mut self) {
         self.assert_screen_nav_scope();
         self.pending_screen_nav.push(ScreenNav::Pop);
     }
 
-    /// Request resetting the active [`ScreenState`] stack to just its root
-    /// screen.
-    ///
-    /// Deferred and applied when the enclosing [`Context::screen`] closure
-    /// returns (issue #279).
-    ///
-    /// # Panics
-    ///
-    /// Panics when called outside an active [`Context::screen`] closure. Use
-    /// [`ScreenState::reset`] directly when navigating outside a screen.
+    #[doc = " Request resetting the active [`ScreenState`] stack to just its root"]
+    #[doc = " screen."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics when called outside an active [`Context::screen`] closure. Use"]
+    #[doc = " [`ScreenState::reset`] directly when navigating outside a screen."]
     #[track_caller]
     pub fn reset_screen(&mut self) {
         self.assert_screen_nav_scope();
@@ -351,11 +267,7 @@ impl Context {
         );
     }
 
-    /// Remove retained hook/focus state for an inactive screen.
-    ///
-    /// Returns `false` when `name` is still present in `screens`' stack. Call
-    /// this after popping runtime-generated detail screens to release their
-    /// isolated hook segment and saved focus entry.
+    #[doc = " Remove retained hook/focus state for an inactive screen."]
     pub fn remove_screen_state(&mut self, screens: &mut ScreenState, name: &str) -> bool {
         if screens.contains(name) {
             return false;
@@ -365,11 +277,7 @@ impl Context {
         focus_removed || hooks_removed
     }
 
-    /// Retain inactive screen states accepted by `keep`.
-    ///
-    /// Screens currently present in `screens`' stack are always kept. Returns
-    /// the number of screen names removed from either the hook map or the
-    /// saved-focus map.
+    #[doc = " Retain inactive screen states accepted by `keep`."]
     pub fn retain_screen_state(
         &mut self,
         screens: &mut ScreenState,
@@ -394,9 +302,7 @@ impl Context {
         removed + screens.retain_inactive(keep)
     }
 
-    /// Number of retained screen hook segments.
-    ///
-    /// Diagnostic helper for apps that generate screen names from runtime ids.
+    #[doc = " Number of retained screen hook segments."]
     pub fn screen_state_count(&self) -> usize {
         self.screen_hook_map.values().map(|hooks| hooks.len()).sum()
     }
@@ -443,9 +349,7 @@ impl Context {
         true
     }
 
-    // ── command palette ──────────────────────────────────────────────
-
-    /// Render a command palette overlay.
+    #[doc = " Render a command palette overlay."]
     pub fn command_palette(&mut self, state: &mut CommandPaletteState) -> Response {
         if !state.open {
             return Response::none();
@@ -453,8 +357,6 @@ impl Context {
 
         state.last_selected = None;
         let interaction_id = self.next_interaction_id();
-        // Issue #453: an open palette owns typed keys, so `key()` shortcuts
-        // stay quiet while the user searches.
         self.rollback.text_entry_claim = Some(crate::runtime::TextEntryKind::MultiLine);
 
         let filtered: Vec<usize> = state.filtered_indices_cached().to_vec();
@@ -609,89 +511,28 @@ impl Context {
         response
     }
 
-    // ── key chord (cross-frame multi-key sequence) ───────────────────
-
-    /// Match a multi-key sequence whose keystrokes may span multiple frames
-    /// (vi `gg`, leader keys).
-    ///
-    /// Unlike a single-frame matcher, `key_chord` buffers partial input in
-    /// crate-internal `FrameState` across frames: typing `g` on one frame
-    /// and `g` on the next returns `true` on the second frame. The partial
-    /// prefix is cleared on a non-matching key press (vi semantics: `g` then
-    /// `x` cancels a pending `gg`) or after
-    /// [`DEFAULT_CHORD_TIMEOUT_TICKS`](crate::DEFAULT_CHORD_TIMEOUT_TICKS) of
-    /// inactivity (measured on the same tick clock as notifications/animation).
-    ///
-    /// Returns `true` exactly once, on the frame that completes the sequence;
-    /// the completing key event is consumed so downstream widgets in the same
-    /// frame do not also handle it. It does not re-fire on later frames without
-    /// new input.
-    ///
-    /// # Leader notation
-    ///
-    /// A leading `<space>` or `<leader>` token (or a literal space) matches the
-    /// space key, e.g. `key_chord("<space>ff")`, `key_chord("<leader>ff")`, and
-    /// `key_chord(" ff")` are equivalent. Only `<space>` / `<leader>` are
-    /// recognized as special tokens; every other character is matched
-    /// literally. Modifier-aware chords (`C-x C-s`) are out of scope.
-    ///
-    /// An empty sequence always returns `false`.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     if ui.key_chord("gg") {
-    ///         // vi-style: jump to the top
-    ///     }
-    ///     if ui.key_chord("<space>ff") {
-    ///         // leader key: open a file finder
-    ///     }
-    /// });
-    /// ```
+    #[doc = " Match a multi-key sequence whose keystrokes may span multiple frames"]
+    #[doc = " (vi `gg`, leader keys)."]
     pub fn key_chord(&mut self, seq: &str) -> bool {
         self.key_chord_timeout(seq, DEFAULT_CHORD_TIMEOUT_TICKS)
     }
 
-    /// [`key_chord`](Self::key_chord) with an explicit per-call timeout in ticks.
-    ///
-    /// A partial sequence is abandoned if `timeout_ticks` elapse on the tick
-    /// clock without a matching next key. Use this when a chord should be more
-    /// forgiving (large value) or stricter (small value) than the
-    /// [`DEFAULT_CHORD_TIMEOUT_TICKS`](crate::DEFAULT_CHORD_TIMEOUT_TICKS)
-    /// default. All other behavior matches [`key_chord`](Self::key_chord).
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     // Require the second `g` within ~0.25s at 60Hz.
-    ///     if ui.key_chord_timeout("gg", 15) {
-    ///         // jump to top
-    ///     }
-    /// });
-    /// ```
+    #[doc = " [`key_chord`](Self::key_chord) with an explicit per-call timeout in ticks."]
     pub fn key_chord_timeout(&mut self, seq: &str, timeout_ticks: u64) -> bool {
         let target = parse_chord(seq);
         if target.is_empty() {
             return false;
         }
-        // Modal guard parity with the (deprecated) `key_seq`: suppress chords
-        // while a modal owns input and no overlay is layered on top.
         if (self.rollback.modal_active || self.prev_modal_active)
             && self.rollback.overlay_depth == 0
         {
             return false;
         }
 
-        // Expire a stale prefix before processing this frame's keys.
         if self.tick.saturating_sub(self.chord.last_tick) > timeout_ticks {
             self.chord.pending.clear();
         }
 
-        // Snapshot this frame's unconsumed char presses up front so the
-        // immutable borrow from `available_key_presses` is released before we
-        // mutate `self.chord` / call `consume_indices`.
         let char_presses: Vec<(usize, char)> = self
             .available_key_presses()
             .filter_map(|(i, key)| match key.code {
@@ -706,9 +547,6 @@ impl Context {
 
         for (i, c) in char_presses {
             buf.push(c);
-            // Keep only the longest suffix of `buf` that is a prefix of
-            // `target`, giving vi-style overlap semantics (typing `gxg` still
-            // arms `gg` from the trailing `g`).
             retain_longest_prefix(&mut buf, &target);
             self.chord.last_tick = tick;
             if buf.len() == target.len() {
@@ -728,10 +566,6 @@ impl Context {
     }
 }
 
-/// Expand `<space>` / `<leader>` tokens in a chord spec into the characters
-/// the matcher compares against. Everything else is taken literally. The only
-/// special tokens are `<space>` and `<leader>` (both map to a literal space);
-/// a literal space in the input is preserved as-is.
 fn parse_chord(seq: &str) -> Vec<char> {
     let mut out = Vec::new();
     let mut rest = seq;
@@ -751,16 +585,7 @@ fn parse_chord(seq: &str) -> Vec<char> {
     out
 }
 
-/// Shrink `buf` to the longest suffix that is still a prefix of `target`.
-///
-/// This gives vi-style overlap semantics: after a mismatch the matcher does
-/// not reset to empty but keeps any trailing characters that could begin a
-/// fresh match. For example, with `target = ['g', 'g']`, the input `g x g`
-/// leaves `buf = ['g']` (the trailing `g` re-arms the chord) rather than
-/// discarding it.
 fn retain_longest_prefix(buf: &mut Vec<char>, target: &[char]) {
-    // Try progressively shorter suffixes of `buf`; the first that is a prefix
-    // of `target` wins. An empty suffix is always a prefix, so this terminates.
     let mut start = 0;
     while start < buf.len() {
         if buf[start..].iter().zip(target).all(|(b, t)| b == t) {

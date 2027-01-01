@@ -1,10 +1,8 @@
-//! The `rich_log` widget: a scrollable log of styled entries.
-
 use super::*;
 use crate::RichLogState;
 
 impl Context {
-    /// Render a scrollable rich log view with styled entries.
+    #[doc = " Render a scrollable rich log view with styled entries."]
     pub fn rich_log(&mut self, state: &mut RichLogState) -> Response {
         let focused = self.register_focusable();
         let (interaction_id, mut response) = self.begin_widget_interaction(focused);

@@ -1,4 +1,3 @@
-//! Rust client ↔ actual Node companion, backed by deterministic native endpoints.
 use serde_json::{Value, json};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;

@@ -1,5 +1,3 @@
-//! Source-qualified Markdown reports and bounded TermiFlow flowcharts (A4, B3).
-
 mod inline;
 mod table;
 
@@ -37,7 +35,6 @@ const AMBIENT_OVERRIDES: &[&str] = &[
     "DEBUG_CROSS",
 ];
 
-/// Available report cells; resize participates in memoization and overflow checks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Geometry {
     pub prose_width: u32,
@@ -45,12 +42,10 @@ pub struct Geometry {
     pub height: u32,
 }
 
-/// Full-content revision when the native projection has no per-item revision.
 pub fn content_revision(content: &str) -> String {
     format!("sha256:{:x}", Sha256::digest(content.as_bytes()))
 }
 
-/// Native source data used to resolve links in a report.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LinkContext {
     pub(crate) environment: Arc<str>,
@@ -125,7 +120,6 @@ impl RuntimeInputs {
     }
 }
 
-/// Bounded source/geometry cache. It owns no terminal runtime or native state.
 #[derive(Debug, Default)]
 pub struct Cache {
     entries: VecDeque<(CacheKey, Arc<Document>)>,
@@ -133,7 +127,6 @@ pub struct Cache {
 }
 
 impl Cache {
-    /// Render existing Markdown and supported Mermaid flowcharts in the SLT frame.
     pub fn draw(
         &mut self,
         ctx: &mut Context,
@@ -192,8 +185,6 @@ impl Cache {
                         match rendered {
                             Ok(diagram) => {
                                 let style = Style::new().fg(ctx.theme().text);
-                                // The containing report owns scrolling for the entire diagram.
-                                // Normal text retains SLT's modal paint order.
                                 ctx.container()
                                     .w(diagram.width)
                                     .h(diagram.height)
@@ -223,7 +214,6 @@ impl Cache {
                 }
             }
         });
-        // These are transient presentation caches; source text remains controller-owned.
         if self.expanded.len() > MAX_CACHE_ENTRIES * 4 {
             self.expanded.clear();
         }
@@ -271,8 +261,6 @@ impl Cache {
     }
 }
 
-/// Render Markdown within an allocated pane. SLT retains inline links and
-/// tui-markdown supplies table layout.
 pub fn draw_markdown(ctx: &mut Context, markdown: &str, width: u32) {
     let width = width.max(1);
     draw_markdown_blocks(
@@ -1065,7 +1053,6 @@ mod tests {
 
     #[test]
     fn narrow_markdown_keeps_the_full_url_target() {
-        // Adapted from Codex OSS TUI wrapping.rs, Apache-2.0.
         let url = "https://example.test/a-very-long-path-with-many-segments-and-query?x=1&y=2";
         let mut backend = TestBackend::new(48, 10);
         let source = format!("See [full release report]({url}) for verification.");

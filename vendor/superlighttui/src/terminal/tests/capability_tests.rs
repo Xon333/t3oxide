@@ -1,5 +1,3 @@
-//! Capability model, blitter ladder and host / multiplexer policy tests.
-
 use super::*;
 use crate::context::terminal_is_remote_env;
 
@@ -35,8 +33,6 @@ fn graphics_emission_requires_protocol_support() {
     assert!(forced.should_emit_sprixel(SprixelProtocol::Iterm2));
 }
 
-// ---- Capability probe / blitter ladder (issue #264) ----
-
 #[test]
 fn blitter_support_default_is_conservative() {
     let b = BlitterSupport::default();
@@ -54,7 +50,6 @@ fn capabilities_default_is_all_false_but_half_block() {
     assert!(!c.kitty_graphics);
     assert!(!c.kitty_keyboard);
     assert!(!c.sync_output);
-    // With nothing negotiated the ladder must still resolve to half-block.
     assert_eq!(c.best_blitter(), Blitter::HalfBlock);
 }
 
@@ -78,7 +73,6 @@ fn best_blitter_ladder_table() {
     };
     assert_eq!(iterm2.best_blitter(), Blitter::Iterm2);
 
-    // iTerm2 sits below Sixel: a host advertising both prefers Sixel.
     let sixel_and_iterm2 = Capabilities {
         sixel: true,
         iterm2: true,
@@ -124,8 +118,6 @@ fn best_blitter_precedence_kitty_over_everything() {
 
 #[test]
 fn best_blitter_never_picks_unsupported_protocol() {
-    // Exhaustive sweep over field combinations: the resolver must never
-    // return Kitty without kitty_graphics, nor Sixel without sixel, etc.
     for kitty in [false, true] {
         for sixel in [false, true] {
             for iterm2 in [false, true] {
@@ -274,8 +266,6 @@ fn remote_env_does_not_treat_inherited_outer_identity_as_endpoint_proof() {
     assert!(term_is_iterm_host_env("iterm.app", None, true, true));
 }
 
-/// #441: tmux before 3.5 marks a VS16 cluster's padding one column too far
-/// right; 3.5 fixed it. An unknown version is treated as affected.
 #[test]
 fn tmux_vs16_padding_bug_is_detected_by_version() {
     for version in ["3.4", "3.3a", "3.2", "2.9a", "3"] {
@@ -323,12 +313,10 @@ fn terminal_multiplexer_detection_is_conservative() {
         Some(MultiplexerKind::Tmux),
         "the innermost TERM identity wins over inherited variables"
     );
-    // Issue #446: tmux with `default-terminal "screen-256color"`.
     assert_eq!(
         terminal_multiplexer_env("screen-256color", true, false, false, false),
         Some(MultiplexerKind::Tmux)
     );
-    // GNU screen nested inside tmux keeps the screen identity.
     assert_eq!(
         terminal_multiplexer_env("screen-256color", true, true, false, false),
         Some(MultiplexerKind::Screen)
@@ -554,17 +542,14 @@ fn sprixel_protocol_detects_sixel_and_iterm() {
 fn issue_448_kitty_keyboard_reply_parser() {
     assert_eq!(parse_kitty_keyboard_reply("\x1b[?0u"), Some(0));
     assert_eq!(parse_kitty_keyboard_reply("\x1b[?15u"), Some(15));
-    // The reply arrives before the DA1 sentinel in the combined probe read.
     let combined = "\x1b[?1u\x1b[?62;22c\x1b[>1;4000;29c";
     assert_eq!(parse_kitty_keyboard_reply(combined), Some(1));
     let mut caps = Capabilities::default();
     parse_da1(combined, &mut caps);
     assert!(!caps.sixel, "a keyboard reply is not DA1 attribute 4");
-    // `CSI ? 4 u` before a DA1 that does advertise sixel.
     let mut caps = Capabilities::default();
     parse_da1("\x1b[?4u\x1b[?62;4c", &mut caps);
     assert!(caps.sixel);
-    // Malformed / unrelated input is rejected.
     for bad in [
         "",
         "\x1b[?u",
@@ -577,7 +562,6 @@ fn issue_448_kitty_keyboard_reply_parser() {
     ] {
         assert_eq!(parse_kitty_keyboard_reply(bad), None, "{bad:?}");
     }
-    // The demultiplexer keeps the reply out of the input stream.
     let (replies, input) = crate::event::reply::split(b"a\x1b[?7ub\x1b[?62c");
     assert_eq!(replies, b"\x1b[?7u\x1b[?62c");
     assert_eq!(input, b"ab");
@@ -585,19 +569,13 @@ fn issue_448_kitty_keyboard_reply_parser() {
 
 #[test]
 fn issue_448_kitty_keyboard_push_decision_matrix() {
-    // (requested, policy, probe_ran, confirmed, forced) -> push
     let cases = [
-        // Not requested: never push.
         ((false, true, true, true, true), false),
-        // Policy denies (tmux/screen or disabled): never push.
         ((true, false, true, true, true), false),
         ((true, false, false, false, false), false),
-        // Probe ran and the terminal confirmed.
         ((true, true, true, true, false), true),
-        // Probe ran, terminal silent: no push unless forced.
         ((true, true, true, false, false), false),
         ((true, true, true, false, true), true),
-        // No-query path (zellij, Windows, unidentified PTY): policy only.
         ((true, true, false, false, false), true),
     ];
     for ((requested, policy, probe_ran, confirmed, forced), expected) in cases {
@@ -615,7 +593,6 @@ fn issue_449_cpr_reply_is_demultiplexed_but_f3_is_not() {
     let (replies, input) = crate::event::reply::split(b"x\x1b[2;3Ry");
     assert_eq!(replies, b"\x1b[2;3R");
     assert_eq!(input, b"xy");
-    // Legacy modified F3 (`CSI 1 ; 2 R`) stays input.
     let (replies, input) = crate::event::reply::split(b"\x1b[1;2R");
     assert!(replies.is_empty());
     assert_eq!(input, b"\x1b[1;2R");

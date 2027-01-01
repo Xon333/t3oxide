@@ -1,4 +1,3 @@
-//! Word wrapping keeps the same source coordinates for editing and selection.
 use slt::{EventBuilder, KeyCode, KeyModifiers, TestBackend, TextareaState};
 
 #[test]

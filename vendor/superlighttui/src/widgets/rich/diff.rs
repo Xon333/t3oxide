@@ -1,13 +1,3 @@
-//! Diff viewer state — unified-diff model, parser and per-hunk review state.
-//!
-//! Rendered by `context/widgets/rich/diff.rs` ([`crate::Context::diff`]).
-//!
-//! The model is `files -> hunks -> lines`. [`DiffState::from_unified`] parses
-//! a unified diff (plain `diff -u` output or `git diff` output with extended
-//! headers) without any new dependency, and [`DiffState::to_unified`] writes
-//! the model back out. Per-hunk review state (collapsed flag and
-//! [`HunkDecision`]) lives next to the model so it survives across frames.
-
 use super::*;
 use crate::event::KeyCode;
 use crate::style::{Color, SyntaxPalette};
@@ -18,55 +8,55 @@ mod parse;
 #[cfg(test)]
 mod tests;
 
-/// Kind of a single line inside a diff hunk.
+#[doc = " Kind of a single line inside a diff hunk."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiffLineKind {
-    /// Unchanged line present on both sides (` ` prefix).
+    #[doc = " Unchanged line present on both sides (` ` prefix)."]
     Context,
-    /// Line present only on the new side (`+` prefix).
+    #[doc = " Line present only on the new side (`+` prefix)."]
     Added,
-    /// Line present only on the old side (`-` prefix).
+    #[doc = " Line present only on the old side (`-` prefix)."]
     Removed,
 }
 
-/// One line of a diff hunk, with its old/new line numbers.
+#[doc = " One line of a diff hunk, with its old/new line numbers."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DiffLine {
-    /// Whether the line is context, added or removed.
+    #[doc = " Whether the line is context, added or removed."]
     pub kind: DiffLineKind,
-    /// Line text without the leading `+` / `-` / ` ` marker and without the
-    /// trailing newline (a trailing `\r` from CRLF patches is stripped too).
+    #[doc = " Line text without the leading `+` / `-` / ` ` marker and without the"]
+    #[doc = " trailing newline (a trailing `\\r` from CRLF patches is stripped too)."]
     pub text: String,
-    /// 1-based line number in the old file (`None` for added lines).
+    #[doc = " 1-based line number in the old file (`None` for added lines)."]
     pub old_line: Option<u32>,
-    /// 1-based line number in the new file (`None` for removed lines).
+    #[doc = " 1-based line number in the new file (`None` for removed lines)."]
     pub new_line: Option<u32>,
-    /// `true` when the line was followed by `\ No newline at end of file`.
+    #[doc = " `true` when the line was followed by `\\ No newline at end of file`."]
     pub no_newline: bool,
 }
 
-/// One `@@ -a,b +c,d @@` hunk of a file diff.
+#[doc = " One `@@ -a,b +c,d @@` hunk of a file diff."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DiffHunk {
-    /// First old-side line covered by the hunk (`a` in `-a,b`).
+    #[doc = " First old-side line covered by the hunk (`a` in `-a,b`)."]
     pub old_start: u32,
-    /// Number of old-side lines (context + removed) in the hunk.
+    #[doc = " Number of old-side lines (context + removed) in the hunk."]
     pub old_count: u32,
-    /// First new-side line covered by the hunk (`c` in `+c,d`).
+    #[doc = " First new-side line covered by the hunk (`c` in `+c,d`)."]
     pub new_start: u32,
-    /// Number of new-side lines (context + added) in the hunk.
+    #[doc = " Number of new-side lines (context + added) in the hunk."]
     pub new_count: u32,
-    /// Optional section heading after the closing `@@` (often a function
-    /// signature). Empty when absent.
+    #[doc = " Optional section heading after the closing `@@` (often a function"]
+    #[doc = " signature). Empty when absent."]
     pub section: String,
-    /// Hunk body lines in patch order.
+    #[doc = " Hunk body lines in patch order."]
     pub lines: Vec<DiffLine>,
 }
 
 impl DiffHunk {
-    /// Number of added lines in this hunk.
+    #[doc = " Number of added lines in this hunk."]
     pub fn added(&self) -> usize {
         self.lines
             .iter()
@@ -74,7 +64,7 @@ impl DiffHunk {
             .count()
     }
 
-    /// Number of removed lines in this hunk.
+    #[doc = " Number of removed lines in this hunk."]
     pub fn removed(&self) -> usize {
         self.lines
             .iter()
@@ -83,38 +73,38 @@ impl DiffHunk {
     }
 }
 
-/// What happened to a file in a diff.
+#[doc = " What happened to a file in a diff."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiffFileStatus {
-    /// Content (or mode) changed in place.
+    #[doc = " Content (or mode) changed in place."]
     Modified,
-    /// File was created (`new file mode` or `--- /dev/null`).
+    #[doc = " File was created (`new file mode` or `--- /dev/null`)."]
     Added,
-    /// File was deleted (`deleted file mode` or `+++ /dev/null`).
+    #[doc = " File was deleted (`deleted file mode` or `+++ /dev/null`)."]
     Deleted,
-    /// File was renamed (`rename from` / `rename to`).
+    #[doc = " File was renamed (`rename from` / `rename to`)."]
     Renamed,
-    /// File was copied (`copy from` / `copy to`).
+    #[doc = " File was copied (`copy from` / `copy to`)."]
     Copied,
 }
 
-/// One file section of a unified diff.
+#[doc = " One file section of a unified diff."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DiffFile {
-    /// Path on the old side, `None` for created files. `a/` prefixes are
-    /// stripped.
+    #[doc = " Path on the old side, `None` for created files. `a/` prefixes are"]
+    #[doc = " stripped."]
     pub old_path: Option<String>,
-    /// Path on the new side, `None` for deleted files. `b/` prefixes are
-    /// stripped.
+    #[doc = " Path on the new side, `None` for deleted files. `b/` prefixes are"]
+    #[doc = " stripped."]
     pub new_path: Option<String>,
-    /// How the file changed.
+    #[doc = " How the file changed."]
     pub status: DiffFileStatus,
-    /// `true` for binary files (`Binary files ... differ` or a
-    /// `GIT binary patch`). Binary content is reported but never rendered.
+    #[doc = " `true` for binary files (`Binary files ... differ` or a"]
+    #[doc = " `GIT binary patch`). Binary content is reported but never rendered."]
     pub binary: bool,
-    /// Text hunks in patch order.
+    #[doc = " Text hunks in patch order."]
     pub hunks: Vec<DiffHunk>,
 }
 
@@ -129,7 +119,7 @@ impl DiffFile {
         }
     }
 
-    /// Display path: the new path, or the old path for deleted files.
+    #[doc = " Display path: the new path, or the old path for deleted files."]
     pub fn path(&self) -> &str {
         self.new_path
             .as_deref()
@@ -137,8 +127,8 @@ impl DiffFile {
             .unwrap_or("")
     }
 
-    /// Language hint derived from the file extension (e.g. `"rs"`), suitable
-    /// for the syntax highlighter. Empty when the path has no extension.
+    #[doc = " Language hint derived from the file extension (e.g. `\"rs\"`), suitable"]
+    #[doc = " for the syntax highlighter. Empty when the path has no extension."]
     pub fn lang_hint(&self) -> &str {
         let path = self.path();
         let name = path.rsplit('/').next().unwrap_or(path);
@@ -158,29 +148,26 @@ impl DiffFile {
     }
 }
 
-/// What kind of malformed input [`DiffState::from_unified`] rejected.
+#[doc = " What kind of malformed input [`DiffState::from_unified`] rejected."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DiffParseErrorKind {
-    /// Non-empty input contained no file header and no hunk.
+    #[doc = " Non-empty input contained no file header and no hunk."]
     NotADiff,
-    /// A line starting with `@@` is not a valid `@@ -a,b +c,d @@` header.
+    #[doc = " A line starting with `@@` is not a valid `@@ -a,b +c,d @@` header."]
     InvalidHunkHeader,
-    /// A hunk body line has an unknown prefix, or more lines than the hunk
-    /// header announced for one side.
+    #[doc = " A hunk body line has an unknown prefix, or more lines than the hunk"]
+    #[doc = " header announced for one side."]
     UnexpectedLine,
-    /// The input ended before a hunk had all the lines its header announced.
+    #[doc = " The input ended before a hunk had all the lines its header announced."]
     TruncatedHunk,
-    /// `\ No newline at end of file` appeared with no preceding hunk line.
+    #[doc = " `\\ No newline at end of file` appeared with no preceding hunk line."]
     OrphanNoNewlineMarker,
-    /// A hunk range does not fit in `u32` line numbers.
+    #[doc = " A hunk range does not fit in `u32` line numbers."]
     LineNumberOverflow,
 }
 
-/// Error returned by [`DiffState::from_unified`] for malformed input.
-///
-/// The parser never panics; every rejected input maps to one of the
-/// [`DiffParseErrorKind`] variants together with the 1-based input line.
+#[doc = " Error returned by [`DiffState::from_unified`] for malformed input."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffParseError {
     line: usize,
@@ -192,12 +179,12 @@ impl DiffParseError {
         Self { line, kind }
     }
 
-    /// 1-based input line where the problem was detected.
+    #[doc = " 1-based input line where the problem was detected."]
     pub fn line(&self) -> usize {
         self.line
     }
 
-    /// What was wrong with the input.
+    #[doc = " What was wrong with the input."]
     pub fn kind(&self) -> DiffParseErrorKind {
         self.kind
     }
@@ -221,70 +208,67 @@ impl std::fmt::Display for DiffParseError {
 
 impl std::error::Error for DiffParseError {}
 
-/// Identifies one hunk: file index and hunk index within that file, both
-/// matching [`DiffState::files`].
+#[doc = " Identifies one hunk: file index and hunk index within that file, both"]
+#[doc = " matching [`DiffState::files`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct HunkId {
-    /// Index into [`DiffState::files`].
+    #[doc = " Index into [`DiffState::files`]."]
     pub file: usize,
-    /// Index into that file's [`DiffFile::hunks`].
+    #[doc = " Index into that file's [`DiffFile::hunks`]."]
     pub hunk: usize,
 }
 
-/// Stored review decision for one hunk.
+#[doc = " Stored review decision for one hunk."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum HunkDecision {
-    /// Not reviewed yet.
+    #[doc = " Not reviewed yet."]
     #[default]
     Pending,
-    /// The user accepted the hunk.
+    #[doc = " The user accepted the hunk."]
     Accepted,
-    /// The user rejected the hunk.
+    #[doc = " The user rejected the hunk."]
     Rejected,
 }
 
-/// A review action reported once in [`DiffResponse::hunk_actions`] on the
-/// frame the decision changed.
+#[doc = " A review action reported once in [`DiffResponse::hunk_actions`] on the"]
+#[doc = " frame the decision changed."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum HunkAction {
-    /// The hunk was marked [`HunkDecision::Accepted`].
+    #[doc = " The hunk was marked [`HunkDecision::Accepted`]."]
     Accept,
-    /// The hunk was marked [`HunkDecision::Rejected`].
+    #[doc = " The hunk was marked [`HunkDecision::Rejected`]."]
     Reject,
 }
 
-/// Diff layout passed to [`DiffView::layout`](crate::DiffView::layout).
+#[doc = " Diff layout passed to [`DiffView::layout`](crate::DiffView::layout)."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum DiffLayout {
-    /// One column with `+` / `-` markers and an old/new line-number gutter.
+    #[doc = " One column with `+` / `-` markers and an old/new line-number gutter."]
     #[default]
     Unified,
-    /// Old and new side by side, blank rows aligned. Falls back to
-    /// [`DiffLayout::Unified`] below the
-    /// [`split_min_width`](crate::DiffView::split_min_width) threshold.
+    #[doc = " Old and new side by side, blank rows aligned. Falls back to"]
+    #[doc = " [`DiffLayout::Unified`] below the"]
+    #[doc = " [`split_min_width`](crate::DiffView::split_min_width) threshold."]
     Split,
 }
 
-/// Key bindings used by [`Context::diff`](crate::Context::diff) while the
-/// viewer is focused.
-///
-/// Keys match presses without Ctrl / Alt / Super. `PageUp`, `PageDown`,
-/// `Home` and `End` always scroll by a page or to the ends.
+#[doc = " Key bindings used by [`Context::diff`](crate::Context::diff) while the"]
+#[doc = " viewer is focused."]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffKeys {
-    /// Move the cursor up one row. Default: `Up`, `k`.
+    #[doc = " Move the cursor up one row. Default: `Up`, `k`."]
     pub up: Vec<KeyCode>,
-    /// Move the cursor down one row. Default: `Down`, `j`.
+    #[doc = " Move the cursor down one row. Default: `Down`, `j`."]
     pub down: Vec<KeyCode>,
-    /// Jump to the next hunk header. Default: `]`, `n`.
+    #[doc = " Jump to the next hunk header. Default: `]`, `n`."]
     pub next_hunk: Vec<KeyCode>,
-    /// Jump to the previous hunk header. Default: `[`, `p`.
+    #[doc = " Jump to the previous hunk header. Default: `[`, `p`."]
     pub prev_hunk: Vec<KeyCode>,
-    /// Collapse or expand the focused hunk. Default: `Enter`, `Space`.
+    #[doc = " Collapse or expand the focused hunk. Default: `Enter`, `Space`."]
     pub toggle: Vec<KeyCode>,
-    /// Accept the focused hunk. Default: `a`.
+    #[doc = " Accept the focused hunk. Default: `a`."]
     pub accept: Vec<KeyCode>,
-    /// Reject the focused hunk. Default: `r`.
+    #[doc = " Reject the focused hunk. Default: `r`."]
     pub reject: Vec<KeyCode>,
 }
 
@@ -302,40 +286,30 @@ impl Default for DiffKeys {
     }
 }
 
-/// Optional color overrides for the diff viewer.
-///
-/// Every `None` falls back to a color derived from the active theme:
-/// `added_bg` blends [`Theme::success`](crate::Theme::success) into
-/// `surface`, `removed_bg` blends [`Theme::error`](crate::Theme::error) into
-/// `surface`, and `hunk_fg` uses [`Theme::text_dim`](crate::Theme::text_dim),
-/// so existing themes need no edits.
+#[doc = " Optional color overrides for the diff viewer."]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DiffColors {
-    /// Background of added lines.
+    #[doc = " Background of added lines."]
     pub added_bg: Option<Color>,
-    /// Background of removed lines.
+    #[doc = " Background of removed lines."]
     pub removed_bg: Option<Color>,
-    /// Foreground of hunk headers.
+    #[doc = " Foreground of hunk headers."]
     pub hunk_fg: Option<Color>,
 }
 
-/// Response from [`Context::diff`](crate::Context::diff).
-///
-/// Derefs to the viewer's [`Response`] for `hovered`, `focused`, `rect`.
-/// `changed` is `true` when a decision or a collapsed flag changed this
-/// frame.
+#[doc = " Response from [`Context::diff`](crate::Context::diff)."]
 #[derive(Debug, Clone, Default)]
 #[must_use = "DiffResponse reports per-hunk decisions — check .hunk_actions"]
 pub struct DiffResponse {
-    /// Interaction response for the whole viewer.
+    #[doc = " Interaction response for the whole viewer."]
     pub response: Response,
-    /// Decisions made this frame, in input order. A decision is reported
-    /// exactly once — on the frame it changed — and stays readable through
-    /// [`DiffState::decision`] afterwards.
+    #[doc = " Decisions made this frame, in input order. A decision is reported"]
+    #[doc = " exactly once — on the frame it changed — and stays readable through"]
+    #[doc = " [`DiffState::decision`] afterwards."]
     pub hunk_actions: Vec<(HunkId, HunkAction)>,
-    /// Hunks whose collapsed flag was toggled this frame (keyboard or click).
+    #[doc = " Hunks whose collapsed flag was toggled this frame (keyboard or click)."]
     pub toggled: Vec<HunkId>,
-    /// Hunk under the cursor after this frame's input, if any.
+    #[doc = " Hunk under the cursor after this frame's input, if any."]
     pub focused_hunk: Option<HunkId>,
 }
 
@@ -346,19 +320,17 @@ impl std::ops::Deref for DiffResponse {
     }
 }
 
-/// One visual row of the diff viewer. Indices are `u32` to keep the cached
-/// row list compact for large patches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DiffRow {
-    /// File header for `files[i]`.
+    #[doc = " File header for `files[i]`."]
     File(u32),
-    /// "binary file" notice for `files[i]`.
+    #[doc = " \"binary file\" notice for `files[i]`."]
     Binary(u32),
-    /// Header of global hunk `g`.
+    #[doc = " Header of global hunk `g`."]
     Hunk(u32),
-    /// Unified layout: line `line` of global hunk `hunk`.
+    #[doc = " Unified layout: line `line` of global hunk `hunk`."]
     Line { hunk: u32, line: u32 },
-    /// Split layout: aligned old / new line indices of global hunk `hunk`.
+    #[doc = " Split layout: aligned old / new line indices of global hunk `hunk`."]
     Pair {
         hunk: u32,
         old: Option<u32>,
@@ -366,109 +338,54 @@ pub(crate) enum DiffRow {
     },
 }
 
-/// Cached row list for one layout + collapse configuration.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DiffRows {
-    /// `Some(split)` when `rows` is valid for that layout.
     pub(crate) built_for: Option<bool>,
     pub(crate) rows: Vec<DiffRow>,
-    /// Row index of each global hunk header.
     pub(crate) hunk_rows: Vec<usize>,
-    /// Row index of each file header.
     pub(crate) file_rows: Vec<usize>,
 }
 
 type HighlightedLines = Vec<Vec<(String, Style)>>;
 
-/// Per-hunk syntax highlight of the reconstructed old / new text.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct HunkHighlight {
     pub(crate) old: Option<Arc<HighlightedLines>>,
     pub(crate) new: Option<Arc<HighlightedLines>>,
 }
 
-/// Lazily filled highlight cache; reset when the language override or the
-/// theme's syntax colors change.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DiffHighlightCache {
     pub(crate) key: Option<(Option<String>, Color, SyntaxPalette)>,
     pub(crate) hunks: Vec<Option<HunkHighlight>>,
 }
 
-/// State for the diff viewer widget ([`Context::diff`](crate::Context::diff)).
-///
-/// Holds the parsed patch, the cursor / scroll position, and per-hunk
-/// collapsed flags and [`HunkDecision`]s.
-///
-/// # Example
-///
-/// ```
-/// use slt::{DiffState, HunkDecision, HunkId};
-///
-/// let patch = "--- a/greet.txt\n+++ b/greet.txt\n@@ -1 +1 @@\n-hello\n+hello, world\n";
-/// let mut diff = DiffState::from_unified(patch).expect("valid patch");
-/// assert_eq!(diff.files()[0].path(), "greet.txt");
-/// let id = HunkId { file: 0, hunk: 0 };
-/// diff.set_decision(id, HunkDecision::Accepted);
-/// assert_eq!(diff.decision(id), Some(HunkDecision::Accepted));
-/// ```
+#[doc = " State for the diff viewer widget ([`Context::diff`](crate::Context::diff))."]
 #[derive(Debug, Clone, Default)]
 pub struct DiffState {
     files: Vec<DiffFile>,
-    /// Global hunk index -> id.
     hunk_ids: Vec<HunkId>,
-    /// File index -> global index of its first hunk.
     hunk_offsets: Vec<usize>,
-    /// Per-file `(added, removed)` line counts.
     file_stats: Vec<(usize, usize)>,
     collapsed: Vec<bool>,
     decisions: Vec<HunkDecision>,
-    /// Digits needed for the widest line number in the patch.
     line_no_width: usize,
-    /// Key bindings used while the viewer is focused.
+    #[doc = " Key bindings used while the viewer is focused."]
     pub keys: DiffKeys,
-    /// Cursor row index into the cached row list.
     pub(crate) cursor: usize,
-    /// First visible row.
     pub(crate) scroll: usize,
-    /// Whether the cursor was placed on the first hunk yet.
     pub(crate) cursor_ready: bool,
     pub(crate) rows: DiffRows,
     pub(crate) highlight: DiffHighlightCache,
 }
 
 impl DiffState {
-    /// Create an empty diff viewer state (no files).
+    #[doc = " Create an empty diff viewer state (no files)."]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Parse a unified diff.
-    ///
-    /// Accepts plain `diff -u` output and `git diff` / `git format-patch`
-    /// output: multiple files, `new file` / `deleted file` / `rename` /
-    /// `copy` headers, `Binary files ... differ` and `GIT binary patch`
-    /// markers (reported via [`DiffFile::binary`], never rendered), and
-    /// `\ No newline at end of file`. Text before the first file header
-    /// (commit messages, `Index:` lines) and between hunks is ignored.
-    /// Empty input yields an empty state.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DiffParseError`] for malformed hunk headers, hunk bodies
-    /// that disagree with their header counts, orphan no-newline markers,
-    /// line-number overflow, and non-empty input with no diff content. The
-    /// parser never panics.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::DiffState;
-    ///
-    /// let diff = DiffState::from_unified("@@ -1 +1 @@\n-a\n+b\n").unwrap();
-    /// assert_eq!(diff.hunk_count(), 1);
-    /// assert!(DiffState::from_unified("@@ nonsense @@\n").is_err());
-    /// ```
+    #[doc = " Parse a unified diff."]
     pub fn from_unified(patch: &str) -> Result<Self, DiffParseError> {
         Ok(Self::from_files(parse::parse_unified(patch)?))
     }
@@ -508,47 +425,43 @@ impl DiffState {
         }
     }
 
-    /// Serialize the model back to a git-style unified diff.
-    ///
-    /// The output re-parses to the same [`DiffState::files`] (review state is
-    /// not part of the text). File modes are not tracked, so created and
-    /// deleted files are written with mode `100644`.
+    #[doc = " Serialize the model back to a git-style unified diff."]
     pub fn to_unified(&self) -> String {
         parse::write_unified(&self.files)
     }
 
-    /// Parsed files in patch order.
+    #[doc = " Parsed files in patch order."]
     pub fn files(&self) -> &[DiffFile] {
         &self.files
     }
 
-    /// `true` when the patch has no files.
+    #[doc = " `true` when the patch has no files."]
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
     }
 
-    /// Total number of hunks across all files.
+    #[doc = " Total number of hunks across all files."]
     pub fn hunk_count(&self) -> usize {
         self.hunk_ids.len()
     }
 
-    /// Every hunk id in patch order.
+    #[doc = " Every hunk id in patch order."]
     pub fn hunk_ids(&self) -> impl Iterator<Item = HunkId> + '_ {
         self.hunk_ids.iter().copied()
     }
 
-    /// The hunk for `id`, or `None` when out of range.
+    #[doc = " The hunk for `id`, or `None` when out of range."]
     pub fn hunk(&self, id: HunkId) -> Option<&DiffHunk> {
         self.files.get(id.file)?.hunks.get(id.hunk)
     }
 
-    /// Stored decision for `id`, or `None` when out of range.
+    #[doc = " Stored decision for `id`, or `None` when out of range."]
     pub fn decision(&self, id: HunkId) -> Option<HunkDecision> {
         self.global(id).map(|g| self.decisions[g])
     }
 
-    /// Set the decision for `id`. Returns `false` when `id` is out of range.
-    /// Programmatic changes are not reported in [`DiffResponse::hunk_actions`].
+    #[doc = " Set the decision for `id`. Returns `false` when `id` is out of range."]
+    #[doc = " Programmatic changes are not reported in [`DiffResponse::hunk_actions`]."]
     pub fn set_decision(&mut self, id: HunkId, decision: HunkDecision) -> bool {
         match self.global(id) {
             Some(g) => {
@@ -559,12 +472,12 @@ impl DiffState {
         }
     }
 
-    /// Whether the body of `id` is hidden. `false` for out-of-range ids.
+    #[doc = " Whether the body of `id` is hidden. `false` for out-of-range ids."]
     pub fn is_collapsed(&self, id: HunkId) -> bool {
         self.global(id).is_some_and(|g| self.collapsed[g])
     }
 
-    /// Collapse or expand `id`. Returns `false` when `id` is out of range.
+    #[doc = " Collapse or expand `id`. Returns `false` when `id` is out of range."]
     pub fn set_collapsed(&mut self, id: HunkId, collapsed: bool) -> bool {
         match self.global(id) {
             Some(g) => {
@@ -575,28 +488,28 @@ impl DiffState {
         }
     }
 
-    /// Collapse every hunk.
+    #[doc = " Collapse every hunk."]
     pub fn collapse_all(&mut self) {
         self.collapsed.iter_mut().for_each(|c| *c = true);
         self.rows.built_for = None;
     }
 
-    /// Expand every hunk.
+    #[doc = " Expand every hunk."]
     pub fn expand_all(&mut self) {
         self.collapsed.iter_mut().for_each(|c| *c = false);
         self.rows.built_for = None;
     }
 
-    /// Hunk under the cursor, or `None` when the cursor is on a file header
-    /// or the viewer has not rendered yet.
+    #[doc = " Hunk under the cursor, or `None` when the cursor is on a file header"]
+    #[doc = " or the viewer has not rendered yet."]
     pub fn focused_hunk(&self) -> Option<HunkId> {
         self.rows.built_for?;
         self.row_hunk(self.cursor)
             .map(|g| self.hunk_ids[g as usize])
     }
 
-    /// Move the cursor to the header of `id` (scrolled into view on the next
-    /// render). Returns `false` when `id` is out of range.
+    #[doc = " Move the cursor to the header of `id` (scrolled into view on the next"]
+    #[doc = " render). Returns `false` when `id` is out of range."]
     pub fn focus_hunk(&mut self, id: HunkId) -> bool {
         let Some(g) = self.global(id) else {
             return false;
@@ -606,8 +519,6 @@ impl DiffState {
         self.cursor = self.rows.hunk_rows[g];
         true
     }
-
-    // ── crate-internal helpers used by the renderer ───────────────────
 
     pub(crate) fn global(&self, id: HunkId) -> Option<usize> {
         let offset = *self.hunk_offsets.get(id.file)?;
@@ -643,7 +554,6 @@ impl DiffState {
         self.decisions[global]
     }
 
-    /// Set a decision from user input; returns `true` when it changed.
     pub(crate) fn decide_global(&mut self, global: usize, decision: HunkDecision) -> bool {
         let changed = self.decisions[global] != decision;
         self.decisions[global] = decision;
@@ -657,7 +567,6 @@ impl DiffState {
         }
     }
 
-    /// Global hunk index owning row `row`, if any.
     pub(crate) fn row_hunk(&self, row: usize) -> Option<u32> {
         match self.rows.rows.get(row)? {
             DiffRow::Hunk(g) | DiffRow::Line { hunk: g, .. } | DiffRow::Pair { hunk: g, .. } => {
@@ -667,13 +576,10 @@ impl DiffState {
         }
     }
 
-    /// Rebuild the row list when the layout or collapsed flags changed,
-    /// keeping the cursor anchored on the same hunk / file header.
     pub(crate) fn ensure_rows(&mut self, split: bool) {
         if self.rows.built_for == Some(split) {
             return;
         }
-        // Anchor: the hunk (or file) under the cursor in the previous rows.
         let anchor = match self.rows.rows.get(self.cursor) {
             Some(DiffRow::File(f) | DiffRow::Binary(f)) => Some((true, *f as usize)),
             Some(
@@ -730,7 +636,6 @@ impl DiffState {
     }
 }
 
-/// Pair removed / added runs side by side; context lines occupy both sides.
 fn push_split_rows(out: &mut Vec<DiffRow>, hunk: u32, lines: &[DiffLine]) {
     let mut i = 0;
     while i < lines.len() {

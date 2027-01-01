@@ -1,9 +1,3 @@
-//! Media family — big bitmap text and image widgets (half-block, Kitty,
-//! Sixel and iTerm2 protocols).
-//!
-//! No persistent state type; protocol preparation caches live on the
-//! frame state and are managed by `media/prepare.rs`.
-
 use super::*;
 
 mod font8x8;
@@ -16,7 +10,7 @@ use prepare::*;
 mod tests;
 
 impl Context {
-    /// Render 8x8 bitmap text as half-block pixels (4 terminal rows tall).
+    #[doc = " Render 8x8 bitmap text as half-block pixels (4 terminal rows tall)."]
     pub fn big_text(&mut self, s: impl Into<String>) -> Response {
         let text = s.into();
         if text.is_empty() {
@@ -71,27 +65,7 @@ impl Context {
         response
     }
 
-    /// Render a half-block image in the terminal.
-    ///
-    /// Each terminal cell displays two vertical pixels using the `▀` character
-    /// with foreground (upper pixel) and background (lower pixel) colors.
-    ///
-    /// Create a [`HalfBlockImage`] from a file (requires `image` feature):
-    /// ```ignore
-    /// let img = image::open("photo.png").unwrap();
-    /// let half = HalfBlockImage::from_dynamic(&img, 40, 20);
-    /// ui.image(&half);
-    /// ```
-    ///
-    /// Or from raw RGB data (no feature needed):
-    /// ```no_run
-    /// # use slt::{Context, HalfBlockImage};
-    /// # slt::run(|ui: &mut Context| {
-    /// let rgb = vec![255u8; 30 * 20 * 3];
-    /// let half = HalfBlockImage::from_rgb(&rgb, 30, 10);
-    /// ui.image(&half);
-    /// # });
-    /// ```
+    #[doc = " Render a half-block image in the terminal."]
     pub fn image(&mut self, img: &HalfBlockImage) -> Response {
         let (w, h) = (img.width, img.height);
         let Some(pixels) = prepare_halfblock(&img.pixels, w, h) else {
@@ -111,23 +85,7 @@ impl Context {
         response
     }
 
-    /// Render a pixel-perfect image using the Kitty graphics protocol.
-    ///
-    /// The image data must be raw RGBA bytes (4 bytes per pixel).
-    /// The widget allocates `cols` x `rows` cells and renders the image
-    /// at full pixel resolution within that space.
-    ///
-    /// Requires a Kitty-compatible terminal (Kitty, Ghostty, WezTerm). On
-    /// unsupported terminals, falls back to half-block cell rendering. Set
-    /// `SLT_FORCE_KITTY=1` only when the terminal path is known to pass Kitty
-    /// graphics through.
-    ///
-    /// # Arguments
-    /// * `rgba` - Raw RGBA pixel data
-    /// * `pixel_width` - Image width in pixels
-    /// * `pixel_height` - Image height in pixels
-    /// * `cols` - Terminal cell columns to occupy
-    /// * `rows` - Terminal cell rows to occupy
+    #[doc = " Render a pixel-perfect image using the Kitty graphics protocol."]
     pub fn kitty_image(
         &mut self,
         rgba: &[u8],
@@ -184,17 +142,7 @@ impl Context {
         response
     }
 
-    /// Render a pixel-perfect image that preserves aspect ratio.
-    ///
-    /// Sends the original RGBA data to the terminal and lets the Kitty
-    /// protocol handle scaling. The container width is `cols` cells;
-    /// height is calculated automatically from the image aspect ratio
-    /// using detected cell pixel dimensions (falls back to 8×16 if
-    /// detection fails).
-    ///
-    /// Requires a Kitty-compatible terminal (Kitty, Ghostty, WezTerm). On
-    /// unsupported terminals, falls back to half-block cell rendering without
-    /// probing cell pixel size.
+    #[doc = " Render a pixel-perfect image that preserves aspect ratio."]
     pub fn kitty_image_fit(
         &mut self,
         rgba: &[u8],
@@ -261,24 +209,7 @@ impl Context {
         response
     }
 
-    /// Render an image using the Sixel protocol.
-    ///
-    /// `rgba` is raw RGBA pixel data, `pixel_width`/`pixel_height` are pixel dimensions,
-    /// and `cols`/`rows` are the terminal cell size to reserve for the image.
-    ///
-    /// Requires the `crossterm` feature (enabled by default). Falls back to
-    /// `[sixel unsupported]` on terminals without Sixel support. Set the
-    /// `SLT_FORCE_SIXEL=1` environment variable to skip terminal detection.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// // 2x2 red square (RGBA: 4 pixels × 4 bytes)
-    /// let rgba = [255u8, 0, 0, 255].repeat(4);
-    /// ui.sixel_image(&rgba, 2, 2, 20, 2);
-    /// # });
-    /// ```
+    #[doc = " Render an image using the Sixel protocol."]
     #[cfg(feature = "crossterm")]
     #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
     pub fn sixel_image(
@@ -292,11 +223,6 @@ impl Context {
         if cols == 0 || rows == 0 {
             return Response::none();
         }
-        // Issue #264: consult the negotiated capability snapshot first (the
-        // DA1 probe is authoritative when it answered). Fall back to the env
-        // allowlist (now including WezTerm/Ghostty) / `SLT_FORCE_SIXEL` when the
-        // probe returned unknown. App code never selects a protocol — the
-        // blitter ladder resolves it.
         let sixel_supported = self.sixel_supported();
         if !sixel_supported {
             let response = self.interaction();
@@ -321,10 +247,6 @@ impl Context {
         };
 
         let (cell_width, cell_height) = crate::terminal::cell_pixel_size();
-        // Issue #265: route through the sprixel damage matrix instead of a flat
-        // `raw_sequence`, so a text edit adjacent to the image does not force
-        // a full re-blit. The footprint is recorded as fully `Opaque`; the flush
-        // layer flips cells to `Annihilated` only where text overwrites ink.
         let response = self.interaction();
         self.container().w(cols).h(rows).draw(move |buf, rect| {
             if rect.width == 0 || rect.height == 0 {
@@ -361,37 +283,13 @@ impl Context {
         response
     }
 
-    /// Render an image via iTerm2's OSC 1337 inline-image protocol.
-    ///
-    /// Unlike [`Context::kitty_image`] (raw RGBA) or [`Context::sixel_image`]
-    /// (raw RGBA, quantized), `data` is **encoded image-file bytes**
-    /// (PNG/JPEG/GIF): the terminal decodes and scales the file itself. This is
-    /// the pixel-accurate path on Tabby, older iTerm2 builds, and WezTerm's
-    /// iTerm2-compat mode (issue #265).
-    ///
-    /// `cols`/`rows` reserve the cell box for the image. On a terminal without
-    /// OSC 1337 support the area is reserved and `[iterm2 unsupported]` is
-    /// drawn, mirroring the Sixel fallback. Set `SLT_FORCE_ITERM=1` to skip
-    /// detection.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// // `png` holds encoded PNG bytes loaded from disk or memory.
-    /// let png = [0x89u8, b'P', b'N', b'G'];
-    /// ui.iterm_image(&png, 20, 4);
-    /// # });
-    /// ```
+    #[doc = " Render an image via iTerm2's OSC 1337 inline-image protocol."]
     #[cfg(feature = "crossterm")]
     #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
     pub fn iterm_image(&mut self, data: &[u8], cols: u32, rows: u32) -> Response {
         if cols == 0 || rows == 0 {
             return Response::none();
         }
-        // Issue #264 ladder integration: consult the negotiated capability
-        // snapshot first, then the env allowlist / `SLT_FORCE_ITERM`. App code
-        // never selects a protocol directly.
         let supported = self.iterm_supported();
         if !supported {
             return self.iterm_placeholder(cols, rows, "[iterm2 unsupported]");
@@ -424,26 +322,7 @@ impl Context {
         response
     }
 
-    /// Render an iTerm2 OSC 1337 inline image preserving aspect ratio.
-    ///
-    /// `data` is **encoded image-file bytes** (PNG/JPEG/GIF). The container is
-    /// `cols` cells wide; height is reserved from the detected cell pixel
-    /// dimensions (falling back to 8×16); explicit cell dimensions and
-    /// `preserveAspectRatio=1` keep the payload inside that box. Mirrors
-    /// [`Context::kitty_image_fit`] (issue #265).
-    ///
-    /// Falls back to `[iterm2 unsupported]` on terminals without OSC 1337.
-    /// Partially clipped images use `[iterm2 clipped]` because OSC 1337 has
-    /// no portable source-crop operation.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// let png = [0x89u8, b'P', b'N', b'G'];
-    /// ui.iterm_image_fit(&png, 20);
-    /// # });
-    /// ```
+    #[doc = " Render an iTerm2 OSC 1337 inline image preserving aspect ratio."]
     #[cfg(feature = "crossterm")]
     #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
     pub fn iterm_image_fit(&mut self, data: &[u8], cols: u32) -> Response {
@@ -468,8 +347,6 @@ impl Context {
             return self.iterm_placeholder(cols, rows, "[iterm2 unsupported]");
         };
 
-        // An explicit height prevents the terminal's aspect rounding from
-        // painting beyond the tracked cell footprint.
         let Some((content_hash, encoded)) = prepare_iterm(data, cols, rows, true) else {
             return self.iterm_placeholder(cols, rows, "[iterm2 invalid]");
         };
@@ -563,8 +440,6 @@ impl Context {
         response
     }
 
-    /// Reserve a `cols`×`rows` container and draw the unsupported placeholder,
-    /// matching the Sixel fallback pattern.
     #[cfg(feature = "crossterm")]
     fn iterm_placeholder(&mut self, cols: u32, rows: u32, placeholder: &'static str) -> Response {
         if cols == 0 || rows == 0 {
@@ -580,7 +455,7 @@ impl Context {
         response
     }
 
-    /// Render an image via iTerm2's OSC 1337 inline-image protocol.
+    #[doc = " Render an image via iTerm2's OSC 1337 inline-image protocol."]
     #[cfg(not(feature = "crossterm"))]
     pub fn iterm_image(&mut self, _data: &[u8], cols: u32, rows: u32) -> Response {
         if cols == 0 || rows == 0 {
@@ -596,7 +471,7 @@ impl Context {
         response
     }
 
-    /// Render an iTerm2 OSC 1337 inline image preserving aspect ratio.
+    #[doc = " Render an iTerm2 OSC 1337 inline image preserving aspect ratio."]
     #[cfg(not(feature = "crossterm"))]
     pub fn iterm_image_fit(&mut self, data: &[u8], cols: u32) -> Response {
         if cols == 0 {
@@ -614,7 +489,7 @@ impl Context {
         response
     }
 
-    /// Render an image using the Sixel protocol.
+    #[doc = " Render an image using the Sixel protocol."]
     #[cfg(not(feature = "crossterm"))]
     pub fn sixel_image(
         &mut self,

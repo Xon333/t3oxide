@@ -8,7 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 FIXTURE = Path(__file__).parent / "fixtures" / "loupe-activity.json"
-NOW_MS = "1794398640000"  # 2026-11-11 12:04 UTC, inside the fixture's report week.
+NOW_MS = "1794398640000"
 PRIVATE = ("ARG_FIXTURE", "OUTPUT_FIXTURE", "SECRET_FIXTURE", "PROMPT_FIXTURE", "RESULT_FIXTURE")
 
 

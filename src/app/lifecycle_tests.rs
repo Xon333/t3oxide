@@ -873,8 +873,6 @@ fn delayed_autosave_cannot_resurrect_acknowledged_text() {
         &acknowledgement,
         Background::Mutation { result: Ok(_), .. }
     ));
-    // The worker committed the ACK, but the old editor is still drawn. Flush
-    // must honor its newer cache marker before the UI consumes the ACK event.
     fixture.app.flush_draft().unwrap();
     assert!(fixture.app.text().is_empty());
     release.send(()).unwrap();
@@ -1002,8 +1000,6 @@ fn two_hanging_hosts_do_not_delay_a_healthy_third_metadata_source() {
                     .ok()
                     .and_then(|value| value.parse::<i32>().ok())
                 {
-                    // SAFETY: the PID file is written only by this test's
-                    // private helper, which remains alive until this guard.
                     unsafe {
                         libc::kill(pid, libc::SIGTERM);
                     }
@@ -1025,7 +1021,6 @@ fn two_hanging_hosts_do_not_delay_a_healthy_third_metadata_source() {
     }
     let mut healthy = fixture.app.environments[0].clone();
     healthy.id = "healthy-third".into();
-    // This fixture's native identity still has to match its host configuration.
     sources[0].environment_id = "silent-0".into();
     sources[1].environment_id = "silent-1".into();
     sources.push(healthy);
@@ -1078,7 +1073,6 @@ fn synthetic_attachment(app: &mut App) {
         requests: Vec::new(),
         status: "Live".into(),
     });
-    // Coalesce reads so the requested source is observable without networking.
     app.hosts[0].loading = true;
 }
 
@@ -1758,7 +1752,6 @@ fn linked_pin_shelves_use_live_parents_outside_the_peer_page() {
 #[test]
 fn navigation_pin_replaces_older_paged_source_without_resetting_search_scope_or_draft() {
     let mut fixture = Fixture::new();
-    // This checks a source outside the unranked page. Browse promotes its native pin.
     fixture.app.lane = "Open".into();
     let config_path = &fixture.app.environments[0].host_config;
     let mut config: Value = serde_json::from_slice(&fs::read(config_path).unwrap()).unwrap();
@@ -1831,8 +1824,6 @@ fn navigation_pin_replaces_older_paged_source_without_resetting_search_scope_or_
             matches!(&event, Background::Mutation {context, result:Ok(value), ..}
             if context.profile == 0 && value["metadata"]["status"] == "fresh")
         );
-        // Acknowledgement arrives while the human is browsing another host's
-        // server search. The active source, scope and independent draft stay put.
         fixture.app.scope = Some(1);
         fixture.app.filter = "server-only-marker".into();
         fixture.app.server_search = true;
@@ -1882,8 +1873,6 @@ fn navigation_pin_replaces_older_paged_source_without_resetting_search_scope_or_
                 .find(|row| row.id == "thread-review")
                 .unwrap();
             assert_eq!(retained.raw, target.raw);
-            // A search can omit the attached old source; later actions still
-            // use its complete summary without inserting it into search results.
             fixture.app.hosts[0]
                 .page
                 .threads
@@ -2143,7 +2132,6 @@ fn marker_invalidation_uses_the_latest_search_request_and_never_merges_other_que
         fixture.app.hosts[0].queued,
         Some((false, true, "latest query".into(), false))
     );
-    // Keep loaded rows only when query, filter and ranking share their cursor scope.
     for mismatch in ["query", "search", "pins", "browse"] {
         let host = &mut fixture.app.hosts[0];
         host.queued = None;
@@ -2415,8 +2403,6 @@ fn retained_slt_resize_preserves_tail_follow_and_manual_reading_position() {
         durable_before,
         "resize and normal close checkpoint preserve the complete durable state"
     );
-    // A real wheel gesture must still leave follow mode, including across a
-    // fit/overflow transition and a source return through the production App.
     let (x, y) = backend.find_text("cargo test").unwrap();
     let mut wheel = ::slt::EventBuilder::new();
     for _ in 0..20 {
@@ -3330,7 +3316,7 @@ fn activity_reads_discard_older_sources_and_keep_the_exact_inspection_item() {
     let mut fixture = Fixture::new();
     fixture.open(0);
     let original_generation = fixture.app.generation;
-    fixture.open(1); // The other environment has the same conversation and item IDs.
+    fixture.open(1);
     let generation = fixture.app.generation;
     fixture.app.cancel_modal_read();
     let superseded = fixture.app.serial;
@@ -3541,7 +3527,6 @@ fn f3_projects_hide_nested_and_inactive_threads_and_keep_the_exact_selection() {
         (1, "thread-review")
     );
 
-    // A native refresh moves the selected source to the first project group.
     let remote = &mut fixture.app.hosts[1].page.threads[0];
     remote.status = "running".into();
     remote.raw["inbox"]["activityAt"] = json!("2099-01-01T00:00:00Z");

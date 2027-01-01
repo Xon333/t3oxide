@@ -1,4 +1,3 @@
-//! Terminal palette, built-in presets and local theme overrides.
 use anyhow::{Context as _, Result, anyhow, bail};
 use slt::{Color, Context, SyntaxPalette, Theme};
 use std::{collections::BTreeMap, path::Path, str::FromStr};
@@ -118,7 +117,6 @@ fn preset(base: Theme) -> Theme {
 }
 
 fn rex_native() -> Theme {
-    // Let Rex supply the default canvas and resolve the ANSI foreground slots.
     Theme::builder()
         .primary(Color::LightCyan)
         .secondary(Color::LightBlue)
@@ -150,7 +148,6 @@ fn rex_native() -> Theme {
         .build()
 }
 
-/// Keep floating cards distinct when Rex owns the canvas and ANSI palette.
 pub(crate) fn floating_card_theme(mut theme: Theme) -> Theme {
     if theme.bg == Color::Reset && theme.surface == Color::Reset {
         theme.surface = Color::Black;
@@ -163,12 +160,10 @@ pub(crate) fn floating_card_theme(mut theme: Theme) -> Theme {
     theme
 }
 
-/// Measure the visible label and both cells of SLT button padding.
 pub(crate) fn surface_button_width(label: &str) -> usize {
     label.width() + 2
 }
 
-/// Draw a compact, focusable action on the current terminal canvas.
 pub(crate) fn surface_button(ctx: &mut Context, label: &str, color: Color) -> bool {
     let (hint, caption) = label
         .split_once(' ')

@@ -1,11 +1,3 @@
-//! Tests for the zero-dep frame-clock scheduler (issue #248).
-//!
-//! Time is advanced with short real sleeps because `run_frame_kernel` does not
-//! advance `diagnostics.tick`, so the scheduler is deliberately wall-clock
-//! driven (an [`Instant`](std::time::Instant) sampled once at frame start). The
-//! pure interval arithmetic is proptested separately, without sleeps, via
-//! [`crate::widgets::intervals_elapsed`].
-
 use crate::EventBuilder;
 use crate::test_utils::TestBackend;
 use std::time::Duration;
@@ -19,7 +11,6 @@ fn schedule_fires_once_after_deadline() {
     let mut tb = TestBackend::new(20, 3);
     let dur = Duration::from_millis(20);
 
-    // Frame 1: arm the timer; not yet fired.
     let mut fired = false;
     tb.render(|ui| {
         fired = ui.schedule("t", dur);
@@ -28,7 +19,6 @@ fn schedule_fires_once_after_deadline() {
 
     sleep(30);
 
-    // Frame 2: deadline passed -> fires exactly once.
     tb.render(|ui| {
         fired = ui.schedule("t", dur);
         if fired {
@@ -38,7 +28,6 @@ fn schedule_fires_once_after_deadline() {
     assert!(fired, "must fire on the first frame after the deadline");
     tb.assert_contains("done");
 
-    // Frame 3: one-shot -> never fires again.
     tb.render(|ui| {
         fired = ui.schedule("t", dur);
     });
@@ -48,7 +37,7 @@ fn schedule_fires_once_after_deadline() {
 #[test]
 fn schedule_not_fired_before_deadline() {
     let mut tb = TestBackend::new(20, 3);
-    let dur = Duration::from_secs(10); // far in the future
+    let dur = Duration::from_secs(10);
 
     let mut fired_any = false;
     for _ in 0..3 {
@@ -76,10 +65,8 @@ fn cancel_rearms() {
     });
     assert!(fired, "first arming should fire");
 
-    // Cancel, then re-arm on a fresh schedule.
     tb.render(|ui| {
         ui.cancel("t");
-        // Re-arm in the same frame: a fresh slot with a future deadline.
         assert!(!ui.schedule("t", dur), "re-armed timer is not yet due");
     });
     sleep(25);
@@ -95,7 +82,6 @@ fn every_counts_intervals() {
     let mut tb = TestBackend::new(20, 3);
     let dur = Duration::from_millis(10);
 
-    // Frame 1: establish the baseline `last`.
     tb.render(|ui| {
         assert_eq!(
             ui.every("e", dur),
@@ -106,7 +92,6 @@ fn every_counts_intervals() {
 
     sleep(25);
 
-    // Frame 2: ~25ms -> at least 2 whole 10ms intervals (no dropped ticks).
     let mut count = 0u32;
     tb.render(|ui| {
         count = ui.every("e", dur);
@@ -116,7 +101,6 @@ fn every_counts_intervals() {
         "expected >= 2 intervals after a 25ms gap, got {count}"
     );
 
-    // Frame 3: immediately after -> 0 (no full interval since last frame).
     tb.render(|ui| {
         assert_eq!(ui.every("e", dur), 0, "no new interval immediately after");
     });
@@ -127,22 +111,19 @@ fn debounce_typeahead() {
     let mut tb = TestBackend::new(40, 3);
     let dur = Duration::from_millis(30);
 
-    // Type "abc": each keystroke marks the frame dirty, resetting the window.
     for ch in ['a', 'b', 'c'] {
         let events = EventBuilder::new().key(ch).build();
         let mut fired = false;
         tb.run_with_events(events, |ui| {
-            fired = ui.debounce("search", dur, /* dirty */ true);
+            fired = ui.debounce("search", dur, true);
             if fired {
                 ui.text("results");
             }
         });
         assert!(!fired, "debounce must not fire while typing");
-        // A tiny gap between keystrokes, still under the 30ms quiet window.
         sleep(5);
     }
 
-    // Quiet window elapses -> fires exactly once.
     sleep(40);
     let mut fired = false;
     tb.render(|ui| {
@@ -154,7 +135,6 @@ fn debounce_typeahead() {
     assert!(fired, "debounce must fire once after the quiet window");
     tb.assert_contains("results");
 
-    // Subsequent quiet frame -> does not fire again until re-dirtied.
     tb.render(|ui| {
         assert!(
             !ui.debounce("search", dur, false),
@@ -167,12 +147,10 @@ fn debounce_typeahead() {
 fn exclusive_cancels_stale() {
     let mut tb = TestBackend::new(20, 3);
 
-    // Frame 1: q1 claims the group.
     tb.render(|ui| {
         assert!(ui.exclusive("search", "q1"), "first claim wins");
     });
 
-    // Frame 2: q2 supersedes; q1 is now stale.
     tb.render(|ui| {
         assert!(
             ui.exclusive("search", "q2"),
@@ -182,11 +160,9 @@ fn exclusive_cancels_stale() {
             !ui.exclusive("search", "q1"),
             "superseded id must be cancelled"
         );
-        // q2 re-polled is still the winner.
         assert!(ui.exclusive("search", "q2"), "current winner re-polls true");
     });
 
-    // Frame 3: q1 stays retired permanently.
     tb.render(|ui| {
         assert!(!ui.exclusive("search", "q1"), "retired id never re-wins");
     });
@@ -201,7 +177,6 @@ fn elapsed_reports_wallclock() {
     sleep(15);
     let mut elapsed = None;
     tb.render(|ui| {
-        // Keep the slot alive this frame so it is not GC'd before we read it.
         ui.schedule("t", Duration::from_secs(10));
         elapsed = ui.elapsed("t");
     });
@@ -226,13 +201,11 @@ fn elapsed_unknown_for_missing_timer() {
 fn gc_drops_untouched_slots() {
     let mut tb = TestBackend::new(20, 3);
 
-    // Arm a timer.
     tb.render(|ui| {
         ui.schedule("t", Duration::from_secs(10));
     });
     assert_eq!(tb.scheduler_slot_count(), 1, "slot persists while sampled");
 
-    // Render frames that never sample "t" -> the slot is GC'd.
     tb.render(|ui| {
         ui.text("nothing scheduled");
     });
@@ -245,8 +218,6 @@ fn gc_drops_untouched_slots() {
 
 #[test]
 fn no_default_features_smoke() {
-    // The scheduler must work with the default feature set and without async;
-    // this is a plain compile+run smoke test of the public surface.
     let mut tb = TestBackend::new(20, 3);
     tb.render(|ui| {
         let _ = ui.schedule("a", Duration::from_millis(1));
@@ -290,9 +261,6 @@ mod proptests {
     use proptest::prelude::*;
 
     proptest! {
-        /// `every` never drops or double-counts intervals: summing the per-frame
-        /// counts over an arbitrary sequence of frame gaps equals
-        /// `floor(total_elapsed / interval)`.
         #[test]
         fn every_never_drops_or_double_counts(
             interval_us in 1u64..1_000_000u64,
@@ -300,9 +268,6 @@ mod proptests {
         ) {
             let interval = Duration::from_micros(interval_us);
 
-            // Simulate the `every` advance loop deterministically, mirroring the
-            // method: maintain `last`, accumulate `now` by each gap, fire
-            // `intervals_elapsed(now - last, interval)`, advance `last`.
             let mut last = Duration::ZERO;
             let mut now = Duration::ZERO;
             let mut total_fired: u128 = 0;
@@ -317,7 +282,6 @@ mod proptests {
             prop_assert_eq!(total_fired, expected);
         }
 
-        /// `intervals_elapsed` is monotonic and matches integer division.
         #[test]
         fn intervals_elapsed_matches_floor_div(
             elapsed_ns in 0u64..u64::MAX,

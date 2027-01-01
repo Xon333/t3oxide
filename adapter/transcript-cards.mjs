@@ -1,7 +1,5 @@
 import { outputText } from './tool-output.mjs';
 
-// Display fields from the authenticated T3 turn item. Never serialize an
-// entire tool envelope, request answer, or provider record into the transcript.
 const T3_TOOLS = new Map([
   ['delegate_task', ['delegate', 'Delegate task']],
   ['task_status', ['delegate', 'Delegated task status']],
@@ -43,7 +41,6 @@ function t3ToolName(value) {
   const namespace = /^(?:mcp__)?(?:t3[-_]code(?:[-_]direct)?|t3code)(?:__|[.:/])(.+)$/u.exec(name);
   if (namespace) return namespace[1];
   if (name.startsWith('mcp__codex_apps__t3code_')) return name.slice('mcp__codex_apps__t3code_'.length);
-  // OpenCode 2 uses this per-thread MCP prefix.
   if (/^t3-code-thread_[\w-]+$/u.test(name)) {
     return [...T3_TOOLS.keys()].find(tool => name.endsWith('_' + tool));
   }
@@ -52,7 +49,6 @@ function t3ToolName(value) {
 
 function safeUrl(value) {
   if (typeof value !== 'string') return '';
-  // PR links and tool URLs can carry credentials or signed parameters.
   return /^(https?:\/\/[^/\s?#@]+(?:\/[^\s?#]*)?)(?:[?#]|$)/u.exec(value)?.[1] ?? '';
 }
 
@@ -94,7 +90,6 @@ function dynamicTool(item) {
   const [kind, title] = known ?? ['tool', string(item.toolName) || 'Tool'];
   if (privateToolReceipt(item)) return {kind, title, private:true};
   const input = transcriptToolInput(item);
-  // Current T3 also sends compact receipt fields in place of output bodies.
   const output = item.output;
   const readBudget = {nodes:4096, depth:0, truncated:false};
   const text = outputText(output, readBudget, false);

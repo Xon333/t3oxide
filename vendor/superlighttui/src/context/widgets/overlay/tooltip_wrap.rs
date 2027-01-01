@@ -1,5 +1,3 @@
-//! Word wrapping for tooltip bodies.
-
 use super::*;
 
 pub(in crate::context) fn wrap_tooltip_text(text: &str, max_width: usize) -> Vec<String> {

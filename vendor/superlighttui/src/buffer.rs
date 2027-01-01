@@ -1,9 +1,3 @@
-//! Double-buffer grid of [`Cell`]s with clip-stack support.
-//!
-//! Two buffers are maintained per frame (current and previous). Only the diff
-//! is flushed to the terminal, giving immediate-mode ergonomics with
-//! retained-mode efficiency.
-
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -16,34 +10,31 @@ use crate::rect::Rect;
 use crate::style::Style;
 use crate::width::UnicodeSegmentation;
 
-/// Maximum cells allocated by one [`Buffer`].
-///
-/// At the current 64-byte `Cell` budget this limits one grid to 64 MiB and a
-/// terminal's current/previous pair to 128 MiB, before small row metadata.
+#[doc = " Maximum cells allocated by one [`Buffer`]."]
 pub const MAX_BUFFER_CELLS: usize = 1_048_576;
-/// Maximum row metadata entries allocated by one [`Buffer`].
+#[doc = " Maximum row metadata entries allocated by one [`Buffer`]."]
 pub const MAX_BUFFER_ROWS: usize = MAX_BUFFER_CELLS;
 
-/// Error returned by checked buffer construction and resize.
+#[doc = " Error returned by checked buffer construction and resize."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BufferError {
-    /// The rectangle's exclusive right or bottom edge is not representable.
+    #[doc = " The rectangle's exclusive right or bottom edge is not representable."]
     InvalidEdges,
-    /// The rectangle exceeds [`MAX_BUFFER_CELLS`].
+    #[doc = " The rectangle exceeds [`MAX_BUFFER_CELLS`]."]
     CellBudgetExceeded {
-        /// Number of cells requested by the rectangle.
+        #[doc = " Number of cells requested by the rectangle."]
         requested: u64,
-        /// Maximum cells allowed in one buffer.
+        #[doc = " Maximum cells allowed in one buffer."]
         maximum: usize,
     },
-    /// The height exceeds [`MAX_BUFFER_ROWS`] even when cell area is zero.
+    #[doc = " The height exceeds [`MAX_BUFFER_ROWS`] even when cell area is zero."]
     RowBudgetExceeded {
-        /// Number of rows requested by the rectangle.
+        #[doc = " Number of rows requested by the rectangle."]
         requested: u32,
-        /// Maximum rows allowed in one buffer.
+        #[doc = " Maximum rows allowed in one buffer."]
         maximum: usize,
     },
-    /// The allocator rejected a bounded allocation request.
+    #[doc = " The allocator rejected a bounded allocation request."]
     AllocationFailed,
 }
 
@@ -66,36 +57,13 @@ impl fmt::Display for BufferError {
 
 impl std::error::Error for BufferError {}
 
-/// Hard cap on pixel count processed by image decode/encode paths.
-///
-/// 16_777_216 ≈ 4096×4096 — well above any sane terminal image payload,
-/// but guards 32-bit targets (WASM) from overflow and prevents a
-/// hostile `width`/`height` pair from triggering multi-GiB allocations.
 pub(crate) const MAX_IMAGE_PIXELS: u64 = 16_777_216;
 
-/// Returns `true` if `s` contains any codepoint that can trigger
-/// right-to-left or explicit bidirectional reordering under the Unicode
-/// Bidirectional Algorithm (UAX #9).
-///
-/// Pure-LTR strings (ASCII, Latin, CJK, …) return `false` and take the
-/// zero-allocation fast path in [`Buffer::set_string`]: no `String` is
-/// allocated and `unicode-bidi` is never invoked. Only strings that carry
-/// Hebrew, Arabic, Syriac, Thaana, Arabic presentation forms, or the
-/// explicit bidi control characters (RLM/LRM, RLE/LRE, RLO/LRO, PDF,
-/// RLI/LRI/FSI/PDI) need the full reorder pass.
-///
-/// This is intentionally a cheap, conservative character-class scan rather
-/// than a full UAX #9 resolution: a `true` here only *gates* the (possibly
-/// no-op) reorder, so over-inclusion costs at worst one extra reorder call,
-/// never incorrect output. Under-inclusion would silently mirror RTL text,
-/// so the ranges err toward inclusion.
 #[cfg(feature = "bidi")]
 #[inline]
 pub(crate) fn needs_bidi_reorder(s: &str) -> bool {
     use unicode_bidi::BidiClass::{AL, FSI, LRE, LRI, LRO, PDF, PDI, R, RLE, RLI, RLO};
 
-    // No ASCII code point has an R/AL class or is an explicit embedding,
-    // override or isolate control.
     if s.is_ascii() {
         return false;
     }
@@ -108,50 +76,25 @@ pub(crate) fn needs_bidi_reorder(s: &str) -> bool {
     })
 }
 
-/// Cheap prefilter for [`needs_bidi_reorder`]: `false` only for code points
-/// whose bidi class is never R, AL or an explicit embedding, override or
-/// isolate, so their binary-searched class lookup can be skipped.
-///
-/// Covers the text that dominates terminal UIs (ASCII, Latin, Greek,
-/// Cyrillic, general punctuation, box drawing, CJK, Hangul). An exhaustive
-/// test checks every scalar against `unicode_bidi::bidi_class`.
 #[cfg(feature = "bidi")]
 #[inline]
 fn may_trigger_bidi(ch: char) -> bool {
     match ch as u32 {
-        // ASCII through Armenian.
         0..=0x058F => false,
-        // General punctuation: only RLM, the embeddings/overrides and the
-        // isolates qualify.
         0x2000..=0x206F => matches!(ch as u32, 0x200F | 0x202A..=0x202E | 0x2066..=0x2069),
-        // Letterlike symbols through CJK, Yi and Hangul syllables.
         0x2070..=0xD7FF => false,
         _ => true,
     }
 }
 
-/// Reorder one logical-order line into visual (display) order per UAX #9.
-///
-/// The input is treated as a single paragraph (callers already split on
-/// `\n` upstream — see [`Buffer::set_string`]). The base paragraph
-/// direction is resolved from the first strong character (no override),
-/// matching default UAX #9 behavior. Returns the visually-ordered string.
-///
-/// Only ever called after [`needs_bidi_reorder`] returns `true`, so the
-/// `String` allocation here is incurred solely on the RTL path; pure-LTR
-/// input never reaches this function.
 #[cfg(feature = "bidi")]
 pub(crate) fn reorder_line_visual(s: &str) -> String {
     use unicode_bidi::BidiInfo;
-    // No paragraph override: let the first strong char set base direction.
     let info = BidiInfo::new(s, None);
     let Some(para) = info.paragraphs.first() else {
         return s.to_string();
     };
 
-    // Reorder display atoms rather than scalar values. `unicode-bidi` exposes
-    // byte-indexed levels; sampling the resolved level at each grapheme start
-    // applies UAX #9 L2 while keeping combining and ZWJ sequences atomic.
     let resolved = info.reordered_levels(para, para.range.clone());
     let graphemes: Vec<(usize, &str)> = s.grapheme_indices(true).collect();
     let levels: Vec<_> = graphemes.iter().map(|(byte, _)| resolved[*byte]).collect();
@@ -163,46 +106,28 @@ pub(crate) fn reorder_line_visual(s: &str) -> String {
     reordered
 }
 
-/// Structured Kitty graphics protocol image placement.
-///
-/// Stored separately from raw escape sequences so the terminal can manage
-/// image IDs, compression, and placement lifecycle. Images are deduplicated
-/// by `content_hash` — identical pixel data is uploaded only once.
 #[derive(Clone, Debug)]
 pub(crate) struct KittyPlacement {
-    /// Hash of the RGBA pixel data for dedup (avoids re-uploading).
+    #[doc = " Hash of the RGBA pixel data for dedup (avoids re-uploading)."]
     pub content_hash: u64,
-    /// Reference-counted raw RGBA pixel data (shared across frames).
+    #[doc = " Reference-counted raw RGBA pixel data (shared across frames)."]
     pub rgba: Arc<Vec<u8>>,
-    /// Source image width in pixels.
+    #[doc = " Source image width in pixels."]
     pub src_width: u32,
-    /// Source image height in pixels.
+    #[doc = " Source image height in pixels."]
     pub src_height: u32,
-    /// Screen cell position.
+    #[doc = " Screen cell position."]
     pub x: u32,
     pub y: u32,
-    /// Cell columns/rows to display.
+    #[doc = " Cell columns/rows to display."]
     pub cols: u32,
     pub rows: u32,
-    /// Source crop Y offset in pixels (for scroll clipping).
+    #[doc = " Source crop Y offset in pixels (for scroll clipping)."]
     pub crop_y: u32,
-    /// Source crop height in pixels (0 = full height from crop_y).
+    #[doc = " Source crop height in pixels (0 = full height from crop_y)."]
     pub crop_h: u32,
 }
 
-/// Per-cell coverage state of a [`SprixelPlacement`]'s footprint.
-///
-/// Borrowed from notcurses' sprixel damage model. Each owned cell records how a
-/// pixel graphic relates to the text cell beneath it, so the flush layer can
-/// decide whether a text write forces a re-blit of the whole graphic (issue
-/// #265). Sixel and iTerm2 (OSC 1337) graphics own a footprint of these cells;
-/// Kitty keeps its separate `KittyImageManager` lifecycle.
-///
-/// All four variants form the spec'd damage vocabulary (issue #265): the image
-/// entry points currently emit fully-`Opaque` footprints, while `Mixed` /
-/// `Transparent` are reserved for partial-coverage callers and `Annihilated`
-/// for the flush-time damage flip. The full set is exercised by the flush tests
-/// and is part of the matrix contract.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
     not(test),
@@ -212,27 +137,17 @@ pub(crate) struct KittyPlacement {
     )
 )]
 pub(crate) enum SprixelCell {
-    /// Graphic fully covers the cell; a text write here forces a re-blit.
+    #[doc = " Graphic fully covers the cell; a text write here forces a re-blit."]
     Opaque,
-    /// Graphic partially covers the cell; a text write here forces a re-blit.
+    #[doc = " Graphic partially covers the cell; a text write here forces a re-blit."]
     Mixed,
-    /// No graphic ink in this cell; text is free and triggers no re-blit.
+    #[doc = " No graphic ink in this cell; text is free and triggers no re-blit."]
     Transparent,
-    /// Text overwrote graphic ink in this cell this frame, so the owning
-    /// graphic is dirty and must be re-emitted.
+    #[doc = " Text overwrote graphic ink in this cell this frame, so the owning"]
+    #[doc = " graphic is dirty and must be re-emitted."]
     Annihilated,
 }
 
-/// A non-Kitty pixel-graphic placement (Sixel or iTerm2 OSC 1337) tracked with
-/// a per-cell damage footprint.
-///
-/// Unlike a flat [`Buffer::raw_sequence`] entry, a sprixel records the cell
-/// footprint it covers so the flush layer can re-emit a graphic **only** when a
-/// text cell annihilates its ink or its `(x, y, content_hash)` changed, rather
-/// than re-blitting every stored sequence on any delta (issue #265).
-///
-/// `seq` / `cells` are read only by the `crossterm` flush layer
-/// (`flush_sprixels`).
 #[derive(Clone, Debug)]
 #[cfg_attr(
     not(feature = "crossterm"),
@@ -242,27 +157,22 @@ pub(crate) enum SprixelCell {
     )
 )]
 pub(crate) struct SprixelPlacement {
-    /// Hash of the source bytes for change detection across frames.
+    #[doc = " Hash of the source bytes for change detection across frames."]
     pub content_hash: u64,
-    /// Encoded passthrough payload (Sixel `DCS` or iTerm2 OSC 1337).
+    #[doc = " Encoded passthrough payload (Sixel `DCS` or iTerm2 OSC 1337)."]
     pub seq: Arc<str>,
-    /// Screen cell position of the top-left corner.
+    #[doc = " Screen cell position of the top-left corner."]
     pub x: u32,
     pub y: u32,
-    /// Cell columns/rows the graphic footprint covers.
+    #[doc = " Cell columns/rows the graphic footprint covers."]
     pub cols: u32,
     pub rows: u32,
-    /// Row-major per-cell coverage state; `cells.len() == (cols * rows)`.
+    #[doc = " Row-major per-cell coverage state; `cells.len() == (cols * rows)`."]
     pub cells: Vec<SprixelCell>,
 }
 
 impl PartialEq for SprixelPlacement {
     fn eq(&self, other: &Self) -> bool {
-        // Equality drives the "did this placement change?" flush check. A
-        // re-blit is needed when position or content shifts; the per-cell
-        // damage matrix (`cells`) is recomputed each frame from the text diff
-        // and is deliberately excluded so two structurally identical
-        // placements compare equal regardless of transient annihilation state.
         self.content_hash == other.content_hash
             && self.x == other.x
             && self.y == other.y
@@ -365,21 +275,9 @@ mod buffer_contract_tests {
     }
 }
 
-/// FNV-1a 64-bit offset basis (the standard seed for the algorithm).
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-/// FNV-1a 64-bit prime multiplier.
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
-/// A tiny, allocation-free [`Hasher`] implementing the FNV-1a algorithm.
-///
-/// Used for RGBA content hashing ([`hash_rgba`]). Image equality is **not** a
-/// security boundary, so the crypto-strength SipHash that
-/// [`std::collections::hash_map::DefaultHasher`] uses is unnecessary tax in the
-/// per-frame flush loop. FNV-1a is a non-cryptographic hash with no DoS
-/// resistance, which is exactly the right trade-off here: it is faster, has no
-/// extra dependency, and is deterministic within (and across) process runs.
-/// The digest is never persisted, so cross-run stability is incidental, not
-/// relied upon.
 pub(crate) struct Fnv1a(u64);
 
 impl Default for Fnv1a {
@@ -406,10 +304,6 @@ impl Hasher for Fnv1a {
     }
 }
 
-/// Compute a content hash for RGBA pixel data.
-///
-/// Uses a non-cryptographic FNV-1a digest ([`Fnv1a`]) — image dedup is not a
-/// security boundary and the digest is never persisted.
 pub(crate) fn hash_rgba(data: &[u8]) -> u64 {
     let mut hasher = Fnv1a::default();
     data.hash(&mut hasher);
@@ -496,78 +390,40 @@ impl PartialEq for KittyPlacement {
     }
 }
 
-/// Scroll clip information applied to Kitty image placements emitted inside a
-/// raw-draw callback.
-///
-/// Stored on a stack so that nested raw-draw regions restore the outer clip
-/// info on pop, rather than silently clobbering it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KittyClipInfo {
-    /// Rows of the source region already scrolled off the top.
+    #[doc = " Rows of the source region already scrolled off the top."]
     pub top_clip_rows: u32,
-    /// Original total row count of the scrollable content.
+    #[doc = " Original total row count of the scrollable content."]
     pub original_height: u32,
 }
 
-/// Horizontal source crop information for Kitty placements in a raw draw.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct KittyHorizontalClipInfo {
-    /// Columns of the source region already clipped from the left.
+    #[doc = " Columns of the source region already clipped from the left."]
     pub left_clip_cols: u32,
-    /// Original total column count of the raw draw region.
+    #[doc = " Original total column count of the raw draw region."]
     pub original_width: u32,
 }
 
-/// A 2D grid of [`Cell`]s backing the terminal display.
-///
-/// Two buffers are kept (current + previous); only the diff is flushed to the
-/// terminal, giving immediate-mode ergonomics with retained-mode efficiency.
-///
-/// The buffer also maintains a clip stack. Push a [`Rect`] with
-/// [`Buffer::push_clip`] to restrict writes to that region, and pop it with
-/// [`Buffer::pop_clip`] when done.
+#[doc = " A 2D grid of [`Cell`]s backing the terminal display."]
 pub struct Buffer {
-    /// The area this buffer covers, in terminal coordinates.
+    #[doc = " The area this buffer covers, in terminal coordinates."]
     pub area: Rect,
-    /// Flat row-major storage of all cells. Length equals `area.width * area.height`.
-    ///
-    /// Prefer the cell-write methods ([`Buffer::set_string`],
-    /// [`Buffer::set_char`], [`Buffer::get_mut`], ...), which record the
-    /// columns they change. After writing this vector directly, call
-    /// [`Buffer::mark_touched_rect`] for the changed region: [`Buffer::reset`]
-    /// re-blanks only recorded cells and the terminal flush skips rows that
-    /// were recorded in neither frame.
+    #[doc = " Flat row-major storage of all cells. Length equals `area.width * area.height`."]
     pub content: Vec<Cell>,
     pub(crate) clip_stack: Vec<Rect>,
     pub(crate) raw_sequences: Vec<(u32, u32, String)>,
-    /// Non-Kitty pixel-graphic placements (Sixel / iTerm2) with per-cell damage
-    /// footprints. Drives the sprixel-aware flush that re-emits a graphic only
-    /// when its ink is annihilated or its content/position changed (issue #265).
     pub(crate) sprixels: Vec<SprixelPlacement>,
     pub(crate) kitty_placements: Vec<KittyPlacement>,
     pub(crate) cursor_pos: Option<(u32, u32)>,
     cursor_masked: bool,
-    /// Stack of scroll clip infos set by the run loop before invoking draw
-    /// closures. The top entry is the active clip; nested raw-draw regions
-    /// push and pop without losing the outer clip.
     pub(crate) kitty_clip_info_stack: Vec<KittyClipInfo>,
-    /// Horizontal counterpart to `kitty_clip_info_stack`.
     pub(crate) kitty_horizontal_clip_stack: Vec<KittyHorizontalClipInfo>,
-    /// Per-row written span (issues #485/#486).
-    ///
-    /// Invariant: every cell of row `y` outside `touched[y - area.y]` equals
-    /// [`Buffer::fill_cell`], the blank cell of the last reset. Every
-    /// mutating `Buffer` method widens the span of the columns it may have
-    /// changed; code that writes [`Buffer::content`] directly must call
-    /// [`Buffer::mark_touched_rect`]. Length equals `area.height`.
     pub(crate) touched: Vec<RowSpan>,
-    /// Background of the blank fill cell written by the last reset (`None`
-    /// after [`Buffer::reset`], `Some(bg)` after [`Buffer::reset_with_bg`]).
     pub(crate) fill_bg: Option<crate::style::Color>,
 }
 
-/// Half-open column span `[lo, hi)`, relative to `area.x`, of a row's cells
-/// that may differ from the buffer's fill cell.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct RowSpan {
     pub(crate) lo: u32,
@@ -575,26 +431,22 @@ pub(crate) struct RowSpan {
 }
 
 impl RowSpan {
-    /// The empty span: no cell differs from the fill.
     pub(crate) const EMPTY: Self = Self {
         lo: u32::MAX,
         hi: 0,
     };
 
-    /// Whether the span covers no column.
     #[inline]
     pub(crate) fn is_empty(self) -> bool {
         self.lo >= self.hi
     }
 
-    /// Smallest span covering both `self` and `[lo, hi)`.
     #[inline]
     pub(crate) fn widen(&mut self, lo: u32, hi: u32) {
         self.lo = self.lo.min(lo);
         self.hi = self.hi.max(hi);
     }
 
-    /// Smallest span covering both spans.
     #[inline]
     pub(crate) fn union(self, other: Self) -> Self {
         Self {
@@ -651,27 +503,24 @@ fn trim_excess_capacity<T>(values: &mut Vec<T>) {
 }
 
 impl Buffer {
-    /// Validate rectangle edges and allocation budgets without allocating.
-    ///
-    /// Terminal backends should call this before constructing a current/previous
-    /// buffer pair so invalid geometry is rejected before either allocation.
+    #[doc = " Validate rectangle edges and allocation budgets without allocating."]
     pub fn validate_area(area: Rect) -> Result<(), BufferError> {
         checked_buffer_dimensions(area).map(|_| ())
     }
 
-    /// Create a buffer filled with blank cells covering `area`.
-    ///
-    /// # Panics
-    ///
-    /// Panics deterministically when `area` has unrepresentable edges, exceeds
-    /// [`MAX_BUFFER_CELLS`], or the bounded allocation fails. Use
-    /// [`Buffer::try_empty`] for geometry originating outside the process.
+    #[doc = " Create a buffer filled with blank cells covering `area`."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics deterministically when `area` has unrepresentable edges, exceeds"]
+    #[doc = " [`MAX_BUFFER_CELLS`], or the bounded allocation fails. Use"]
+    #[doc = " [`Buffer::try_empty`] for geometry originating outside the process."]
     pub fn empty(area: Rect) -> Self {
         Self::try_empty(area)
             .unwrap_or_else(|error| panic!("Buffer::empty({area:?}) failed: {error}"))
     }
 
-    /// Try to create a blank buffer without risking an oversized allocation.
+    #[doc = " Try to create a blank buffer without risking an oversized allocation."]
     pub fn try_empty(area: Rect) -> Result<Self, BufferError> {
         let (size, height) = checked_buffer_dimensions(area)?;
         Ok(Self {
@@ -690,8 +539,6 @@ impl Buffer {
         })
     }
 
-    /// The blank cell every untouched cell holds: a space with default style
-    /// and the background of the last reset.
     #[inline]
     pub(crate) fn fill_cell(&self) -> Cell {
         let mut cell = Cell::default();
@@ -699,10 +546,6 @@ impl Buffer {
         cell
     }
 
-    /// Widen row `y`'s written span by the absolute columns `[x_lo, x_hi)`.
-    ///
-    /// Coordinates outside the area are clamped; rows outside the area are
-    /// ignored.
     #[inline]
     pub(crate) fn touch_cols(&mut self, y: u32, x_lo: u32, x_hi: u32) {
         if y < self.area.y {
@@ -719,14 +562,7 @@ impl Buffer {
         }
     }
 
-    /// Record that the cells of `rect` may have been written directly.
-    ///
-    /// Every `Buffer` method that mutates cells already does this. Code that
-    /// writes [`Buffer::content`] directly (for example a `draw` callback
-    /// indexing the cell vector) must call this for the region it changed:
-    /// `reset` only re-blanks touched cells and the terminal flush skips rows
-    /// that were not touched in either frame. The region is clamped to the
-    /// buffer area.
+    #[doc = " Record that the cells of `rect` may have been written directly."]
     pub fn mark_touched_rect(&mut self, rect: Rect) {
         let Some(rect) = self.area.intersection(rect) else {
             return;
@@ -736,16 +572,6 @@ impl Buffer {
         }
     }
 
-    /// Paint every cell of `rect` as a blank space in `style` (#493).
-    ///
-    /// Produces exactly the cells of writing `" "` with `style` to each cell
-    /// of `rect` in row-major order through [`Buffer::set_string`]: writes
-    /// are restricted to the area and the active clip, a cell that holds a
-    /// one-byte symbol is replaced directly (in bulk runs), and any other
-    /// cell (a wide leading cell, a continuation, a combined cluster) goes
-    /// through the general write so a grapheme straddling the rect edge is
-    /// cleared as a unit, or left alone when clearing it would cross the
-    /// clip.
     pub(crate) fn fill_rect(&mut self, rect: Rect, style: Style) {
         let clip = self.effective_clip().copied();
         let Some(mut region) = self.area.intersection(rect) else {
@@ -774,7 +600,6 @@ impl Buffer {
                     if cell.symbol.len() != 1 {
                         break;
                     }
-                    // One-byte symbols are inline: overwrite in place.
                     cell.symbol.clone_from(&blank.symbol);
                     cell.style = style;
                     cell.hyperlink = None;
@@ -798,8 +623,6 @@ impl Buffer {
         }
     }
 
-    /// Return a description of the first cell that breaks the written-span
-    /// invariant, or `None` when every untouched cell equals the fill cell.
     #[cfg(any(test, debug_assertions))]
     pub(crate) fn fill_invariant_violation(&self) -> Option<String> {
         let width = self.area.width as usize;
@@ -826,7 +649,6 @@ impl Buffer {
         None
     }
 
-    /// Push a scroll clip info frame.
     pub(crate) fn push_kitty_clip(&mut self, info: KittyClipInfo) {
         self.kitty_clip_info_stack.push(info);
     }
@@ -836,20 +658,14 @@ impl Buffer {
         self.kitty_clip_info_stack.pop()
     }
 
-    /// Peek the currently active scroll clip info, if any.
     pub(crate) fn current_kitty_clip(&self) -> Option<&KittyClipInfo> {
         self.kitty_clip_info_stack.last()
     }
 
-    /// Push horizontal crop metadata for a raw draw callback.
     pub(crate) fn push_kitty_horizontal_clip(&mut self, info: KittyHorizontalClipInfo) {
         self.kitty_horizontal_clip_stack.push(info);
     }
 
-    /// Restore the previous horizontal crop metadata.
-    ///
-    /// The frame kernel restores the stack by truncating to a saved depth
-    /// (see `invoke_deferred_draw`); only tests pop single entries.
     #[cfg(test)]
     pub(crate) fn pop_kitty_horizontal_clip(&mut self) -> Option<KittyHorizontalClipInfo> {
         self.kitty_horizontal_clip_stack.pop()
@@ -871,23 +687,12 @@ impl Buffer {
         self.cursor_masked = masked;
     }
 
-    /// Return the requested caret position in buffer coordinates.
-    ///
-    /// Returns `None` when the frame has no visible caret. Browser backends can
-    /// use this position to anchor an IME input element. Resetting the buffer
-    /// clears the position; reading it does not change cursor visibility.
-    /// The frame runtime also withholds the position while a focus request
-    /// awaits the next UI declaration, so backends cannot reuse stale privacy.
+    #[doc = " Return the requested caret position in buffer coordinates."]
     pub fn cursor_position(&self) -> Option<(u32, u32)> {
         self.cursor_pos
     }
 
-    /// Whether the visible caret belongs to a masked text input.
-    ///
-    /// Browser backends must suppress plaintext IME preedit for this caret.
-    /// The flag comes from the widget's explicit privacy state, not rendered
-    /// glyphs or styling. Returns `false` without a visible caret; buffer resets
-    /// clear both the position and privacy flag.
+    #[doc = " Whether the visible caret belongs to a masked text input."]
     pub fn cursor_is_masked(&self) -> bool {
         self.cursor_pos.is_some() && self.cursor_masked
     }
@@ -897,7 +702,6 @@ impl Buffer {
         self.cursor_position()
     }
 
-    /// Whether an uncroppable media payload fits wholly in the active region.
     #[cfg_attr(
         not(feature = "crossterm"),
         expect(
@@ -936,10 +740,7 @@ impl Buffer {
         )
     }
 
-    /// Store a raw escape sequence to be written at position `(x, y)` during flush.
-    ///
-    /// Used for Sixel images and other passthrough sequences.
-    /// Respects the clip stack: sequences fully outside the current clip are skipped.
+    #[doc = " Store a raw escape sequence to be written at position `(x, y)` during flush."]
     pub fn raw_sequence(&mut self, x: u32, y: u32, seq: String) {
         if let Some(clip) = self.effective_clip()
             && (x >= clip.right() || y >= clip.bottom())
@@ -949,17 +750,9 @@ impl Buffer {
         self.raw_sequences.push((x, y, seq));
     }
 
-    /// Store a structured Kitty graphics protocol placement.
-    ///
-    /// Unlike `raw_sequence`, Kitty placements are managed with image IDs,
-    /// compression, and placement lifecycle by the terminal flush code.
-    /// Scroll crop info is automatically applied from the top of the
-    /// `kitty_clip_info_stack` (set via [`Buffer::push_kitty_clip`]).
     pub(crate) fn kitty_place(&mut self, mut p: KittyPlacement) {
-        // Issue #491: the terminal links its image passes only through here.
         #[cfg(feature = "crossterm")]
         crate::terminal::enable_graphics_passes();
-        // Apply clip check
         if let Some(clip) = self.effective_clip()
             && (p.x >= clip.right()
                 || p.y >= clip.bottom()
@@ -975,7 +768,6 @@ impl Buffer {
             return;
         }
 
-        // Apply scroll crop info if any frame is active
         if let Some(info) = self.current_kitty_clip() {
             let top_clip_rows = info.top_clip_rows;
             let original_height = info.original_height;
@@ -994,16 +786,6 @@ impl Buffer {
         self.kitty_placements.push(p);
     }
 
-    /// Store a non-Kitty pixel-graphic placement (Sixel or iTerm2 OSC 1337)
-    /// with its per-cell damage footprint.
-    ///
-    /// Respects the clip stack the same way [`Buffer::kitty_place`] does:
-    /// placements wholly outside the active clip are dropped. The footprint
-    /// `cells` are recorded as-supplied; the flush layer flips covered cells to
-    /// [`SprixelCell::Annihilated`] when a text write overwrites graphic ink so
-    /// only dirtied graphics are re-emitted (issue #265).
-    ///
-    /// Callers (`sixel_image` / `iterm_image*`) are `crossterm`-gated.
     #[cfg_attr(
         not(feature = "crossterm"),
         expect(
@@ -1012,7 +794,6 @@ impl Buffer {
         )
     )]
     pub(crate) fn sprixel_place(&mut self, p: SprixelPlacement) {
-        // Issue #491: see `kitty_place`.
         #[cfg(feature = "crossterm")]
         crate::terminal::enable_graphics_passes();
         if let Some(clip) = self.effective_clip()
@@ -1026,11 +807,7 @@ impl Buffer {
         self.sprixels.push(p);
     }
 
-    /// Push a clipping rectangle onto the clip stack.
-    ///
-    /// Subsequent writes are restricted to the intersection of all active clip
-    /// regions. Nested calls intersect with the current clip, so the effective
-    /// clip can only shrink, never grow.
+    #[doc = " Push a clipping rectangle onto the clip stack."]
     pub fn push_clip(&mut self, rect: Rect) {
         let effective = if let Some(current) = self.clip_stack.last() {
             intersect_rects(*current, rect)
@@ -1040,10 +817,7 @@ impl Buffer {
         self.clip_stack.push(effective);
     }
 
-    /// Pop the most recently pushed clipping rectangle.
-    ///
-    /// After this call, writes are clipped to the previous region (or
-    /// unclipped if the stack is now empty).
+    #[doc = " Pop the most recently pushed clipping rectangle."]
     pub fn pop_clip(&mut self) {
         self.clip_stack.pop();
     }
@@ -1057,20 +831,17 @@ impl Buffer {
         ((y - self.area.y) * self.area.width + (x - self.area.x)) as usize
     }
 
-    /// Returns `true` if `(x, y)` is within the buffer's area.
+    #[doc = " Returns `true` if `(x, y)` is within the buffer's area."]
     #[inline]
     pub fn in_bounds(&self, x: u32, y: u32) -> bool {
         x >= self.area.x && x < self.area.right() && y >= self.area.y && y < self.area.bottom()
     }
 
-    /// Return a reference to the cell at `(x, y)`.
-    ///
-    /// Use [`Buffer::try_get`] when the coordinates may come from untrusted
-    /// input.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `(x, y)` is outside the buffer area.
+    #[doc = " Return a reference to the cell at `(x, y)`."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics if `(x, y)` is outside the buffer area."]
     #[inline]
     pub fn get(&self, x: u32, y: u32) -> &Cell {
         assert!(
@@ -1081,14 +852,11 @@ impl Buffer {
         &self.content[self.index_of(x, y)]
     }
 
-    /// Return a mutable reference to the cell at `(x, y)`.
-    ///
-    /// Use [`Buffer::try_get_mut`] when the coordinates may come from
-    /// untrusted input.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `(x, y)` is outside the buffer area.
+    #[doc = " Return a mutable reference to the cell at `(x, y)`."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics if `(x, y)` is outside the buffer area."]
     #[inline]
     pub fn get_mut(&mut self, x: u32, y: u32) -> &mut Cell {
         assert!(
@@ -1101,11 +869,7 @@ impl Buffer {
         &mut self.content[idx]
     }
 
-    /// Return a reference to the cell at `(x, y)`, or `None` if out of bounds.
-    ///
-    /// Non-panicking counterpart to [`Buffer::get`]. Prefer this inside
-    /// `draw()` closures when coordinates are computed from mouse input,
-    /// scroll offsets, or other sources that could land outside the buffer.
+    #[doc = " Return a reference to the cell at `(x, y)`, or `None` if out of bounds."]
     #[inline]
     pub fn try_get(&self, x: u32, y: u32) -> Option<&Cell> {
         if self.in_bounds(x, y) {
@@ -1115,10 +879,8 @@ impl Buffer {
         }
     }
 
-    /// Return a mutable reference to the cell at `(x, y)`, or `None` if out
-    /// of bounds.
-    ///
-    /// Non-panicking counterpart to [`Buffer::get_mut`].
+    #[doc = " Return a mutable reference to the cell at `(x, y)`, or `None` if out"]
+    #[doc = " of bounds."]
     #[inline]
     pub fn try_get_mut(&mut self, x: u32, y: u32) -> Option<&mut Cell> {
         if self.in_bounds(x, y) {
@@ -1130,32 +892,17 @@ impl Buffer {
         }
     }
 
-    /// Write a string into the buffer starting at `(x, y)`.
-    ///
-    /// Respects cell boundaries and Unicode character widths. Wide characters
-    /// (e.g., CJK) occupy two columns; the trailing cell is blanked. Writes
-    /// that fall outside the current clip region are skipped but still advance
-    /// the cursor position.
+    #[doc = " Write a string into the buffer starting at `(x, y)`."]
     pub fn set_string(&mut self, x: u32, y: u32, s: &str, style: Style) {
         self.set_string_inner(x, y, s, style, None);
     }
 
-    /// Write a hyperlinked string into the buffer starting at `(x, y)`.
-    ///
-    /// Like [`Buffer::set_string`] but attaches an OSC 8 hyperlink URL to each
-    /// cell. The terminal renders these cells as clickable links.
+    #[doc = " Write a hyperlinked string into the buffer starting at `(x, y)`."]
     pub fn set_string_linked(&mut self, x: u32, y: u32, s: &str, style: Style, url: &str) {
         let link = sanitize_osc8_url(url).map(compact_str::CompactString::new);
         self.set_string_inner(x, y, s, style, link.as_ref());
     }
 
-    /// Shared implementation for [`Self::set_string`] and
-    /// [`Self::set_string_linked`].
-    ///
-    /// `link` is `Some` only for the OSC 8 path; both paths share clip,
-    /// wide-char, and zero-width grapheme handling. Keeping a single
-    /// implementation prevents the two call sites from drifting on edge cases
-    /// (e.g., `MAX_CELL_SYMBOL_BYTES` checks, wide-char blanking).
     fn set_string_inner(
         &mut self,
         x: u32,
@@ -1168,20 +915,10 @@ impl Buffer {
             return;
         }
         let clip = self.effective_clip().copied();
-        // Printable ASCII: every byte is one width-1 grapheme that needs no
-        // sanitization and no bidi reordering, so skip segmentation entirely.
         if is_printable_ascii(s) {
             self.set_printable_ascii(x, y, s, style, link, clip);
             return;
         }
-        // Bidi (UAX #9) reorder: convert this logical-order line into visual
-        // (display) order before the positional cell-write loop below. The
-        // loop is purely left-to-right by column, so RTL runs must be
-        // reordered *here* or they render mirrored. `needs_bidi_reorder`
-        // gates the work so pure-LTR input neither allocates nor calls into
-        // `unicode-bidi` — its output is byte-identical to skipping this
-        // block entirely. Width/clip/zero-width/hyperlink handling below is
-        // order-independent and applies unchanged to the reordered glyphs.
         #[cfg(feature = "bidi")]
         let reordered;
         #[cfg(feature = "bidi")]
@@ -1191,11 +928,6 @@ impl Buffer {
         } else {
             s
         };
-        // Mostly-ASCII text with a few non-ASCII glyphs (table rules, list
-        // markers, dashes): write the standalone ASCII runs in bulk and only
-        // segment the stretches between them. A standalone byte is bounded by
-        // grapheme breaks on both sides (see `standalone_ascii`), so the
-        // stretches segment exactly as they would inside the whole string.
         let bytes = s.as_bytes();
         let mut x = x;
         let mut i = 0;
@@ -1221,9 +953,6 @@ impl Buffer {
         }
     }
 
-    /// The per-grapheme write loop of [`Self::set_string_inner`] for a
-    /// stretch of `s` that starts and ends on grapheme boundaries. Returns the
-    /// column after the last written grapheme.
     fn set_graphemes(
         &mut self,
         mut x: u32,
@@ -1233,9 +962,6 @@ impl Buffer {
         link: Option<&compact_str::CompactString>,
         clip: Option<Rect>,
     ) -> u32 {
-        // Every scalar printable ASCII or `standalone_scalar`: each one is its
-        // own grapheme, so skip the segmenter (box-drawing rules, markers,
-        // dashes, CJK).
         if s.chars()
             .all(|ch| ch.is_ascii_graphic() || ch == ' ' || standalone_scalar(ch))
         {
@@ -1256,7 +982,6 @@ impl Buffer {
         x
     }
 
-    /// Write one extended grapheme cluster at `x`; returns the next column.
     #[inline]
     fn set_one_grapheme(
         &mut self,
@@ -1290,8 +1015,6 @@ impl Buffer {
         x.saturating_add(width)
     }
 
-    /// Write a printable-ASCII string: one width-1 cell per byte, clipped to
-    /// the buffer area and the active clip once for the whole run.
     fn set_printable_ascii(
         &mut self,
         x: u32,
@@ -1317,7 +1040,6 @@ impl Buffer {
         }
         let (lo, hi) = (lo as u32, hi as u32);
         self.touch_cols(y, lo, hi);
-        // `write_ascii_cell` per byte, with the row index computed once.
         let base = self.index_of(lo, y);
         let first = (lo - x) as usize;
         for k in 0..(hi - lo) as usize {
@@ -1342,11 +1064,6 @@ impl Buffer {
         }
     }
 
-    /// Index of `(x, y)` when a width-1 grapheme written there replaces
-    /// exactly that one cell: the column is inside the area and clip and its
-    /// stored grapheme is one column wide (not a continuation, not a wide
-    /// leading cell). The general write path would then reset only this
-    /// cell, so callers may overwrite it in place.
     #[inline]
     fn narrow_cell_index(&self, x: u32, y: u32, clip: Option<Rect>) -> Option<usize> {
         if !self.ascii_cell_writable(x, y, clip) {
@@ -1357,7 +1074,6 @@ impl Buffer {
         (!old.is_empty() && stored_symbol_width(old) <= 1).then_some(idx)
     }
 
-    /// Whether a width-1 grapheme at `(x, y)` lies inside the area and clip.
     #[inline]
     fn ascii_cell_writable(&self, x: u32, y: u32, clip: Option<Rect>) -> bool {
         x >= self.area.x
@@ -1367,14 +1083,6 @@ impl Buffer {
             && clip.is_none_or(|clip| clip.contains(x, y))
     }
 
-    /// Write one printable-ASCII byte at an in-area, in-clip `(x, y)`.
-    ///
-    /// The caller has already widened the row's written span over `x`.
-    ///
-    /// A cell whose stored symbol is one byte is a width-1 grapheme with no
-    /// continuation, so it is overwritten directly. Anything else (a wide
-    /// leading cell, a continuation, a combined cluster) takes the general
-    /// path that clears the whole old grapheme.
     #[inline]
     fn write_ascii_cell(
         &mut self,
@@ -1404,9 +1112,6 @@ impl Buffer {
         }
     }
 
-    /// Write one already visually ordered grapheme and return its cell width.
-    ///
-    /// This is used by the styled bidi renderer after it remaps a whole line.
     pub(crate) fn set_grapheme_visual(
         &mut self,
         x: u32,
@@ -1421,10 +1126,6 @@ impl Buffer {
         self.set_grapheme_normalized(x, y, symbol, width, style, link, clip)
     }
 
-    /// Write a normalized symbol of display `width` and return the width.
-    ///
-    /// `symbol` must already be the output of [`normalize_cell_symbol`]; it
-    /// is stored without re-normalizing.
     #[expect(
         clippy::too_many_arguments,
         reason = "hot-path cell writer takes the already-split grapheme fields by value"
@@ -1494,8 +1195,6 @@ impl Buffer {
     }
 
     fn existing_grapheme_range(&self, x: u32, y: u32) -> (u32, u32) {
-        // Walk back over every continuation: a cluster can be wider than two
-        // columns (for example a wide base plus a spacing mark).
         let mut left = x;
         while self.content[self.index_of(left, y)].is_continuation() && left > self.area.x {
             left -= 1;
@@ -1534,19 +1233,13 @@ impl Buffer {
         }
     }
 
-    /// Write a single character at `(x, y)` with the given style.
-    ///
-    /// No-ops if `(x, y)` is out of bounds or outside the current clip region.
-    /// A zero-width suffix may also be written at the exclusive right edge to
-    /// extend the preceding grapheme, provided that entire grapheme is visible.
+    #[doc = " Write a single character at `(x, y)` with the given style."]
     pub fn set_char(&mut self, x: u32, y: u32, ch: char, style: Style) {
         let ch = sanitize_cell_char(ch);
         let clip = self.effective_clip().copied();
         let mut encoded = [0; 4];
         let symbol = ch.encode_utf8(&mut encoded);
         if ch.is_ascii() {
-            // `sanitize_cell_char` replaced every ASCII control, so this is a
-            // printable byte.
             if self.ascii_cell_writable(x, y, clip) {
                 self.touch_cols(y, x, x + 1);
                 self.write_ascii_cell(x, y, symbol, style, None, clip);
@@ -1554,8 +1247,6 @@ impl Buffer {
             return;
         }
         let width = char_display_width(ch) as u32;
-        // Narrow non-ASCII glyph (box drawing, most symbols) over a narrow
-        // cell: overwrite it in place like the ASCII path.
         if width == 1
             && let Some(idx) = self.narrow_cell_index(x, y, clip)
         {
@@ -1570,9 +1261,6 @@ impl Buffer {
         self.set_grapheme_normalized(x, y, symbol, width, style, None, clip);
     }
 
-    /// Write `ch` with `style` to `count` cells of row `y` from column `x`:
-    /// the cells of calling [`Buffer::set_char`] for `x..x + count` in order,
-    /// with the sanitize, width and clip work done once (border edges).
     pub(crate) fn set_char_row(&mut self, x: u32, y: u32, count: u32, ch: char, style: Style) {
         let ch = sanitize_cell_char(ch);
         let end = x.saturating_add(count);
@@ -1585,8 +1273,6 @@ impl Buffer {
         let clip = self.effective_clip().copied();
         let mut encoded = [0; 4];
         let symbol = compact_str::CompactString::new(ch.encode_utf8(&mut encoded));
-        // Outside the area or clip a narrow write is a no-op, so only the
-        // visible columns are visited.
         let mut lo = x.max(self.area.x);
         let mut hi = end.min(self.area.right());
         if y < self.area.y || y >= self.area.bottom() {
@@ -1604,8 +1290,6 @@ impl Buffer {
         }
     }
 
-    /// Column counterpart of [`Buffer::set_char_row`]: `ch` at `x` on rows
-    /// `y..y + count`, as [`Buffer::set_char`] would write them.
     pub(crate) fn set_char_column(&mut self, x: u32, y: u32, count: u32, ch: char, style: Style) {
         let ch = sanitize_cell_char(ch);
         let end = y.saturating_add(count);
@@ -1635,9 +1319,6 @@ impl Buffer {
         }
     }
 
-    /// The width-1, non-ASCII arm of [`Buffer::set_char`] for an in-area,
-    /// in-clip cell: overwrite a narrow cell in place, otherwise take the
-    /// general grapheme path.
     #[inline]
     fn set_narrow_symbol(
         &mut self,
@@ -1658,26 +1339,7 @@ impl Buffer {
         }
     }
 
-    /// Compute the diff between `self` (current) and `other` (previous).
-    ///
-    /// Returns `(x, y, cell)` tuples for every cell that changed. Useful for
-    /// custom backends or tests that need to inspect changed cells directly.
-    /// When areas, origins, or backing lengths differ, every representable cell
-    /// in `self` is returned as a bounded full redraw; callers are responsible
-    /// for clearing any previous-only area before applying those updates.
-    ///
-    /// # Allocation
-    ///
-    /// Allocates a new [`Vec`] on every call. For high-frequency use
-    /// (per-frame diffing in a render loop), prefer the internal
-    /// `flush_buffer_diff` path used by [`crate::run`], which streams updates
-    /// directly to the backend without an intermediate `Vec`. Calling
-    /// `diff()` on every frame in a 60 fps loop adds one heap allocation
-    /// (sized to the changed-cell count) per frame.
-    ///
-    /// # Benchmarks
-    ///
-    /// `benches/benchmarks.rs` exercises this path in `bench_buffer_diff`.
+    #[doc = " Compute the diff between `self` (current) and `other` (previous)."]
     pub fn diff<'a>(&'a self, other: &'a Buffer) -> Vec<(u32, u32, &'a Cell)> {
         let Some(expected) = usize::try_from(self.area.area_u64()).ok() else {
             return Vec::new();
@@ -1692,9 +1354,6 @@ impl Buffer {
             && other.content.len() == expected;
         let mut updates = Vec::new();
         if same_layout(self, other) {
-            // Rows that are identical by the written-span invariant (or by a
-            // direct slice compare) contribute nothing; scan only the
-            // columns that differ.
             let width = self.area.width as usize;
             for row in 0..self.area.height as usize {
                 let Some((lo, hi)) = row_diff_range(self, other, row) else {
@@ -1725,22 +1384,16 @@ impl Buffer {
         updates
     }
 
-    /// Reset every cell to a blank space with default style, and clear the clip stack.
+    #[doc = " Reset every cell to a blank space with default style, and clear the clip stack."]
     pub fn reset(&mut self) {
         self.reset_to(None, true);
     }
 
-    /// Reset every cell and apply a background color to all cells.
+    #[doc = " Reset every cell and apply a background color to all cells."]
     pub fn reset_with_bg(&mut self, bg: crate::style::Color) {
         self.reset_to(Some(bg), true);
     }
 
-    /// Shared body of [`Self::reset`], [`Self::reset_with_bg`] and resize.
-    ///
-    /// When the fill is unchanged and the cell layout is intact, only the
-    /// written spans are re-blanked: by the span invariant every other cell
-    /// already equals the fill (#485). A fill change, a resize
-    /// (`spans_trusted == false`) or a length mismatch refills everything.
     fn reset_to(&mut self, bg: Option<crate::style::Color>, spans_trusted: bool) {
         let width = self.area.width as usize;
         let height = self.area.height as usize;
@@ -1783,23 +1436,20 @@ impl Buffer {
         self.kitty_horizontal_clip_stack.clear();
     }
 
-    /// Resize the buffer to fit a new area, resetting all cells.
-    ///
-    /// If the new area is larger, new cells are initialized to blank. All
-    /// existing content is discarded.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the cell storage for `area` cannot be allocated. Use
-    /// [`Buffer::try_resize`] to handle that case.
+    #[doc = " Resize the buffer to fit a new area, resetting all cells."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics if the cell storage for `area` cannot be allocated. Use"]
+    #[doc = " [`Buffer::try_resize`] to handle that case."]
     pub fn resize(&mut self, area: Rect) {
         self.try_resize(area)
             .unwrap_or_else(|error| panic!("Buffer::resize({area:?}) failed: {error}"));
     }
 
-    /// Try to resize and reset the buffer after validating geometry and budget.
-    /// Capacity is retained across ordinary resizes, but a downsize below one
-    /// quarter of the high-water capacity requests a shrink to 2x headroom.
+    #[doc = " Try to resize and reset the buffer after validating geometry and budget."]
+    #[doc = " Capacity is retained across ordinary resizes, but a downsize below one"]
+    #[doc = " quarter of the high-water capacity requests a shrink to 2x headroom."]
     pub fn try_resize(&mut self, area: Rect) -> Result<(), BufferError> {
         let (size, height) = checked_buffer_dimensions(area)?;
         self.content
@@ -1811,75 +1461,14 @@ impl Buffer {
 
         self.area = area;
         self.content.resize(size, Cell::default());
-        // The cell vector was re-laid out: refill everything and size the
-        // written spans to the new height.
         self.reset_to(None, false);
-        // A sustained downsize should not retain a pathological high-water
-        // allocation forever. Keep up to 2x headroom once capacity exceeds 4x
-        // the active length, avoiding churn around ordinary terminal resizes.
         trim_excess_capacity(&mut self.content);
         trim_excess_capacity(&mut self.touched);
         Ok(())
     }
 
-    /// Serialize the buffer into a stable, styled-snapshot format suitable for
-    /// snapshot testing (e.g. with `insta::assert_snapshot!`).
-    ///
-    /// # Format
-    ///
-    /// One line per buffer row, joined with `\n`. Within a row, runs of cells
-    /// that share an identical [`Style`] are grouped. The default style (no
-    /// foreground, no background, no modifiers) emits **unannotated** text —
-    /// no `[...]` markers. Any non-default run is wrapped:
-    ///
-    /// ```text
-    /// [fg=...,bg=...,mods]"text"[/]
-    /// ```
-    ///
-    /// Trailing whitespace per row is preserved in the styled segment but
-    /// trailing default-style spaces at the end of a row are emitted verbatim
-    /// (they are visually invisible in diffs). Empty cells render as a single
-    /// space. The terminating `[/]` marker only appears when a styled run is
-    /// in effect at the end of a row.
-    ///
-    /// # Color formatting
-    ///
-    /// Named palette colors use short lowercase codes:
-    /// `reset`, `black`, `red`, `green`, `yellow`, `blue`, `magenta`, `cyan`,
-    /// `white`, `dark_gray`, `light_red`, `light_green`, `light_yellow`,
-    /// `light_blue`, `light_magenta`, `light_cyan`, `light_white`. RGB colors
-    /// emit `#rrggbb`. Indexed palette colors emit `idx<N>` (decimal).
-    ///
-    /// # Modifier formatting
-    ///
-    /// Modifiers are emitted as comma-separated lowercase tokens in a fixed
-    /// canonical order: `bold`, `dim`, `italic`, `underline`, `reversed`,
-    /// `strikethrough`. Order is independent of the bit pattern, so two
-    /// equivalent `Modifiers` values always serialize identically.
-    ///
-    /// # Stability
-    ///
-    /// The output format is stable across patch and minor versions of SLT.
-    /// Names use a hand-rolled formatter (not `Debug`) so derives changing
-    /// upstream cannot accidentally break locked snapshots. A breaking change
-    /// to the format would be reserved for a major version bump.
-    ///
-    /// # Determinism
-    ///
-    /// Identical input buffers always produce byte-equal output. This is a
-    /// hard requirement — snapshot tests rely on it.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::{Buffer, Color, Rect, Style};
-    ///
-    /// let mut buf = Buffer::empty(Rect::new(0, 0, 5, 1));
-    /// buf.set_string(0, 0, "ab", Style::new().fg(Color::Red).bold());
-    /// buf.set_string(2, 0, "cd", Style::new());
-    /// let snap = buf.snapshot_format();
-    /// assert!(snap.starts_with("[fg=red,bold]\"ab\"[/]cd"));
-    /// ```
+    #[doc = " Serialize the buffer into a stable, styled-snapshot format suitable for"]
+    #[doc = " snapshot testing (e.g. with `insta::assert_snapshot!`)."]
     pub fn snapshot_format(&self) -> String {
         let mut out = String::new();
         let width = self.area.width;
@@ -1893,14 +1482,12 @@ impl Buffer {
                 out.push('\n');
             }
 
-            // Walk the row, grouping consecutive cells by Style.
             let mut current_style: Option<Style> = None;
             let mut run_text = String::new();
 
             for x in self.area.x..self.area.right() {
                 let cell = self.get(x, y);
                 let style = cell.style;
-                // Empty cell symbol → single space (e.g. trailing wide-char cell).
                 let sym: &str = if cell.symbol.is_empty() {
                     " "
                 } else {
@@ -1931,12 +1518,6 @@ impl Buffer {
     }
 }
 
-/// Flush a single style-run into the snapshot output.
-///
-/// Default style → unannotated raw text (no markers, escape only embedded `"`).
-/// Non-default style → `[fg=...,bg=...,mods]"text"[/]` form. Embedded `"` and
-/// `\` characters in cell symbols are escaped so the snapshot remains
-/// unambiguous.
 fn flush_run(out: &mut String, style: Style, text: &str) {
     if style == Style::default() {
         out.push_str(text);
@@ -1958,7 +1539,6 @@ fn flush_run(out: &mut String, style: Style, text: &str) {
         first = false;
     }
     let mods = style.modifiers;
-    // Canonical order: bold, dim, italic, underline, reversed, strikethrough.
     let pairs: [(crate::style::Modifiers, &str); 6] = [
         (crate::style::Modifiers::BOLD, "bold"),
         (crate::style::Modifiers::DIM, "dim"),
@@ -1989,10 +1569,6 @@ fn flush_run(out: &mut String, style: Style, text: &str) {
     out.push_str("[/]");
 }
 
-/// Format a [`crate::style::Color`] using the stable snapshot vocabulary.
-///
-/// Hand-rolled instead of `Debug` so upstream derive changes can't silently
-/// break snapshot stability.
 fn write_color(out: &mut String, color: crate::style::Color) {
     use crate::style::Color;
     match color {
@@ -2024,41 +1600,17 @@ fn write_color(out: &mut String, color: crate::style::Color) {
     }
 }
 
-/// Maximum byte length for OSC 8 hyperlink URLs.
-///
-/// Longer than any legitimate URL and enough to prevent DoS via
-/// balloon-sized hyperlinks. Shared by [`is_valid_osc8_url`] and
-/// [`sanitize_osc8_url`] so both gates agree on acceptance.
+#[doc = " Maximum byte length for OSC 8 hyperlink URLs."]
 pub const MAX_OSC8_URL_BYTES: usize = 2048;
 
-/// Returns `true` if `url` is safe to emit as an OSC 8 hyperlink payload.
-///
-/// Equivalent to `sanitize_osc8_url(url).is_some()` but avoids the `String`
-/// allocation when callers only need a boolean validity check (e.g.,
-/// defense-in-depth validation of a public `Cell::hyperlink` field on the
-/// flush path).
 #[inline]
 pub(crate) fn is_valid_osc8_url(url: &str) -> bool {
     if url.is_empty() || url.len() > MAX_OSC8_URL_BYTES {
         return false;
     }
-    // Reject all C0 controls (incl. BEL 0x07, ESC 0x1b), DEL 0x7f, and
-    // anything below 0x20. ESC enables the ST (ESC \) terminator trick;
-    // BEL is the legacy OSC terminator. Either would let an
-    // attacker-controlled URL prematurely close the OSC 8 sequence and
-    // inject arbitrary follow-up commands (e.g., OSC 52 clipboard writes).
     url.bytes().all(|b| b >= 0x20 && b != 0x7f)
 }
 
-/// Validate an OSC 8 hyperlink URL, returning `Some(url)` if safe to emit.
-///
-/// Rejects URLs containing control bytes, the BEL terminator, or an
-/// embedded ST (`ESC \`). Those would let an attacker-controlled URL
-/// prematurely close the OSC 8 sequence and inject arbitrary follow-up
-/// commands (e.g., OSC 52 clipboard writes). Also caps length at
-/// [`MAX_OSC8_URL_BYTES`] (2048).
-///
-/// For boolean validation (no allocation), use [`is_valid_osc8_url`].
 pub(crate) fn sanitize_osc8_url(url: &str) -> Option<String> {
     if is_valid_osc8_url(url) {
         Some(url.to_string())
@@ -2067,8 +1619,6 @@ pub(crate) fn sanitize_osc8_url(url: &str) -> Option<String> {
     }
 }
 
-/// Whether `a` and `b` cover the same area with complete cell vectors and
-/// written spans, so per-row span comparisons between them are valid.
 #[inline]
 pub(crate) fn same_layout(a: &Buffer, b: &Buffer) -> bool {
     let cells = a.area.area_u64();
@@ -2079,15 +1629,6 @@ pub(crate) fn same_layout(a: &Buffer, b: &Buffer) -> bool {
         && b.touched.len() == b.area.height as usize
 }
 
-/// Column offsets `[lo, hi)` (relative to `area.x`) of row `row` that
-/// contain every cell differing between `current` and `previous`, or `None`
-/// when the row is identical (#486).
-///
-/// Requires [`same_layout`]. When both buffers were reset to the same fill,
-/// only the union of their written spans can differ (outside it both hold
-/// the fill cell), so an untouched row costs O(1). Otherwise the whole row
-/// is compared. The returned range is trimmed to the first and last
-/// differing cell, so callers scan each changed row once.
 #[inline]
 pub(crate) fn row_diff_range(
     current: &Buffer,
@@ -2116,17 +1657,6 @@ pub(crate) fn row_diff_range(
     Some((lo + first, lo + last + 1))
 }
 
-/// Whether `bytes[i]` is a printable-ASCII byte that forms its own extended
-/// grapheme cluster, with a break before and after it.
-///
-/// Under UAX #29 two ASCII code points never join except CR LF, and no ASCII
-/// code point is Prepend, Extend, ZWJ, SpacingMark or a regional indicator.
-/// So a printable byte is standalone when its neighbors are ASCII (or the
-/// string ends): a non-ASCII predecessor could be Prepend (GB9b) and a
-/// non-ASCII successor could be Extend/ZWJ/SpacingMark (GB9, GB9a). A run
-/// break between two standalone bytes also resets the regional-indicator and
-/// emoji-ZWJ state (GB11-GB13), so a stretch between standalone bytes
-/// segments the same on its own as inside the whole string.
 #[inline]
 fn standalone_ascii(bytes: &[u8], i: usize) -> bool {
     is_printable_ascii_byte(bytes[i])
@@ -2134,11 +1664,6 @@ fn standalone_ascii(bytes: &[u8], i: usize) -> bool {
         && bytes.get(i + 1).is_none_or(u8::is_ascii)
 }
 
-/// Overwrite every cell of `cells` with `blank` (a space with no hyperlink).
-///
-/// Field-wise assignment: equivalent to `*cell = blank.clone()` but lets the
-/// inline one-byte symbol overwrite in place, which measures faster than
-/// `slice::fill` on the 64-byte `Cell`.
 #[inline]
 fn blank_cells(cells: &mut [Cell], blank: &Cell) {
     debug_assert!(blank.hyperlink.is_none());
@@ -2149,8 +1674,6 @@ fn blank_cells(cells: &mut [Cell], blank: &Cell) {
     }
 }
 
-/// [`display_width`] of a symbol that is already normalized, measuring the
-/// one-byte and one-scalar forms without the string width walk.
 #[inline]
 fn normalized_symbol_width(symbol: &str) -> u32 {
     if symbol.len() == 1 {
@@ -2163,11 +1686,6 @@ fn normalized_symbol_width(symbol: &str) -> u32 {
     display_width(symbol) as u32
 }
 
-/// Display width of a stored cell symbol after defensive normalization.
-///
-/// Setter-written symbols are already normalized, so the common one-byte and
-/// one-scalar cases are measured directly. `Cell::symbol` is a public field,
-/// so anything longer is re-normalized before measuring.
 #[inline]
 fn stored_symbol_width(symbol: &str) -> u32 {
     if symbol.len() == 1 {
@@ -2246,8 +1764,6 @@ mod tests {
     #[test]
     fn set_string_replaces_control_chars_with_replacement() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
-        // ESC must never land in a cell — a flushed ESC would let the
-        // string escape its cell and execute as a real terminal command.
         buf.set_string(0, 0, "a\x1bbc", Style::new());
         assert_eq!(buf.get(0, 0).symbol, "a");
         assert_eq!(buf.get(1, 0).symbol, "\u{FFFD}");
@@ -2259,9 +1775,6 @@ mod tests {
     fn zero_width_combining_does_not_append_control_bytes() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         buf.set_char(0, 0, 'a', Style::new());
-        // BEL is zero-width per unicode_width; the pre-fix code would have
-        // pushed it onto cell(0,0).symbol. After sanitize_cell_char it is
-        // replaced with U+FFFD and then appended (width 1, still fits).
         buf.set_string(1, 0, "\x07", Style::new());
         let symbol = buf.get(1, 0).symbol.as_str();
         assert!(!symbol.contains('\x07'), "BEL leaked into cell symbol");
@@ -2271,9 +1784,6 @@ mod tests {
     fn set_string_caps_combining_overflow() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 2, 1));
         buf.set_char(0, 0, 'a', Style::new());
-        // 200 copies of an ASCII-printable zero-width-ish char would bypass
-        // the byte cap. Use a legitimate zero-width combining character —
-        // U+0301 (combining acute accent) — and confirm the cap kicks in.
         let combining: String = "\u{0301}".repeat(200);
         buf.set_string(1, 0, &combining, Style::new());
         assert!(
@@ -2286,20 +1796,14 @@ mod tests {
     fn sanitize_osc8_url_rejects_control_chars_and_esc() {
         assert!(sanitize_osc8_url("https://example.com").is_some());
         assert!(sanitize_osc8_url("https://example.com?q=1&r=2").is_some());
-        // BEL — terminates OSC, would let follow-up text be interpreted.
         assert!(sanitize_osc8_url("https://example.com\x07attack").is_none());
-        // ESC — can open ST (ESC \) or another OSC.
         assert!(sanitize_osc8_url("https://example.com\x1b]52;c;hi\x1b\\").is_none());
-        // Empty / oversize.
         assert!(sanitize_osc8_url("").is_none());
         assert!(sanitize_osc8_url(&"a".repeat(2049)).is_none());
     }
 
     #[test]
     fn is_valid_osc8_url_matches_sanitize() {
-        // is_valid_osc8_url must agree with sanitize_osc8_url on every input.
-        // If the two ever drift, the OSC 8 flush path either rejects
-        // legitimate URLs (silent) or admits dangerous ones (security).
         let oversize = "x".repeat(2049);
         let cases: &[&str] = &[
             "https://example.com",
@@ -2323,8 +1827,6 @@ mod tests {
 
     #[test]
     fn set_string_inner_parity_no_link() {
-        // set_string and set_string_linked with an invalid URL must produce
-        // identical buffer state (link rejected → None).
         let area = Rect::new(0, 0, 20, 1);
         let mut buf_a = Buffer::empty(area);
         let mut buf_b = Buffer::empty(area);
@@ -2347,7 +1849,6 @@ mod tests {
 
     #[test]
     fn set_string_linked_attaches_hyperlink_to_wide_char_pair() {
-        // Wide chars span two cells; both must carry the same hyperlink.
         let area = Rect::new(0, 0, 4, 1);
         let mut buf = Buffer::empty(area);
         buf.set_string_linked(0, 0, "世", Style::new(), "https://example.com");
@@ -2385,12 +1886,9 @@ mod tests {
         buf.push_kitty_clip(outer);
         assert_eq!(buf.current_kitty_clip(), Some(&outer));
 
-        // Nested region pushes its own frame.
         buf.push_kitty_clip(inner);
         assert_eq!(buf.current_kitty_clip(), Some(&inner));
 
-        // After inner pops, outer MUST still be active — the bug this
-        // refactor fixes is exactly that the outer was previously clobbered.
         let popped_inner = buf.pop_kitty_clip();
         assert_eq!(popped_inner, Some(inner));
         assert_eq!(buf.current_kitty_clip(), Some(&outer));
@@ -2425,10 +1923,7 @@ mod tests {
     #[test]
     fn kitty_horizontal_clip_crops_source_pixels_to_visible_columns() {
         let rgba = Arc::new(vec![
-            255, 0, 0, 255, // red
-            0, 255, 0, 255, // green
-            0, 0, 255, 255, // blue
-            255, 255, 255, 255, // white
+            255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255,
         ]);
         let placement = KittyPlacement {
             content_hash: hash_rgba(&rgba),
@@ -2455,13 +1950,10 @@ mod tests {
         assert!(buf.pop_kitty_horizontal_clip().is_some());
     }
 
-    // ---- snapshot_format tests (#231) -------------------------------------
-
     #[test]
     fn snapshot_format_default_style_unannotated() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 5, 1));
         buf.set_string(0, 0, "abc", Style::new());
-        // Two trailing default cells render as raw spaces.
         assert_eq!(buf.snapshot_format(), "abc  ");
     }
 
@@ -2479,7 +1971,6 @@ mod tests {
     fn snapshot_format_modifier_transitions() {
         let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
         buf.set_string(0, 0, "ab", Style::new().bold());
-        // gap with default style
         buf.set_string(2, 0, "cd", Style::new());
         buf.set_string(4, 0, "ef", Style::new().bold());
         let snap = buf.snapshot_format();
@@ -2495,14 +1986,12 @@ mod tests {
         let a = buf.snapshot_format();
         let b = buf.snapshot_format();
         assert_eq!(a, b, "snapshot_format must be deterministic");
-        // Verify byte length equality as a stronger anti-flake guarantee.
         assert_eq!(a.len(), b.len());
     }
 
     #[test]
     fn snapshot_format_empty_buffer_is_spaces() {
         let buf = Buffer::empty(Rect::new(0, 0, 4, 2));
-        // 4 default-style spaces per row, joined by '\n'.
         assert_eq!(buf.snapshot_format(), "    \n    ");
     }
 
@@ -2536,12 +2025,10 @@ mod tests {
 
     #[test]
     fn snapshot_format_modifiers_canonical_order() {
-        // Insert in reverse order; output must still be canonical.
         let mut buf = Buffer::empty(Rect::new(0, 0, 1, 1));
         let style = Style::new().strikethrough().italic().bold();
         buf.set_string(0, 0, "x", style);
         let snap = buf.snapshot_format();
-        // Order in output: bold, italic, strikethrough.
         let bold_idx = snap.find("bold").expect("bold present");
         let italic_idx = snap.find("italic").expect("italic present");
         let strike_idx = snap.find("strikethrough").expect("strikethrough present");
@@ -2554,7 +2041,6 @@ mod tests {
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         buf.set_string(0, 0, "a\"b\\", Style::new().bold());
         let snap = buf.snapshot_format();
-        // Embedded quote → \" and backslash → \\
         assert!(
             snap.contains("\"a\\\"b\\\\\""),
             "expected escapes, got {snap:?}"
@@ -2569,8 +2055,6 @@ mod tests {
         buf.set_string(0, 2, "ccc", Style::new());
         assert_eq!(buf.snapshot_format(), "aaa\nbbb\nccc");
     }
-
-    // ---- written-span row skip (#485/#486, replaces the #171 row hash) ----
 
     #[test]
     fn fresh_buffer_has_no_written_spans() {
@@ -2609,7 +2093,6 @@ mod tests {
         assert_eq!(row_diff_range(&a, &b, 2), Some((1, 2)), "style-only change");
         assert_eq!(row_diff_range(&a, &b, 3), None, "untouched in both");
 
-        // Different fills force a full-row compare.
         b.reset_with_bg(Color::Blue);
         assert_eq!(row_diff_range(&a, &b, 3), Some((0, 6)));
         a.reset_with_bg(Color::Blue);
@@ -2740,29 +2223,21 @@ mod tests {
 
     #[test]
     fn fnv1a_hash_rgba_is_deterministic_and_content_sensitive() {
-        // `hash_rgba` (now FNV-1a) underpins Kitty image dedup: equal pixels
-        // must dedup (equal hash), differing pixels must not.
         let a = [1u8, 2, 3, 4];
         let b = [1u8, 2, 3, 4];
         let c = [1u8, 2, 3, 5];
         assert_eq!(hash_rgba(&a), hash_rgba(&b));
         assert_ne!(hash_rgba(&a), hash_rgba(&c));
-        // Determinism within the run.
         assert_eq!(hash_rgba(&a), hash_rgba(&a));
     }
 
-    // ── Bidi (UAX #9) reordering ────────────────────────────────────────
-    //
-    // `line_visual` reads a buffer row left-to-right by column and trims
-    // trailing blanks — exactly the visual order a reader sees, which is the
-    // correct oracle for asserting reorder output.
     #[cfg(feature = "bidi")]
     fn line_visual(buf: &Buffer, y: u32) -> String {
         let mut s = String::new();
         for x in buf.area.x..buf.area.right() {
             let sym = buf.get(x, y).symbol.as_str();
             if sym.is_empty() {
-                continue; // wide-char trailing cell
+                continue;
             }
             s.push_str(sym);
         }
@@ -2772,7 +2247,6 @@ mod tests {
     #[cfg(feature = "bidi")]
     #[test]
     fn needs_bidi_reorder_false_for_pure_ltr() {
-        // Pure-LTR strings take the zero-allocation fast path.
         assert!(!needs_bidi_reorder("Hello, world 123"));
         assert!(!needs_bidi_reorder(""));
         assert!(!needs_bidi_reorder("café résumé"));
@@ -2782,17 +2256,16 @@ mod tests {
     #[cfg(feature = "bidi")]
     #[test]
     fn needs_bidi_reorder_true_for_rtl_and_controls() {
-        assert!(needs_bidi_reorder("שלום")); // Hebrew
-        assert!(needs_bidi_reorder("شكرا")); // Arabic
-        assert!(needs_bidi_reorder("abc אבג def")); // mixed
-        assert!(needs_bidi_reorder("a\u{202E}bc")); // RLO control
-        assert!(needs_bidi_reorder("\u{200F}")); // RLM
+        assert!(needs_bidi_reorder("שלום"));
+        assert!(needs_bidi_reorder("شكرا"));
+        assert!(needs_bidi_reorder("abc אבג def"));
+        assert!(needs_bidi_reorder("a\u{202E}bc"));
+        assert!(needs_bidi_reorder("\u{200F}"));
     }
 
     #[cfg(feature = "bidi")]
     #[test]
     fn set_string_ltr_unchanged_by_reorder_path() {
-        // Regression guard: LTR text must NOT be reordered.
         let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
         buf.set_string(0, 0, "abcde", Style::new());
         assert_eq!(buf.get(0, 0).symbol, "a");
@@ -2805,22 +2278,16 @@ mod tests {
     #[cfg(feature = "bidi")]
     #[test]
     fn set_string_pure_rtl_reverses_to_visual_order() {
-        // Hebrew "שלום" is logical ש,ל,ו,ם. In visual order the first
-        // logical char (ש) lands on the rightmost column and the last (ם)
-        // on the leftmost — i.e. the row reads "םולש" left-to-right.
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         buf.set_string(0, 0, "\u{05E9}\u{05DC}\u{05D5}\u{05DD}", Style::new());
-        // column 0 == last logical char, last column == first logical char
-        assert_eq!(buf.get(0, 0).symbol, "\u{05DD}"); // ם
-        assert_eq!(buf.get(3, 0).symbol, "\u{05E9}"); // ש
+        assert_eq!(buf.get(0, 0).symbol, "\u{05DD}");
+        assert_eq!(buf.get(3, 0).symbol, "\u{05E9}");
         assert_eq!(line_visual(&buf, 0), "\u{05DD}\u{05D5}\u{05DC}\u{05E9}");
     }
 
     #[cfg(feature = "bidi")]
     #[test]
     fn set_string_mixed_ltr_rtl_run() {
-        // Per UAX #9 (unicode-bidi reference vectors): "abc אבג" → "abc גבא".
-        // The Latin segment keeps LTR order; the Hebrew segment reverses.
         let mut buf = Buffer::empty(Rect::new(0, 0, 8, 1));
         buf.set_string(0, 0, "abc \u{05D0}\u{05D1}\u{05D2}", Style::new());
         assert_eq!(line_visual(&buf, 0), "abc \u{05D2}\u{05D1}\u{05D0}");
@@ -2829,9 +2296,6 @@ mod tests {
     #[cfg(feature = "bidi")]
     #[test]
     fn set_string_numbers_inside_rtl_stay_ltr() {
-        // "123 אבג" → "גבא 123": European numbers are weak LTR and cannot
-        // reorder a strong RTL run, so the digits stay "123" left-to-right
-        // while the Hebrew reverses (unicode-bidi reference vector).
         let mut buf = Buffer::empty(Rect::new(0, 0, 8, 1));
         buf.set_string(0, 0, "123 \u{05D0}\u{05D1}\u{05D2}", Style::new());
         assert_eq!(line_visual(&buf, 0), "\u{05D2}\u{05D1}\u{05D0} 123");
@@ -2840,23 +2304,17 @@ mod tests {
     #[cfg(feature = "bidi")]
     #[test]
     fn set_string_wide_char_with_rtl_blanks_trailing_cell() {
-        // A CJK wide glyph mixed with Hebrew: after reorder the wide char's
-        // trailing cell must still be blanked at the correct visual column.
-        // Logical "世 אב" → the wide 世 stays leftmost (LTR base), Hebrew
-        // reverses to "בא". Visual: 世 (cols 0-1), space (col 2), ב (3) א (4).
         let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
         buf.set_string(0, 0, "\u{4E16} \u{05D0}\u{05D1}", Style::new());
-        assert_eq!(buf.get(0, 0).symbol, "\u{4E16}"); // 世 leading
+        assert_eq!(buf.get(0, 0).symbol, "\u{4E16}");
         assert!(buf.get(1, 0).symbol.is_empty(), "wide trailing must blank");
-        assert_eq!(buf.get(3, 0).symbol, "\u{05D1}"); // ב
-        assert_eq!(buf.get(4, 0).symbol, "\u{05D0}"); // א
+        assert_eq!(buf.get(3, 0).symbol, "\u{05D1}");
+        assert_eq!(buf.get(4, 0).symbol, "\u{05D0}");
     }
 
     #[cfg(feature = "bidi")]
     #[test]
     fn set_string_linked_hyperlink_survives_reorder() {
-        // Every non-blank emitted cell of an RTL link must carry the URL,
-        // regardless of its new visual column.
         let mut buf = Buffer::empty(Rect::new(0, 0, 4, 1));
         buf.set_string_linked(
             0,
@@ -2877,8 +2335,6 @@ mod tests {
     #[cfg(feature = "bidi")]
     #[test]
     fn set_string_control_chars_filtered_in_rtl() {
-        // An ESC embedded in an RTL string must still be replaced with
-        // U+FFFD — the reorder path must not bypass sanitize_cell_char.
         let mut buf = Buffer::empty(Rect::new(0, 0, 6, 1));
         buf.set_string(0, 0, "\u{05D0}\x1b\u{05D1}", Style::new());
         let mut found_replacement = false;
@@ -2900,20 +2356,14 @@ mod tests {
 
     #[test]
     fn three_column_cluster_is_cleared_and_extended_as_one_unit() {
-        // "世" + U+0903 (spacing mark) is one cluster of display width 3.
         let mut buf = Buffer::empty(Rect::new(0, 0, 8, 1));
         buf.set_string(1, 0, "世\u{0903}", Style::new());
         assert_eq!(UnicodeWidthStr::width(buf.get(1, 0).symbol.as_str()), 3);
         assert!(buf.get(2, 0).is_continuation() && buf.get(3, 0).is_continuation());
-        // A zero-width suffix after the cluster extends its leading cell, not
-        // the middle continuation.
         buf.set_string(4, 0, "\u{301}", Style::new());
         assert!(buf.get(1, 0).symbol.ends_with('\u{301}'));
-        // A control-class format char (RLO) cannot join the cluster and must
-        // not turn the middle continuation into a leading cell.
         buf.set_string(4, 0, "\u{202E}", Style::new());
         assert!(buf.get(2, 0).is_continuation() && buf.get(3, 0).is_continuation());
-        // Overwriting the last continuation clears the whole cluster.
         buf.set_char(3, 0, 'x', Style::new());
         assert_eq!(buf.get(1, 0).symbol, " ");
         assert_eq!(buf.get(2, 0).symbol, " ");
@@ -2925,23 +2375,17 @@ mod tests {
     fn fill_rect_clears_wide_glyphs_straddling_its_edges() {
         use crate::style::Color;
         let bg = Style::new().bg(Color::Rgb(20, 20, 30));
-        // 世 at columns 1-2 straddles the left edge (x = 2); 界 at 5-6
-        // straddles the right edge (right = 6).
         let mut buf = Buffer::empty(Rect::new(0, 0, 8, 1));
         buf.set_string(1, 0, "世", Style::new());
         buf.set_string(5, 0, "界", Style::new());
         buf.fill_rect(Rect::new(2, 0, 4, 1), bg);
         let symbols: Vec<&str> = (0..8).map(|x| buf.get(x, 0).symbol.as_str()).collect();
         assert_eq!(symbols, [" "; 8]);
-        // Cells outside the rect that belonged to the cut glyphs are blanked
-        // with the default style; cells inside carry the fill style.
         assert_eq!(*buf.get(1, 0), Cell::default());
         assert_eq!(*buf.get(6, 0), Cell::default());
         assert!((2..6).all(|x| buf.get(x, 0).style == bg));
         assert_eq!(buf.fill_invariant_violation(), None);
 
-        // When the clip excludes the straddled leading cell, the glyph is
-        // left intact rather than split.
         let mut buf = Buffer::empty(Rect::new(0, 0, 8, 1));
         buf.set_string(1, 0, "世", Style::new());
         buf.push_clip(Rect::new(2, 0, 6, 1));
@@ -2965,8 +2409,6 @@ mod tests {
         assert!((0..6).all(|x| !buf.get(x, 0).is_continuation()));
     }
 
-    /// Every continuation cell must be covered by the display width of the
-    /// leading cell before it (no orphan continuation).
     fn assert_no_orphan_continuations(buf: &Buffer) -> Result<(), String> {
         for y in buf.area.y..buf.area.bottom() {
             let mut covered_until = buf.area.x;
@@ -2985,11 +2427,6 @@ mod tests {
         Ok(())
     }
 
-    /// Reference copy of the cell-write path before the single-normalization
-    /// rewrite (#484): every grapheme is segmented and normalized, then
-    /// re-normalized by `Cell::set_symbol`, and neighbors are measured via
-    /// `normalized_symbol()`. The differential proptest below requires the
-    /// optimized path to leave byte-identical cells.
     mod cell_write_oracle {
         use super::*;
         use compact_str::CompactString;
@@ -3113,7 +2550,6 @@ mod tests {
         }
 
         fn existing_grapheme_range(buf: &Buffer, x: u32, y: u32) -> (u32, u32) {
-            // Shared fix: walk back over every continuation (3+ column clusters).
             let mut left = x;
             while buf.content[buf.index_of(left, y)].is_continuation() && left > buf.area.x {
                 left -= 1;
@@ -3187,13 +2623,13 @@ mod tests {
                 h: u32,
             },
             PopClip,
-            /// Direct write to the public `Cell::symbol` field.
+            #[doc = " Direct write to the public `Cell::symbol` field."]
             Mutate {
                 x: u32,
                 y: u32,
                 symbol: String,
             },
-            /// Border edge runs (`set_char_row` / `set_char_column`).
+            #[doc = " Border edge runs (`set_char_row` / `set_char_column`)."]
             CharRun {
                 x: u32,
                 y: u32,
@@ -3202,7 +2638,7 @@ mod tests {
                 style: u8,
                 vertical: bool,
             },
-            /// Container background fill (#493).
+            #[doc = " Container background fill (#493)."]
             Fill {
                 x: u32,
                 y: u32,
@@ -3332,7 +2768,6 @@ mod tests {
                 Op::Fill { x, y, w, h, style } => {
                     let rect = Rect::new(*x, *y, *w, *h);
                     if reference {
-                        // The pre-#493 container background loop.
                         for yy in rect.y..rect.bottom() {
                             for xx in rect.x..rect.right() {
                                 cell_write_oracle::set_string(
@@ -3465,7 +2900,6 @@ mod tests {
         assert!(buf.fill_invariant_violation().is_some());
         buf.mark_touched_rect(Rect::new(3, 2, 1, 1));
         assert_eq!(buf.fill_invariant_violation(), None);
-        // Out-of-area rects are clamped, never panic.
         buf.mark_touched_rect(Rect::new(0, 0, 100, 100));
         buf.mark_touched_rect(Rect::new(50, 50, 2, 2));
         buf.reset();
@@ -3579,7 +3013,6 @@ mod tests {
                     apply(&mut buf, op);
                     prop_assert_eq!(buf.fill_invariant_violation(), None, "step {} {:?}", step, op);
                 }
-                // A reset must leave exactly the fill cell everywhere.
                 buf.reset_with_bg(Color::Rgb(7, 7, 7));
                 let fill = buf.fill_cell();
                 prop_assert!(buf.content.iter().all(|cell| *cell == fill));
@@ -3662,22 +3095,12 @@ mod tests {
         proptest! {
             #![proptest_config(ProptestConfig::with_cases(256))]
 
-            /// Fast-path no-op: arbitrary ASCII strings never need reordering.
             #[test]
             fn ascii_takes_fast_path_and_reorder_is_identity(s in "[ -~]{0,64}") {
                 prop_assert!(!needs_bidi_reorder(&s));
-                // Even if forced through the reorder, ASCII is a no-op permutation.
                 prop_assert_eq!(reorder_line_visual(&s), s);
             }
 
-            /// Reorder is a pure permutation of scalar values: it never adds,
-            /// drops, or mutates a codepoint.
-            ///
-            /// Note: total *display width* is deliberately NOT asserted —
-            /// `unicode-width` 0.2 is contextual (e.g. Arabic lam+alef forms a
-            /// single-cell ligature while alef+lam does not), so reordering can
-            /// legitimately change the rendered cell count. The invariant that
-            /// actually holds is multiset equality of `char`s.
             #[test]
             fn reorder_is_codepoint_permutation(
                 s in "[a-z\\x{05D0}-\\x{05EA}\\x{0627}-\\x{064A}0-9 ]{0,48}"

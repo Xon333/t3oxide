@@ -1,13 +1,7 @@
-//! The `textarea` widget: multi-line editing, soft wrap, visual cursor
-//! movement, selection and pointer hit-testing.
-
 use super::*;
 use crate::event::{KeyEvent, MouseEvent};
 use crate::widgets::{TextareaNavigation, grapheme_cursor_after, word_range_at};
 
-/// Issue #465: text position under a mouse cell, using the previous frame's
-/// layout (scroll offset, soft wrap and the caret glyph that shifted the
-/// cells after it).
 fn textarea_pos_at(
     state: &TextareaState,
     vlines: Option<&[TextareaVLine]>,
@@ -61,34 +55,21 @@ fn textarea_pos_at(
     (row, start + col)
 }
 
-/// Issue #466: maps a mouse cell to a text position (see [`textarea_pos_at`]).
 pub(super) type TextareaPosAt<'a> =
     &'a dyn Fn(&TextareaState, Option<&[TextareaVLine]>, Rect, u32, u32) -> (usize, usize);
 
-/// Issue #466: customization points of [`Context::textarea_input`] used by
-/// the code editor. `textarea` passes no-op / default hooks.
 pub(super) struct TextareaInputHooks<'a> {
-    /// Runs first for each unconsumed key press; `true` means the key was
-    /// handled (and is consumed).
     pub(super) key: &'a mut dyn FnMut(&mut TextareaState, &KeyEvent) -> bool,
-    /// Soft-wrap layout used for Up/Down and mouse mapping.
     pub(super) visual_lines: &'a dyn Fn(&[String]) -> Vec<TextareaVLine>,
-    /// Mouse cell → text position.
     pub(super) pos_at: TextareaPosAt<'a>,
-    /// Whether Tab / Shift+Tab edit (for the `changed` baseline).
     pub(super) edits_tab: bool,
 }
 
-/// Issue #466: what [`Context::textarea_input`] hands back to the renderer.
 pub(super) struct TextareaInput {
-    /// Lines before the batch, when the batch contained edits.
     pub(super) pre_lines: Option<Vec<String>>,
-    /// Soft-wrap layout built while handling input, if any.
     pub(super) vlines: Option<Vec<TextareaVLine>>,
 }
 
-/// Issue #465: mouse selection for a focused `textarea`. Returns `true` when
-/// the event belongs to the text area.
 fn textarea_pointer(
     state: &mut TextareaState,
     mouse: &MouseEvent,
@@ -143,8 +124,6 @@ fn textarea_pointer(
     }
 }
 
-/// Issue #465: the selected grapheme range of one visual segment, relative
-/// to the segment start.
 fn segment_selection(
     selection: Option<&std::ops::Range<(usize, usize)>>,
     row: usize,
@@ -234,18 +213,10 @@ fn navigate_visual(state: &mut TextareaState, vlines: &[TextareaVLine], down: bo
     });
 }
 
-/// Test whether a grapheme cluster is "alphanumeric" for word-boundary
-/// navigation: its first scalar is alphanumeric (a cluster's base scalar
-/// determines its class; trailing combining marks do not change it).
 fn cluster_is_alphanumeric(cluster: &str) -> bool {
     cluster.chars().next().is_some_and(|c| c.is_alphanumeric())
 }
 
-/// Move a logical column index backward to the start of the previous word.
-///
-/// Columns are **grapheme-cluster** indices. Word boundary: a run of
-/// one-or-more alphanumeric clusters. Leading non-alphanumeric clusters before
-/// the cursor are skipped first, then the run of alphanumerics is consumed.
 pub(super) fn prev_word_col(line: &str, col: usize) -> usize {
     let clusters: Vec<&str> = line.graphemes(true).collect();
     let mut pos = col.min(clusters.len());
@@ -258,9 +229,6 @@ pub(super) fn prev_word_col(line: &str, col: usize) -> usize {
     pos
 }
 
-/// Move a logical column index forward past the end of the next word.
-///
-/// Columns are **grapheme-cluster** indices (see [`prev_word_col`]).
 pub(super) fn next_word_col(line: &str, col: usize) -> usize {
     let clusters: Vec<&str> = line.graphemes(true).collect();
     let mut pos = col.min(clusters.len());
@@ -281,10 +249,6 @@ fn textarea_key(key: &KeyEvent) -> bool {
 }
 
 impl Context {
-    /// Shared input loop of `textarea` and `code_editor` (issue #466):
-    /// keyboard editing, paste, mouse selection and clipboard for a
-    /// [`TextareaState`]. `hooks` lets the code editor run its own key
-    /// handling first and supply its own visual layout and mouse mapping.
     pub(super) fn textarea_input(
         &mut self,
         state: &mut TextareaState,
@@ -307,8 +271,6 @@ impl Context {
         }) {
             state.navigation = None;
         }
-        // Only editing batches need a baseline for exact net-result changed
-        // semantics. Idle and navigation frames never clone the document.
         let pre_lines = (focused
             && self.events.iter().enumerate().any(|(i, event)| {
                 !self.consumed[i]
@@ -375,8 +337,6 @@ impl Context {
                 ) {
                     vlines = None;
                 }
-                // Issue #466: the code editor's own keys (Tab, Enter
-                // auto-indent, ...) run before the built-in ones.
                 if key_hook(state, key) {
                     vlines = None;
                     state.navigation = None;
@@ -390,8 +350,6 @@ impl Context {
                     || key.modifiers.contains(KeyModifiers::ALT);
                 let before = (state.cursor_row, state.cursor_col);
                 let selection = state.selection();
-                // Issue #465: movement keys extend the selection with Shift
-                // and drop it otherwise (after the match below).
                 let movement = matches!(
                     key.code,
                     KeyCode::Left
@@ -401,7 +359,6 @@ impl Context {
                         | KeyCode::Home
                         | KeyCode::End
                 );
-                // Plain Left/Right with a selection collapse it to its edge.
                 let collapse = match (&key.code, &selection) {
                     (KeyCode::Left, Some(range)) if !shift && !word => Some(range.start),
                     (KeyCode::Right, Some(range)) if !shift && !word => Some(range.end),
@@ -421,7 +378,6 @@ impl Context {
                         consumed_indices.push(i);
                     }
                     KeyCode::Char('c' | 'C') if command && !shift => {
-                        // Without a selection Ctrl+C stays an app shortcut.
                         if let Some(text) = state.selected_text() {
                             clipboard = Some(text);
                             consumed_indices.push(i);
@@ -664,18 +620,8 @@ impl Context {
         TextareaInput { pre_lines, vlines }
     }
 
-    ///
-    /// When focused, handles character input, Enter (new line), Backspace,
-    /// arrow keys, Home, and End. The cursor is rendered as a block character.
-    ///
-    /// Set [`TextareaState::word_wrap`] to enable soft-wrapping at a given
-    /// display-column width. Up/Down then navigate visual lines.
-    ///
-    /// Editing shortcuts: `Ctrl+K` deletes from the cursor to the end of the
-    /// current line. `Ctrl+Left` / `Alt+Left` jumps to the previous word
-    /// boundary; `Ctrl+Right` / `Alt+Right` jumps past the next word end.
-    /// `Ctrl+Z` undoes the last edit and `Ctrl+Y` redoes it — see the
-    /// [`TextareaState`] docs for the undo history policy.
+    #[doc = " When focused, handles character input, Enter (new line), Backspace,"]
+    #[doc = " arrow keys, Home, and End. The cursor is rendered as a block character."]
     pub fn textarea(&mut self, state: &mut TextareaState, visible_rows: u32) -> Response {
         if state.lines.is_empty() {
             state.lines.push(String::new());
@@ -690,7 +636,6 @@ impl Context {
             state.focus_key(),
         );
         let focus_slot = self.rollback.last_focusable_id;
-        // Issue #469: an accessible-mode answer replaces the whole text.
         let mut a11y = self.a11y_begin(focused);
         let a11y_changed = match crate::runtime::A11yBegin::take_text(a11y.as_mut()) {
             Some(Some(text)) if text != state.lines.join("\n") && state.accepts_value(&text) => {
@@ -701,8 +646,6 @@ impl Context {
         };
         let wrap_w = state.wrap_width.unwrap_or(u32::MAX);
         let wrapping = state.wrap_width.is_some();
-        // Issue #465: `begin_widget_interaction` below takes the next
-        // interaction slot; its previous-frame rect locates the rows.
         let box_rect = self
             .prev_hit_map
             .get(self.rollback.interaction_count)
@@ -724,8 +667,6 @@ impl Context {
             },
         );
 
-        // Issue #415: reuse last frame's soft-wrap layout while the document
-        // and width are unchanged instead of re-wrapping it every frame.
         let mut wrap_cache = std::mem::take(&mut state.wrap_cache);
         let vlines = match (&vlines, wrapping) {
             (_, false) => None,
@@ -747,8 +688,6 @@ impl Context {
         {
             state.scroll_offset = cursor_vrow + 1 - visible_rows.max(1) as usize;
         }
-        // Growth and reflow can leave the old viewport past the last full page
-        // even while the caret is still visible. Match the code editor's bound.
         let total_rows = vlines.map_or(state.lines.len(), <[TextareaVLine]>::len);
         let max_scroll = total_rows.saturating_sub(visible_rows.max(1) as usize);
         state.scroll_offset = state.scroll_offset.min(max_scroll);
@@ -806,8 +745,6 @@ impl Context {
             };
 
             if let Some(sel) = seg_selection {
-                // Issue #465: split the row into unselected / selected runs,
-                // keeping the caret glyph in an unselected run.
                 let caret = (actual_vi == cursor_vrow && focused).then_some(cursor_vcol);
                 let mut runs: Vec<(String, bool)> = Vec::with_capacity(4);
                 let mut cursor = None;

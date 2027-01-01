@@ -43,7 +43,6 @@ impl ThreadIdentity {
                 }))
     }
 
-    /// Only for existing fields in saved launch payloads and form bindings.
     pub fn legacy_key(&self) -> String {
         format!("{}/{}", self.environment, self.thread)
     }
@@ -52,8 +51,6 @@ impl ThreadIdentity {
         Self::new("t3oxide-client", "new-message")
     }
 
-    /// This translates an old reference whose environment is already exact.
-    /// Callers look it up only in the canonical map, never in unbound records.
     pub fn imported_launch(environment: &str, legacy_key: &str) -> Option<Self> {
         if legacy_key == "t3oxide-client/new-message" {
             return Some(Self::compact_launch());
@@ -84,8 +81,6 @@ fn unique_legacy_identity(key: &str) -> Option<ThreadIdentity> {
 }
 
 fn legacy_launch_identity(key: &str, form: &Value) -> Option<ThreadIdentity> {
-    // The Go project-launch writer saves the exact project and defaults revision.
-    // An ordinary thread-bound form can have a project but has no such revision.
     let revision = form["nativeDefaultsRevision"].as_str()?;
     let project = form["projectId"].as_str()?;
     if revision.is_empty() || !valid_id(project, 4096) {

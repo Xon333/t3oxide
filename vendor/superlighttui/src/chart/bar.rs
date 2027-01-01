@@ -1,6 +1,3 @@
-//! Bar-dataset rasterization into the chart cell grid, plus histogram
-//! binning (`build_histogram_config`).
-
 use super::*;
 
 #[expect(
@@ -26,8 +23,6 @@ pub(super) fn draw_bar_dataset(
     let zero_row = map_value_to_cell(0.0, y_min, y_max, rows, true);
 
     for (index, (_, value)) in dataset.data.iter().enumerate() {
-        // Exact zero has no height. Nonzero values keep at least one cell,
-        // including small values quantized onto the baseline and one-row plots.
         if !value.is_finite() || *value == 0.0 {
             continue;
         }
@@ -63,7 +58,6 @@ fn bar_slot(index: usize, count: usize, cols: usize) -> std::ops::Range<usize> {
     index.saturating_mul(cols) / count..(index + 1).saturating_mul(cols) / count
 }
 
-/// Build a histogram chart configuration from raw values.
 pub(crate) fn build_histogram_config(
     data: &[f64],
     options: &HistogramBuilder,

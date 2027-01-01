@@ -1,25 +1,10 @@
-//! Per-frame terminal side effects routed through the backend sink:
-//! terminal metadata (title, progress, program status, cursor shape — issue
-//! #468), `OSC 52` clipboard writes (issue #446), and the cluster-width
-//! policy the diff flush consults (issue #449).
-//!
-//! `run_frame` stages one [`FrameEffects`] per frame for backends that own a
-//! terminal session; the built-in [`Terminal`] / [`InlineTerminal`] flush
-//! consumes it, so the bytes land in the same buffered stream (and in the PTY
-//! harness capture) instead of a separate unbuffered stdout handle.
-
 use super::*;
 use crate::context::{ClipboardStatus, CursorShape, ProgramState, ProgramStatus, TerminalMeta};
 use std::cell::{Cell, RefCell};
 
-/// Side effects produced by one frame.
 #[derive(Debug, Default)]
 pub(crate) struct FrameEffects {
-    /// Desired metadata (sticky `Context` setters, title falling back to
-    /// [`crate::RunConfig::title`]).
     pub(crate) meta: TerminalMeta,
-    /// Clipboard payloads in write order (selection copy, then
-    /// `Context::copy_to_clipboard`).
     pub(crate) clipboard: Vec<String>,
     pub(crate) clipboard_options: ClipboardOptions,
 }
@@ -29,8 +14,6 @@ thread_local! {
     static CLIPBOARD_RESULT: Cell<Option<ClipboardStatus>> = const { Cell::new(None) };
 }
 
-/// Stage this frame's effects for the next terminal flush on this thread.
-/// Replaces anything a failed flush left behind.
 pub(crate) fn stage_frame_effects(effects: FrameEffects) {
     STAGED.with(|slot| *slot.borrow_mut() = Some(effects));
     CLIPBOARD_RESULT.with(|slot| slot.set(None));
@@ -40,16 +23,10 @@ fn take_staged_frame_effects() -> Option<FrameEffects> {
     STAGED.with(|slot| slot.borrow_mut().take())
 }
 
-/// Outcome of the clipboard writes performed by the last flush, if any.
 pub(crate) fn take_clipboard_status() -> Option<ClipboardStatus> {
     CLIPBOARD_RESULT.with(Cell::take)
 }
 
-// ---------------------------------------------------------------------------
-// Metadata policy and emission (issue #468)
-// ---------------------------------------------------------------------------
-
-/// Which metadata sequences a terminal receives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MetaPolicy {
     pub(crate) title: bool,
@@ -59,7 +36,6 @@ pub(crate) struct MetaPolicy {
 }
 
 impl MetaPolicy {
-    /// Everything enabled: the PTY capture harness.
     #[cfg(any(test, feature = "pty-test"))]
     pub(crate) const ALL: Self = Self {
         title: true,
@@ -67,7 +43,6 @@ impl MetaPolicy {
         progress: true,
         status: true,
     };
-    /// Nothing enabled.
     pub(crate) const NONE: Self = Self {
         title: false,
         cursor_shape: false,
@@ -76,7 +51,6 @@ impl MetaPolicy {
     };
 }
 
-/// Inputs to [`meta_policy_env`], injected so tests never touch process env.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct MetaEnv<'a> {
     pub(crate) term: &'a str,
@@ -89,10 +63,6 @@ pub(super) struct MetaEnv<'a> {
     pub(crate) disable_status: bool,
 }
 
-/// Metadata policy: nothing for a non-TTY stdout or `TERM=dumb`; title and
-/// cursor shape everywhere else (multiplexers handle both natively);
-/// progress only on known `OSC 9;4` hosts outside tmux / screen / zellij;
-/// program status on any direct terminal (unknown OSCs are ignored).
 pub(super) fn meta_policy_env(env: &MetaEnv<'_>) -> MetaPolicy {
     if !env.stdout_is_terminal || env.term.eq_ignore_ascii_case("dumb") {
         return MetaPolicy::NONE;
@@ -131,7 +101,6 @@ fn detect_meta_policy() -> MetaPolicy {
     })
 }
 
-/// What has to be undone when the session ends.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct MetaRestore {
     pub(crate) title_pushed: bool,
@@ -147,10 +116,6 @@ impl MetaRestore {
     }
 }
 
-/// Process-global restore flags for production emitters, consulted by the
-/// session exit writer (normal exit, panic cleanup and Ctrl+Z suspend).
-/// `epoch` advances on every restore so emitters re-send their state after a
-/// suspend / resume cycle.
 struct GlobalRestore {
     flags: MetaRestore,
     epoch: u64,
@@ -173,8 +138,6 @@ fn global_restore() -> std::sync::MutexGuard<'static, GlobalRestore> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Write the sequences that undo `restore`. Writes nothing when nothing was
-/// emitted.
 pub(crate) fn write_meta_restore(w: &mut impl Write, restore: MetaRestore) -> io::Result<()> {
     if restore.cursor_shape {
         w.write_all(b"\x1b[0 q")?;
@@ -194,7 +157,6 @@ pub(crate) fn write_meta_restore(w: &mut impl Write, restore: MetaRestore) -> io
     Ok(())
 }
 
-/// Undo every metadata change made by production emitters in this process.
 pub(super) fn write_terminal_meta_restore(w: &mut impl Write) -> io::Result<()> {
     let flags = {
         let mut global = global_restore();
@@ -207,7 +169,6 @@ pub(super) fn write_terminal_meta_restore(w: &mut impl Write) -> io::Result<()> 
     write_meta_restore(w, flags)
 }
 
-/// Maximum decoded `msg` length allowed by the OSC 7501 protocol.
 const PROGRAM_STATUS_MSG_MAX: usize = 2048;
 
 fn write_program_status(w: &mut impl Write, status: Option<&ProgramStatus>) -> io::Result<()> {
@@ -234,7 +195,6 @@ fn write_program_status(w: &mut impl Write, status: Option<&ProgramStatus>) -> i
         write!(w, ":progress={}", progress.min(100))?;
     }
     if let Some(message) = status.message.as_deref() {
-        // Decoded text must not contain control characters.
         let mut clean: String = message
             .chars()
             .map(|ch| {
@@ -259,8 +219,6 @@ fn write_program_status(w: &mut impl Write, status: Option<&ProgramStatus>) -> i
     w.write_all(b"\x1b\\")
 }
 
-/// Last-emitted metadata, compared against the desired state each frame so
-/// an unchanged frame writes nothing.
 #[derive(Debug, Default)]
 pub(crate) struct MetaEmitter {
     title: Option<String>,
@@ -269,8 +227,6 @@ pub(crate) struct MetaEmitter {
     cursor_shape: CursorShape,
     pointer_shape: Option<crate::PointerShape>,
     restore: MetaRestore,
-    /// Production emitters mirror `restore` into [`GLOBAL_RESTORE`] so the
-    /// session exit writer can undo it; harness emitters keep it local.
     global: bool,
     epoch: u64,
 }
@@ -284,13 +240,11 @@ impl MetaEmitter {
         }
     }
 
-    /// Restore flags accumulated by this emitter.
     #[cfg(test)]
     pub(crate) fn restore_flags(&self) -> MetaRestore {
         self.restore
     }
 
-    /// Emit whatever differs between `desired` and the last-emitted state.
     pub(crate) fn emit(
         &mut self,
         w: &mut impl Write,
@@ -300,8 +254,6 @@ impl MetaEmitter {
         if self.global {
             let epoch = global_restore().epoch;
             if epoch != self.epoch {
-                // A session restore (suspend, nested session exit) undid our
-                // state; start over so the next comparison re-sends it.
                 *self = Self::new(true);
             }
         }
@@ -312,7 +264,6 @@ impl MetaEmitter {
             && self.title.as_deref() != Some(title)
         {
             if !self.restore.title_pushed {
-                // XTWINOPS 22;2: save the window title for restore on exit.
                 w.write_all(b"\x1b[22;2t")?;
                 self.restore.title_pushed = true;
             }
@@ -337,7 +288,6 @@ impl MetaEmitter {
         if policy.status && desired.status != self.status {
             write_program_status(w, desired.status.as_ref())?;
             self.status = desired.status.clone();
-            // `done` / `error` records are meant to outlive the program.
             self.restore.status = self.status.as_ref().is_some_and(|status| {
                 matches!(
                     status.state,
@@ -352,8 +302,6 @@ impl MetaEmitter {
             self.restore.cursor_shape = desired.cursor_shape != CursorShape::Default;
         }
 
-        // #452: shape escapes share the cursor-shape policy (off for non-TTY
-        // output and `TERM=dumb`); the app opts in per run.
         if policy.cursor_shape && desired.pointer_shape != self.pointer_shape {
             let name = desired
                 .pointer_shape
@@ -370,24 +318,14 @@ impl MetaEmitter {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Cluster width policy (issue #449)
-// ---------------------------------------------------------------------------
-
-/// Bit set of width-uncertain grapheme cluster classes.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct ClusterClasses(u8);
 
 impl ClusterClasses {
-    /// Emoji presentation selector U+FE0F.
     pub(crate) const VS16: Self = Self(1);
-    /// Zero-width-joiner sequence.
     pub(crate) const ZWJ: Self = Self(1 << 1);
-    /// Fitzpatrick skin-tone modifier U+1F3FB..U+1F3FF.
     pub(crate) const SKIN_TONE: Self = Self(1 << 2);
-    /// Regional-indicator flag pair.
     pub(crate) const FLAG: Self = Self(1 << 3);
-    /// Any other non-BMP pictograph.
     pub(crate) const NON_BMP: Self = Self(1 << 4);
 
     pub(crate) fn is_empty(self) -> bool {
@@ -408,9 +346,6 @@ impl ClusterClasses {
     }
 }
 
-/// Classify a grapheme cluster by the features terminals and multiplexers
-/// are known to measure inconsistently. Plain ASCII, CJK and BMP symbols are
-/// never width-uncertain.
 pub(crate) fn classify_cluster(cluster: &str) -> ClusterClasses {
     let mut classes = ClusterClasses::default();
     if cluster.is_ascii() {
@@ -429,24 +364,14 @@ pub(crate) fn classify_cluster(cluster: &str) -> ClusterClasses {
     classes
 }
 
-/// Width handling the diff flush consults after each cluster.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct WidthPolicy {
-    /// Reposition the cursor explicitly after every width-uncertain cluster.
     pub(crate) conservative: bool,
-    /// Classes the startup width probe measured differently from SLT.
     pub(crate) mismatched: ClusterClasses,
-    /// Emit clusters without U+FE0F (text presentation). tmux before 3.5
-    /// widens a VS16 cluster but marks the padding cell one column too far
-    /// right (fixed upstream by tmux 89c1c43 "Write padding character into
-    /// the right position"), so the pane keeps a stray cell after the emoji
-    /// and every redraw shifts the rest of the row (#441).
     pub(crate) text_presentation: bool,
 }
 
 impl WidthPolicy {
-    /// Resolve the policy: an explicit setting wins; otherwise a probe
-    /// mismatch or a multiplexer turns conservative mode on.
     pub(super) fn resolve(
         explicit: Option<bool>,
         multiplexer: Option<MultiplexerKind>,
@@ -461,38 +386,29 @@ impl WidthPolicy {
         }
     }
 
-    /// Turn on the tmux < 3.5 VS16 fallback when conservative mode is on
-    /// and the innermost multiplexer is `affected`.
     pub(super) fn with_tmux_vs16_fallback(mut self, affected: bool) -> Self {
         self.text_presentation = self.conservative && affected;
         self
     }
 
-    /// Whether the flush must position the cursor explicitly for the cell
-    /// after `cluster` instead of trusting the terminal's advance.
     pub(crate) fn reposition_after(&self, cluster: &str) -> bool {
         self.conservative && !classify_cluster(cluster).is_empty()
     }
 }
 
-/// One probed cluster class: SLT's width versus the terminal's advance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WidthSample {
     pub(crate) class: ClusterClasses,
     pub(crate) expected: u32,
-    /// `None` when the terminal did not answer in time.
     pub(crate) measured: Option<u32>,
 }
 
-/// Result of the startup cursor-position width probe.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct WidthProbe {
     pub(crate) samples: Vec<WidthSample>,
 }
 
 impl WidthProbe {
-    /// Classes whose measured advance differs from SLT's width. A timed-out
-    /// sample is not a mismatch: silence leaves the defaults unchanged.
     pub(crate) fn mismatched(&self) -> ClusterClasses {
         let mut classes = ClusterClasses::default();
         for sample in &self.samples {
@@ -507,7 +423,6 @@ impl WidthProbe {
     }
 }
 
-/// Representative clusters measured by the width probe.
 pub(crate) const WIDTH_PROBE_SAMPLES: &[(ClusterClasses, &str)] = &[
     (ClusterClasses::VS16, "\u{2764}\u{FE0F}"),
     (
@@ -518,12 +433,8 @@ pub(crate) const WIDTH_PROBE_SAMPLES: &[(ClusterClasses, &str)] = &[
     (ClusterClasses::FLAG, "\u{1F1F0}\u{1F1F7}"),
 ];
 
-/// Row (one-based) the probe measures on. Never row 1, so the reply
-/// demultiplexer can tell a report from a legacy modified F3 key.
 pub(crate) const WIDTH_PROBE_ROW: u32 = 2;
 
-/// Build a [`WidthProbe`] from per-sample cursor-position reports (one-based
-/// `(row, col)` after printing the sample at column 1).
 pub(crate) fn width_probe_from_reports(reports: &[Option<(u32, u32)>]) -> WidthProbe {
     WidthProbe {
         samples: WIDTH_PROBE_SAMPLES
@@ -540,9 +451,6 @@ pub(crate) fn width_probe_from_reports(reports: &[Option<(u32, u32)>]) -> WidthP
     }
 }
 
-/// Run the width probe once per process on the alternate screen. Returns
-/// `None` when queries are not allowed (Windows, multiplexers, unidentified
-/// hosts, `SLT_DISABLE_TERMINAL_QUERIES`).
 #[cfg(feature = "crossterm")]
 fn run_width_probe() -> Option<WidthProbe> {
     static CACHED: std::sync::OnceLock<Option<WidthProbe>> = std::sync::OnceLock::new();
@@ -564,8 +472,6 @@ fn run_width_probe() -> Option<WidthProbe> {
                 .and_then(parse_cursor_position_report);
                 reports.push(report);
             }
-            // Erase the probe row; the first frame repaints from a blank
-            // screen and only writes changed cells.
             let mut stdout = io::stdout();
             let _ = write!(stdout, "\x1b[{WIDTH_PROBE_ROW};1H\x1b[2K\x1b[H");
             let _ = stdout.flush();
@@ -574,11 +480,6 @@ fn run_width_probe() -> Option<WidthProbe> {
         .clone()
 }
 
-// ---------------------------------------------------------------------------
-// Per-terminal effect state
-// ---------------------------------------------------------------------------
-
-/// Effect state owned by one [`Terminal`] / [`InlineTerminal`].
 #[derive(Debug)]
 pub(crate) struct TerminalEffects {
     meta: MetaEmitter,
@@ -588,8 +489,6 @@ pub(crate) struct TerminalEffects {
 }
 
 impl TerminalEffects {
-    /// Production state: policy from the environment, restore flags shared
-    /// with the session exit writer.
     #[cfg(feature = "crossterm")]
     pub(crate) fn detect() -> Self {
         let multiplexer = terminal_multiplexer();
@@ -602,8 +501,6 @@ impl TerminalEffects {
         }
     }
 
-    /// PTY-harness state: every sequence enabled, nothing global, no
-    /// multiplexer.
     #[cfg(any(test, feature = "pty-test"))]
     pub(crate) fn capture() -> Self {
         Self {
@@ -614,14 +511,11 @@ impl TerminalEffects {
         }
     }
 
-    /// Override the multiplexer seen by clipboard passthrough (tests).
     #[cfg(test)]
     pub(super) fn set_multiplexer(&mut self, multiplexer: Option<MultiplexerKind>) {
         self.multiplexer = multiplexer;
     }
 
-    /// Resolve the width policy from run configuration, probing on a
-    /// fullscreen session when asked to.
     #[cfg(feature = "crossterm")]
     pub(crate) fn configure_width(&mut self, config: &crate::RunConfig, fullscreen: bool) {
         let probe = (fullscreen && config.width_probe && config.width_conservative.is_none())
@@ -632,8 +526,6 @@ impl TerminalEffects {
                 .with_tmux_vs16_fallback(tmux_vs16_padding_bug(self.multiplexer));
     }
 
-    /// Take the staged frame effects and emit metadata into `w`. Returns the
-    /// staged effects so clipboard delivery can run after the frame flush.
     pub(crate) fn emit_meta(&mut self, w: &mut impl Write) -> io::Result<Option<FrameEffects>> {
         let Some(effects) = take_staged_frame_effects() else {
             return Ok(None);
@@ -642,9 +534,6 @@ impl TerminalEffects {
         Ok(Some(effects))
     }
 
-    /// Write staged clipboard payloads, recording the last outcome for the
-    /// next frame's [`crate::Context::clipboard_status`]. Never fails the
-    /// frame.
     pub(crate) fn deliver_clipboard(&mut self, w: &mut impl Write, effects: &FrameEffects) {
         let mut status = None;
         for text in &effects.clipboard {
@@ -791,7 +680,6 @@ mod tests {
         assert!(emitter.restore_flags().status);
         meta.status = Some(ProgramStatus::new(ProgramState::Done).progress(100));
         assert_eq!(emit_all(&mut emitter, &meta), b"\x1b]7501;state=done\x1b\\");
-        // `done` survives exit; nothing to clear.
         assert!(!emitter.restore_flags().status);
         meta.status = None;
         assert_eq!(
@@ -849,7 +737,6 @@ mod tests {
             stdout_is_terminal: true,
             ..MetaEnv::default()
         };
-        // Unknown host: OSC 9 may be a notification there, so no progress.
         assert!(!meta_policy_env(&direct).progress);
         assert!(meta_policy_env(&direct).status);
         let forced = MetaEnv {
@@ -888,7 +775,6 @@ mod tests {
         let bytes = osc52_sequence("hi", Some(MultiplexerKind::Tmux), true);
         assert_eq!(bytes, b"\x1bPtmux;\x1b\x1b]52;c;aGk=\x1b\x1b\\\x1b\\");
         let inner = &bytes[b"\x1bPtmux;".len()..bytes.len() - 2];
-        // Every ESC inside the DCS body is doubled.
         let mut i = 0;
         while i < inner.len() {
             if inner[i] == 0x1b {
@@ -898,7 +784,6 @@ mod tests {
                 i += 1;
             }
         }
-        // Without passthrough (or without tmux) the bytes are unchanged.
         let bare = b"\x1b]52;c;aGk=\x1b\\".to_vec();
         assert_eq!(
             osc52_sequence("hi", Some(MultiplexerKind::Tmux), false),
@@ -968,8 +853,6 @@ mod tests {
             clipboard: vec!["copy me".into()],
             ..FrameEffects::default()
         };
-        // `deliver_clipboard` returns `()`: a write failure cannot abort the
-        // frame, and it is reported through the status slot, not stderr.
         effects.deliver_clipboard(&mut FailingWriter, &frame);
         assert_eq!(
             take_clipboard_status(),
@@ -985,8 +868,6 @@ mod tests {
             .count()
     }
 
-    /// Drive `frames` real frames through `frame_owned` into one captured
-    /// sink terminal, so the emitter keeps its state across frames.
     fn render_frames(
         term: &mut Terminal,
         state: &mut crate::AppState,
@@ -1021,11 +902,9 @@ mod tests {
         assert_eq!(count(&bytes, b"\x1b]2;agent: running 3/10\x07"), 1);
         assert_eq!(count(&bytes, b"\x1b]9;4;0\x07"), 1);
         assert_eq!(count(&bytes, b"\x1b[22;2t"), 0, "title stack pushed once");
-        // Idle frames add no metadata bytes.
         let bytes = render_frames(&mut term, &mut state, &config, 3, |_| {});
         assert_eq!(count(&bytes, b"\x1b]"), 0, "{bytes:?}");
         assert_eq!(count(&bytes, b" q"), 0);
-        // The teardown sequence for what is still active.
         let mut teardown = Vec::new();
         write_meta_restore(&mut teardown, term.effects.meta.restore_flags()).unwrap();
         assert_eq!(teardown, b"\x1b[0 q\x1b[23;2t");
@@ -1064,7 +943,6 @@ mod tests {
         });
         assert_eq!(seen, [Some(ClipboardStatus::Sent), None]);
 
-        // Without passthrough the bytes are unchanged from the bare sequence.
         let plain = crate::RunConfig::default();
         let bytes = render_frames(&mut term, &mut state, &plain, 1, |ui| {
             ui.copy_to_clipboard("hi");
@@ -1072,7 +950,6 @@ mod tests {
         assert_eq!(count(&bytes, b"\x1b]52;c;aGk=\x1b\\"), 1);
         assert_eq!(count(&bytes, b"tmux;"), 0);
 
-        // Over the cap: nothing written, TooLarge reported next frame.
         let capped = crate::RunConfig::default().clipboard_max_bytes(1);
         let bytes = render_frames(&mut term, &mut state, &capped, 1, |ui| {
             ui.copy_to_clipboard("hi");
@@ -1111,12 +988,10 @@ mod tests {
         assert!(cpr_reply_complete(b"\x1b[2;3R"));
         assert!(!cpr_reply_complete(b"\x1b[2;3"));
 
-        // Every class matches: conservative mode stays off on a direct terminal.
         let matching = width_probe_from_reports(&[Some((2, 3)); 4]);
         assert!(matching.mismatched().is_empty());
         assert!(!WidthPolicy::resolve(None, None, Some(&matching)).conservative);
 
-        // ZWJ advanced 6 columns (members drawn separately), flag only 1.
         let mixed =
             width_probe_from_reports(&[Some((2, 3)), Some((2, 7)), Some((2, 3)), Some((2, 2))]);
         let mismatched = mixed.mismatched();
@@ -1128,7 +1003,6 @@ mod tests {
         assert!(policy.reposition_after("\u{1F600}"));
         assert!(!policy.reposition_after("a"));
 
-        // Timeouts (no reply, or a reply from another row) change nothing.
         let silent = width_probe_from_reports(&[None, Some((5, 9))]);
         assert!(silent.mismatched().is_empty());
         assert_eq!(
@@ -1136,7 +1010,6 @@ mod tests {
             WidthPolicy::default()
         );
 
-        // Multiplexers default to conservative; explicit config wins.
         assert!(WidthPolicy::resolve(None, Some(MultiplexerKind::Zellij), None).conservative);
         assert!(
             !WidthPolicy::resolve(Some(false), Some(MultiplexerKind::Tmux), Some(&mixed))

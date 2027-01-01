@@ -1,40 +1,38 @@
-//! Eleven-shade color palettes ([`Palette`]) and the Tailwind presets.
-
 use crate::Color;
 
-/// A color palette with 11 shades from lightest (c50) to darkest (c950).
+#[doc = " A color palette with 11 shades from lightest (c50) to darkest (c950)."]
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
-    /// Lightest shade (50).
+    #[doc = " Lightest shade (50)."]
     pub c50: Color,
-    /// Shade 100.
+    #[doc = " Shade 100."]
     pub c100: Color,
-    /// Shade 200.
+    #[doc = " Shade 200."]
     pub c200: Color,
-    /// Shade 300.
+    #[doc = " Shade 300."]
     pub c300: Color,
-    /// Shade 400.
+    #[doc = " Shade 400."]
     pub c400: Color,
-    /// Mid shade (500).
+    #[doc = " Mid shade (500)."]
     pub c500: Color,
-    /// Shade 600.
+    #[doc = " Shade 600."]
     pub c600: Color,
-    /// Shade 700.
+    #[doc = " Shade 700."]
     pub c700: Color,
-    /// Shade 800.
+    #[doc = " Shade 800."]
     pub c800: Color,
-    /// Shade 900.
+    #[doc = " Shade 900."]
     pub c900: Color,
-    /// Darkest shade (950).
+    #[doc = " Darkest shade (950)."]
     pub c950: Color,
 }
 
-/// Tailwind CSS color palettes.
+#[doc = " Tailwind CSS color palettes."]
 pub mod tailwind {
     use super::Palette;
     use crate::Color;
 
-    /// Returns a gradient palette of slate shades.
+    #[doc = " Returns a gradient palette of slate shades."]
     pub const SLATE: Palette = Palette {
         c50: Color::Rgb(248, 250, 252),
         c100: Color::Rgb(241, 245, 249),
@@ -49,7 +47,7 @@ pub mod tailwind {
         c950: Color::Rgb(2, 6, 23),
     };
 
-    /// Returns a gradient palette of gray shades.
+    #[doc = " Returns a gradient palette of gray shades."]
     pub const GRAY: Palette = Palette {
         c50: Color::Rgb(249, 250, 251),
         c100: Color::Rgb(243, 244, 246),
@@ -64,7 +62,7 @@ pub mod tailwind {
         c950: Color::Rgb(3, 7, 18),
     };
 
-    /// Returns a gradient palette of zinc shades.
+    #[doc = " Returns a gradient palette of zinc shades."]
     pub const ZINC: Palette = Palette {
         c50: Color::Rgb(250, 250, 250),
         c100: Color::Rgb(244, 244, 245),
@@ -79,7 +77,7 @@ pub mod tailwind {
         c950: Color::Rgb(9, 9, 11),
     };
 
-    /// Returns a gradient palette of neutral shades.
+    #[doc = " Returns a gradient palette of neutral shades."]
     pub const NEUTRAL: Palette = Palette {
         c50: Color::Rgb(250, 250, 250),
         c100: Color::Rgb(245, 245, 245),
@@ -94,7 +92,7 @@ pub mod tailwind {
         c950: Color::Rgb(10, 10, 10),
     };
 
-    /// Returns a gradient palette of stone shades.
+    #[doc = " Returns a gradient palette of stone shades."]
     pub const STONE: Palette = Palette {
         c50: Color::Rgb(250, 250, 249),
         c100: Color::Rgb(245, 245, 244),
@@ -109,7 +107,7 @@ pub mod tailwind {
         c950: Color::Rgb(12, 10, 9),
     };
 
-    /// Red palette (50–950 shades).
+    #[doc = " Red palette (50–950 shades)."]
     pub const RED: Palette = Palette {
         c50: Color::Rgb(254, 242, 242),
         c100: Color::Rgb(254, 226, 226),
@@ -124,7 +122,7 @@ pub mod tailwind {
         c950: Color::Rgb(69, 10, 10),
     };
 
-    /// Orange palette (50–950 shades).
+    #[doc = " Orange palette (50–950 shades)."]
     pub const ORANGE: Palette = Palette {
         c50: Color::Rgb(255, 247, 237),
         c100: Color::Rgb(255, 237, 213),
@@ -139,7 +137,7 @@ pub mod tailwind {
         c950: Color::Rgb(67, 20, 7),
     };
 
-    /// Amber palette (50–950 shades).
+    #[doc = " Amber palette (50–950 shades)."]
     pub const AMBER: Palette = Palette {
         c50: Color::Rgb(255, 251, 235),
         c100: Color::Rgb(254, 243, 199),
@@ -154,7 +152,7 @@ pub mod tailwind {
         c950: Color::Rgb(69, 26, 3),
     };
 
-    /// Yellow palette (50–950 shades).
+    #[doc = " Yellow palette (50–950 shades)."]
     pub const YELLOW: Palette = Palette {
         c50: Color::Rgb(254, 252, 232),
         c100: Color::Rgb(254, 249, 195),
@@ -169,7 +167,7 @@ pub mod tailwind {
         c950: Color::Rgb(66, 32, 6),
     };
 
-    /// Lime palette (50–950 shades).
+    #[doc = " Lime palette (50–950 shades)."]
     pub const LIME: Palette = Palette {
         c50: Color::Rgb(247, 254, 231),
         c100: Color::Rgb(236, 252, 203),
@@ -184,7 +182,7 @@ pub mod tailwind {
         c950: Color::Rgb(26, 46, 5),
     };
 
-    /// Green palette (50–950 shades).
+    #[doc = " Green palette (50–950 shades)."]
     pub const GREEN: Palette = Palette {
         c50: Color::Rgb(240, 253, 244),
         c100: Color::Rgb(220, 252, 231),
@@ -199,7 +197,7 @@ pub mod tailwind {
         c950: Color::Rgb(5, 46, 22),
     };
 
-    /// Emerald palette (50–950 shades).
+    #[doc = " Emerald palette (50–950 shades)."]
     pub const EMERALD: Palette = Palette {
         c50: Color::Rgb(236, 253, 245),
         c100: Color::Rgb(209, 250, 229),
@@ -214,7 +212,7 @@ pub mod tailwind {
         c950: Color::Rgb(2, 44, 34),
     };
 
-    /// Teal palette (50–950 shades).
+    #[doc = " Teal palette (50–950 shades)."]
     pub const TEAL: Palette = Palette {
         c50: Color::Rgb(240, 253, 250),
         c100: Color::Rgb(204, 251, 241),
@@ -229,7 +227,7 @@ pub mod tailwind {
         c950: Color::Rgb(4, 47, 46),
     };
 
-    /// Cyan palette (50–950 shades).
+    #[doc = " Cyan palette (50–950 shades)."]
     pub const CYAN: Palette = Palette {
         c50: Color::Rgb(236, 254, 255),
         c100: Color::Rgb(207, 250, 254),
@@ -244,7 +242,7 @@ pub mod tailwind {
         c950: Color::Rgb(8, 51, 68),
     };
 
-    /// Sky palette (50–950 shades).
+    #[doc = " Sky palette (50–950 shades)."]
     pub const SKY: Palette = Palette {
         c50: Color::Rgb(240, 249, 255),
         c100: Color::Rgb(224, 242, 254),
@@ -259,7 +257,7 @@ pub mod tailwind {
         c950: Color::Rgb(8, 47, 73),
     };
 
-    /// Blue palette (50–950 shades).
+    #[doc = " Blue palette (50–950 shades)."]
     pub const BLUE: Palette = Palette {
         c50: Color::Rgb(239, 246, 255),
         c100: Color::Rgb(219, 234, 254),
@@ -274,7 +272,7 @@ pub mod tailwind {
         c950: Color::Rgb(23, 37, 84),
     };
 
-    /// Indigo palette (50–950 shades).
+    #[doc = " Indigo palette (50–950 shades)."]
     pub const INDIGO: Palette = Palette {
         c50: Color::Rgb(238, 242, 255),
         c100: Color::Rgb(224, 231, 255),
@@ -289,7 +287,7 @@ pub mod tailwind {
         c950: Color::Rgb(30, 27, 75),
     };
 
-    /// Violet palette (50–950 shades).
+    #[doc = " Violet palette (50–950 shades)."]
     pub const VIOLET: Palette = Palette {
         c50: Color::Rgb(245, 243, 255),
         c100: Color::Rgb(237, 233, 254),
@@ -304,7 +302,7 @@ pub mod tailwind {
         c950: Color::Rgb(46, 16, 101),
     };
 
-    /// Purple palette (50–950 shades).
+    #[doc = " Purple palette (50–950 shades)."]
     pub const PURPLE: Palette = Palette {
         c50: Color::Rgb(250, 245, 255),
         c100: Color::Rgb(243, 232, 255),
@@ -319,7 +317,7 @@ pub mod tailwind {
         c950: Color::Rgb(59, 7, 100),
     };
 
-    /// Fuchsia palette (50–950 shades).
+    #[doc = " Fuchsia palette (50–950 shades)."]
     pub const FUCHSIA: Palette = Palette {
         c50: Color::Rgb(253, 244, 255),
         c100: Color::Rgb(250, 232, 255),
@@ -334,7 +332,7 @@ pub mod tailwind {
         c950: Color::Rgb(74, 4, 78),
     };
 
-    /// Pink palette (50–950 shades).
+    #[doc = " Pink palette (50–950 shades)."]
     pub const PINK: Palette = Palette {
         c50: Color::Rgb(253, 242, 248),
         c100: Color::Rgb(252, 231, 243),
@@ -349,7 +347,7 @@ pub mod tailwind {
         c950: Color::Rgb(80, 7, 36),
     };
 
-    /// Rose palette (50–950 shades).
+    #[doc = " Rose palette (50–950 shades)."]
     pub const ROSE: Palette = Palette {
         c50: Color::Rgb(255, 241, 242),
         c100: Color::Rgb(255, 228, 230),

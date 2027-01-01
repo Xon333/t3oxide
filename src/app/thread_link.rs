@@ -1,4 +1,3 @@
-//! Resolve native conversation links against configured environment identities.
 use crate::{config::Environment, domain::Thread, ui::Source};
 use anyhow::{Context, Result, bail, ensure};
 
@@ -32,8 +31,6 @@ pub(super) fn resolve(
         .iter()
         .position(|env| env.environment_id == environment)
         .context("Thread link environment is unavailable")?;
-    // T3 custom links carry literal IDs, including slashes. Older emitters also
-    // escaped IDs. Prefer an exact match before considering a decoded alias.
     let known = |id: &str| {
         threads
             .iter()

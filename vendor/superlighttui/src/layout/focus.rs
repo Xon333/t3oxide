@@ -1,6 +1,3 @@
-//! Geometry feedback for focus and pointer routing: clipped rects,
-//! navigation rects and the previous-frame geometry cache.
-
 use super::*;
 use std::sync::Arc;
 
@@ -49,7 +46,6 @@ impl LayoutClip {
     }
 }
 
-/// Geometry used for keyboard navigation, separate from clipped mouse hits.
 #[derive(Default)]
 pub(crate) struct GeometryFeedback {
     pub focus: Vec<Option<FocusGeometry>>,
@@ -91,7 +87,6 @@ impl GeometryFeedback {
             && let Some(offset) = text.cursor_offset
             && let Some(content) = text.content.as_deref()
             && !node.wrap
-            // `text.width` is `content`'s width, measured once at build (#494).
             && !(node.truncate && text.width > node.size.0)
         {
             let width = text.width;
@@ -161,8 +156,6 @@ impl GeometryFeedback {
                 self.scroll_by_id.insert(node.scroll_state_id, index);
             }
             let mut child_clip = clip.intersect(viewport);
-            // Scrolling removes constraints only on its own axis. A horizontal
-            // ancestor cannot make vertically clipped content visible.
             if horizontal {
                 child_clip.x = None;
             } else {
@@ -185,9 +178,9 @@ pub(crate) struct FocusGeometry {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ScrollGeometry {
-    /// Scroll-anchoring sample: the first child at or below the viewport top
-    /// (#443). `None` at offset 0, for horizontal scrollers and raw offset
-    /// containers.
+    #[doc = " Scroll-anchoring sample: the first child at or below the viewport top"]
+    #[doc = " (#443). `None` at offset 0, for horizontal scrollers and raw offset"]
+    #[doc = " containers."]
     pub anchor: Option<AnchorSample>,
     pub state_id: u64,
     pub parent: Option<usize>,
@@ -196,7 +189,7 @@ pub(crate) struct ScrollGeometry {
     pub content: u32,
     pub offset: u32,
     pub horizontal: bool,
-    /// None denotes a raw offset container with no bound ScrollState.
+    #[doc = " None denotes a raw offset container with no bound ScrollState."]
     pub follow_focus: Option<bool>,
 }
 
@@ -268,24 +261,20 @@ pub(crate) struct FocusScrollState {
     anchor: Option<FocusAnchor>,
     path: Vec<ScrollAnchor>,
     scratch_path: Vec<ScrollAnchor>,
-    /// Keyed by ScrollState identity, consumed by its next binding.
+    #[doc = " Keyed by ScrollState identity, consumed by its next binding."]
     pub pending: std::collections::HashMap<u64, ScrollAdjustment>,
-    /// Whether the last `prepare` revealed a newly focused target; the
-    /// scrollers on its path then skip anchoring for that frame (#443).
     revealed: bool,
-    /// Per-scroller samples from the previous frame (#443).
     anchors_prev: Vec<PreviousScroll>,
 }
 
-/// Per-frame scroll policy recorded when a `ScrollState` binds (#443).
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ScrollPolicy {
     pub state_id: u64,
-    /// `ScrollState::anchor`.
+    #[doc = " `ScrollState::anchor`."]
     pub anchor: bool,
-    /// `ScrollState::stick_to_bottom`.
+    #[doc = " `ScrollState::stick_to_bottom`."]
     pub stick_to_bottom: bool,
-    /// The scrollbar thumb is being dragged: leave the offset alone.
+    #[doc = " The scrollbar thumb is being dragged: leave the offset alone."]
     pub dragging: bool,
 }
 
@@ -297,26 +286,16 @@ struct PreviousScroll {
     anchor: Option<AnchorSample>,
 }
 
-/// Deepest descent below a scroller when picking an anchor child.
 const ANCHOR_DEPTH: usize = 4;
-/// How far from its old index an anchor child is searched for after
-/// insertions or removals above it.
 const ANCHOR_SEARCH: usize = 64;
-/// Text nodes folded into a child's fingerprint.
 const ANCHOR_PRINT_TEXTS: usize = 4;
 
-/// Identity and content-space position of a scroll anchor child.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct AnchorSample {
     len: u8,
-    /// Child index at each level below the scroller.
     path: [u32; ANCHOR_DEPTH],
-    /// Fingerprint (group name, else leading text) at each level.
     prints: [u64; ANCHOR_DEPTH],
-    /// Structure (kind, child count, height, group name) at each level, the
-    /// fallback when the text changed in place (spinners, timers).
     shapes: [u64; ANCHOR_DEPTH],
-    /// Top edge relative to the scroller's content origin.
     top: u32,
 }
 
@@ -360,8 +339,6 @@ fn content_top(node: &LayoutNode, origin_y: u32) -> u32 {
     node.pos.1.saturating_sub(origin_y)
 }
 
-/// Pick the first child (descending into a child that straddles the viewport
-/// top) whose top edge is at or below `offset`.
 fn anchor_sample(scroller: &LayoutNode, origin_y: u32, offset: u32) -> Option<AnchorSample> {
     if offset == 0 {
         return None;
@@ -386,8 +363,6 @@ fn anchor_sample(scroller: &LayoutNode, origin_y: u32, offset: u32) -> Option<An
             }
         }
         let Some((index, child, descend)) = next else {
-            // Nothing below the viewport top at this level: anchor on the
-            // straddling parent itself, if we descended into one.
             if sample.len == 0 {
                 return None;
             }
@@ -406,7 +381,6 @@ fn anchor_sample(scroller: &LayoutNode, origin_y: u32, offset: u32) -> Option<An
     }
 }
 
-/// Find `sample` again in `scroller`'s new children and return its new top.
 fn locate_anchor(scroller: &LayoutNode, origin_y: u32, sample: &AnchorSample) -> Option<u32> {
     let mut parent = scroller;
     for level in 0..usize::from(sample.len) {
@@ -423,9 +397,6 @@ fn locate_anchor(scroller: &LayoutNode, origin_y: u32, sample: &AnchorSample) ->
                 .get(index)
                 .is_some_and(|child| node_structure(child) == sample.shapes[level])
         };
-        // Same index and content, else the same content nearby (inserted or
-        // removed siblings), else the same index and structure (text that
-        // changes in place, like a spinner or a timer).
         let index = if matches(want) {
             want
         } else if let Some(index) = (1..=ANCHOR_SEARCH)
@@ -468,11 +439,6 @@ impl FocusScrollState {
         self.anchors_prev.clear();
     }
 
-    /// Keep the content under the viewport stable when content above it
-    /// changes height, and keep `stick_to_bottom` scrollers pinned to the end
-    /// (#443). Runs after `prepare` on the freshly laid-out tree; adjustments
-    /// join `pending` so they render this frame and sync into the
-    /// `ScrollState` on its next binding. Returns whether any were added.
     pub(crate) fn anchor(
         &mut self,
         tree: &LayoutNode,
@@ -501,13 +467,10 @@ impl FocusScrollState {
                 return;
             };
             if this.revealed && this.path.iter().any(|scroll| scroll.state_id == id) {
-                // Focus reveal wins on the frame focus moved.
                 return;
             }
             let max = current.max_offset();
             let base = this.pending.get(&id).map_or(current.offset, |a| a.to);
-            // Stick only while the view was at the end last frame and nothing
-            // scrolled it back up this frame (a wheel-up disengages at once).
             let target = if policy.stick_to_bottom
                 && previous.offset >= previous.max
                 && current.offset >= previous.offset
@@ -555,8 +518,6 @@ impl FocusScrollState {
         changed
     }
 
-    /// Remember this frame's final offsets, limits and anchor samples for the
-    /// next frame's `anchor` pass.
     pub(crate) fn record_anchors(&mut self, geometry: &GeometryFeedback) {
         self.anchors_prev.clear();
         for scroll in &geometry.scrolls {
@@ -575,7 +536,6 @@ impl FocusScrollState {
     pub(crate) fn prepare(&mut self, focused: Option<usize>, geometry: &GeometryFeedback) -> bool {
         self.pending.clear();
         self.revealed = false;
-        // Current layout bounds can shrink before the next state-binding pass.
         for &scroll in &geometry.scrolls {
             if scroll.follow_focus.is_some() {
                 self.adjust(scroll, scroll.offset.min(scroll.max_offset()));
@@ -615,8 +575,6 @@ impl FocusScrollState {
         self.revealed = true;
         std::mem::swap(&mut self.path, &mut self.scratch_path);
 
-        // Walk from inner to outer: each ancestor sees the already-scrolled
-        // and clipped child, not its original unbounded document position.
         let mut rect = NavigationRect::from(clipped);
         let mut caret = target.caret.map(NavigationRect::from);
         let mut parent = target.scroll;

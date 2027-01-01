@@ -1,5 +1,3 @@
-//! Unit tests for widget state types.
-
 use super::*;
 
 #[test]
@@ -247,8 +245,6 @@ fn select_filtered_indices_empty_query_returns_all() {
 fn select_filtered_indices_fuzzy_subsequence_preserves_order() {
     let mut state = SelectState::new(vec!["Apple", "Banana", "Cherry", "Mango"]);
     state.filter = "an".to_string();
-    // "an" is a subsequence of Banana and Mango but not Apple/Cherry; original
-    // order is preserved (no score reordering).
     assert_eq!(state.filtered_indices(), vec![1, 3]);
 }
 
@@ -396,15 +392,14 @@ fn paginator_new_clamps_per_page_to_one() {
     assert_eq!(state.per_page, 1);
     assert_eq!(state.page, 0);
     assert_eq!(state.style, PaginatorStyle::Dots);
-    // No division by zero.
     assert_eq!(state.total_pages(), 30);
 }
 
 #[test]
 fn paginator_total_pages() {
-    assert_eq!(PaginatorState::new(0, 5).total_pages(), 1); // empty -> 1 page
-    assert_eq!(PaginatorState::new(10, 3).total_pages(), 4); // ceil(10/3)
-    assert_eq!(PaginatorState::new(9, 3).total_pages(), 3); // exact multiple
+    assert_eq!(PaginatorState::new(0, 5).total_pages(), 1);
+    assert_eq!(PaginatorState::new(10, 3).total_pages(), 4);
+    assert_eq!(PaginatorState::new(9, 3).total_pages(), 3);
     assert_eq!(PaginatorState::new(1, 10).total_pages(), 1);
 }
 
@@ -414,7 +409,7 @@ fn paginator_page_bounds() {
     assert_eq!(state.page_bounds(), (0, 3));
     state.set_page(1);
     assert_eq!(state.page_bounds(), (3, 6));
-    state.set_page(3); // last (partial) page
+    state.set_page(3);
     assert_eq!(state.page_bounds(), (9, 10));
 }
 
@@ -426,18 +421,18 @@ fn paginator_page_bounds_empty_is_zero_zero() {
 
 #[test]
 fn paginator_next_prev_clamp_both_ends() {
-    let mut state = PaginatorState::new(6, 3); // 2 pages
-    state.prev_page(); // already at 0
+    let mut state = PaginatorState::new(6, 3);
+    state.prev_page();
     assert_eq!(state.page, 0);
     state.next_page();
     assert_eq!(state.page, 1);
-    state.next_page(); // already last
+    state.next_page();
     assert_eq!(state.page, 1);
 }
 
 #[test]
 fn paginator_set_page_clamps_into_range() {
-    let mut state = PaginatorState::new(10, 3); // 4 pages
+    let mut state = PaginatorState::new(10, 3);
     state.set_page(99);
     assert_eq!(state.page, 3);
     state.set_page(1);
@@ -448,23 +443,21 @@ fn paginator_set_page_clamps_into_range() {
 fn paginator_set_total_items_reclamps_page() {
     let mut state = PaginatorState::new(10, 3);
     state.set_page(3);
-    state.set_total_items(3); // now only 1 page
+    state.set_total_items(3);
     assert_eq!(state.total_items, 3);
     assert_eq!(state.page, 0);
 }
 
 #[test]
 fn paginator_set_per_page_reclamps_page() {
-    let mut state = PaginatorState::new(10, 3); // 4 pages
+    let mut state = PaginatorState::new(10, 3);
     state.set_page(3);
-    state.set_per_page(10); // now only 1 page
+    state.set_per_page(10);
     assert_eq!(state.per_page, 10);
     assert_eq!(state.page, 0);
-    state.set_per_page(0); // clamps to 1
+    state.set_per_page(0);
     assert_eq!(state.per_page, 1);
 }
-
-// ── Color picker ──────────────────────────────────────────────────────
 
 #[test]
 fn color_picker_tailwind_has_22_swatches_and_defaults() {
@@ -525,13 +518,11 @@ fn parse_hex_color_accepts_six_and_three_digit_forms() {
         Some(crate::Color::Rgb(255, 255, 255))
     );
     assert_eq!(parse_hex_color("#000000"), Some(crate::Color::Rgb(0, 0, 0)));
-    // #RGB expands each nibble.
     assert_eq!(
         parse_hex_color("#fff"),
         Some(crate::Color::Rgb(255, 255, 255))
     );
     assert_eq!(parse_hex_color("#0a0"), Some(crate::Color::Rgb(0, 170, 0)));
-    // Surrounding whitespace is trimmed.
     assert_eq!(
         parse_hex_color("  #3b82f6 "),
         Some(crate::Color::Rgb(59, 130, 246))
@@ -540,10 +531,10 @@ fn parse_hex_color_accepts_six_and_three_digit_forms() {
 
 #[test]
 fn parse_hex_color_rejects_malformed_input() {
-    assert_eq!(parse_hex_color("3b82f6"), None); // missing '#'
-    assert_eq!(parse_hex_color("#zzzzzz"), None); // non-hex digits
-    assert_eq!(parse_hex_color("#12345"), None); // wrong length
-    assert_eq!(parse_hex_color("#1234567"), None); // too long
+    assert_eq!(parse_hex_color("3b82f6"), None);
+    assert_eq!(parse_hex_color("#zzzzzz"), None);
+    assert_eq!(parse_hex_color("#12345"), None);
+    assert_eq!(parse_hex_color("#1234567"), None);
     assert_eq!(parse_hex_color(""), None);
     assert_eq!(parse_hex_color("#"), None);
 }
@@ -560,21 +551,16 @@ fn color_hex_label_formats_rgb_only() {
 
 #[test]
 fn color_picker_swatch_downsamples_for_eight_bit() {
-    // Locks the render contract: an RGB swatch degrades to an Indexed cell
-    // under EightBit (the terminal flush layer applies this on output).
     let swatch = crate::Color::Rgb(59, 130, 246);
     assert!(matches!(
         swatch.downsampled(crate::ColorDepth::EightBit),
         crate::Color::Indexed(_)
     ));
-    // Under NoColor no background color is emitted.
     assert_eq!(
         swatch.downsampled(crate::ColorDepth::NoColor),
         crate::Color::Reset
     );
 }
-
-// ── Form validators ──────────────────────────────────────────────────────
 
 #[test]
 fn validators_required_rejects_empty_and_whitespace() {
@@ -594,11 +580,11 @@ fn validators_email_structural_check() {
     assert!(v("a").is_err());
     assert!(v("a@").is_err());
     assert!(v("@b.co").is_err());
-    assert!(v("a@b").is_err()); // no dot in domain
-    assert!(v("a@@b.co").is_err()); // two '@'
-    assert!(v("a b@c.co").is_err()); // whitespace
-    assert!(v("a@.co").is_err()); // empty host label
-    assert!(v("a@b.").is_err()); // empty tld
+    assert!(v("a@b").is_err());
+    assert!(v("a@@b.co").is_err());
+    assert!(v("a b@c.co").is_err());
+    assert!(v("a@.co").is_err());
+    assert!(v("a@b.").is_err());
 }
 
 #[test]
@@ -610,7 +596,7 @@ fn validators_range_i64_bounds_and_parse() {
     assert!(v("5").is_ok());
     assert!(v("1").is_ok());
     assert!(v("10").is_ok());
-    assert!(v(" 5 ").is_ok()); // trims
+    assert!(v(" 5 ").is_ok());
 }
 
 #[test]
@@ -631,25 +617,23 @@ fn validators_one_of_exact_match() {
     let v = validators::one_of(&["admin", "user"], "bad role");
     assert!(v("admin").is_ok());
     assert!(v("user").is_ok());
-    assert_eq!(v("Admin"), Err("bad role".to_string())); // case-sensitive
+    assert_eq!(v("Admin"), Err("bad role".to_string()));
     assert_eq!(v("guest"), Err("bad role".to_string()));
 }
 
 #[test]
 fn validators_regex_glob_matcher() {
-    // '.' = any char, '*' = zero-or-more, fully anchored.
     let v = validators::regex("a.c", "no match");
     assert!(v("abc").is_ok());
     assert!(v("axc").is_ok());
-    assert!(v("ac").is_err()); // '.' needs exactly one char
-    assert!(v("abcd").is_err()); // anchored to end
+    assert!(v("ac").is_err());
+    assert!(v("abcd").is_err());
 
-    // "a*" = literal 'a' then zero-or-more of any char.
     let star = validators::regex("a*", "no match");
-    assert!(star("").is_err()); // missing the leading literal 'a'
+    assert!(star("").is_err());
     assert!(star("a").is_ok());
     assert!(star("aaaa").is_ok());
-    assert!(star("abcd").is_ok()); // 'a' then '*' soaks the rest
+    assert!(star("abcd").is_ok());
 
     let anchored = validators::regex("^foo$", "no match");
     assert!(anchored("foo").is_ok());
@@ -662,7 +646,6 @@ fn validators_regex_glob_matcher() {
 
 #[test]
 fn validator_closure_captures_outer_state() {
-    // Proves the boxed closure form: captures `min`, impossible with a fn ptr.
     let min: usize = 4;
     let v = Validator::new(move |s: &str| {
         if s.chars().count() >= min {
@@ -681,14 +664,11 @@ fn form_field_validate_builder_runs_first_failure() {
         .validate(validators::required("required"))
         .validate(validators::email());
     assert_eq!(field.validator_count(), 2);
-    // Empty -> first validator (required) fails.
     assert!(!field.run_validators());
     assert_eq!(field.error.as_deref(), Some("required"));
-    // Non-empty but not an email -> second validator fails.
     field.input.value = "abc".into();
     assert!(!field.run_validators());
     assert_eq!(field.error.as_deref(), Some("invalid email"));
-    // Valid email -> clears.
     field.input.value = "a@b.co".into();
     assert!(field.run_validators());
     assert_eq!(field.error, None);
@@ -713,11 +693,9 @@ fn form_state_is_valid_and_errors() {
     let mut form = FormState::new()
         .field(FormField::new("Name").validate(validators::required("name required")))
         .field(FormField::new("Email").validate(validators::email()));
-    // No validation run yet -> no errors -> valid.
     assert!(form.is_valid());
     assert!(form.errors().is_empty());
 
-    // Run all -> both empty fields fail.
     assert!(!form.validate_all());
     assert!(!form.is_valid());
     let errors = form.errors();
@@ -725,7 +703,6 @@ fn form_state_is_valid_and_errors() {
     assert_eq!(errors[0], (0, "name required"));
     assert_eq!(errors[1], (1, "invalid email"));
 
-    // Fix both -> valid.
     form.fields[0].input.value = "Jane".into();
     form.fields[1].input.value = "jane@example.com".into();
     assert!(form.validate_all());
@@ -755,7 +732,6 @@ fn form_state_validate_with_cross_field_rule() {
     );
     assert_eq!(form.errors(), vec![(1, "passwords must match")]);
 
-    // Make them match -> no cross-field error reported.
     form.fields[1].input.value = "secret".into();
     let ok = form.validate_with(|f| {
         if f.value(0) != f.value(1) {

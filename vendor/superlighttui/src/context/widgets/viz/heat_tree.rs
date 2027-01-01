@@ -1,19 +1,7 @@
-//! Heatmap (full-cell and half-block) and squarified treemap widgets.
-
 use super::*;
 
 impl Context {
-    /// Render a heatmap from a 2D data grid.
-    ///
-    /// Each cell maps to a block character with color intensity:
-    /// low values -> dim/dark, high values -> bright/saturated.
-    ///
-    /// # Arguments
-    /// * `data` - Row-major 2D grid (outer = rows, inner = columns)
-    /// * `width` - Widget width in terminal cells
-    /// * `height` - Widget height in terminal cells
-    /// * `low_color` - Color for minimum values
-    /// * `high_color` - Color for maximum values
+    #[doc = " Render a heatmap from a 2D data grid."]
     pub fn heatmap(
         &mut self,
         data: &[Vec<f64>],
@@ -126,23 +114,7 @@ impl Context {
         response
     }
 
-    /// Render a heatmap using half-block characters for 2× vertical resolution.
-    ///
-    /// Each terminal cell packs two data rows using `▀` with `fg` for the upper
-    /// half and `bg` for the lower half. This doubles the effective vertical
-    /// resolution compared to [`heatmap`](Self::heatmap).
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// use slt::Color;
-    /// let data: Vec<Vec<f64>> = (0..20)
-    ///     .map(|r| (0..40).map(|c| ((r * 3 + c * 7) % 20) as f64).collect())
-    ///     .collect();
-    /// ui.heatmap_halfblock(&data, 40, 10, Color::Rgb(10, 10, 40), Color::Rgb(255, 80, 30));
-    /// # });
-    /// ```
+    #[doc = " Render a heatmap using half-block characters for 2× vertical resolution."]
     pub fn heatmap_halfblock(
         &mut self,
         data: &[Vec<f64>],
@@ -181,7 +153,6 @@ impl Context {
         let data = data.to_vec();
         let cols = width as usize;
         let rows = height as usize;
-        // Each terminal row maps to 2 data rows
         let virtual_rows = rows * 2;
 
         let response = self.interaction();
@@ -234,25 +205,7 @@ impl Context {
         response
     }
 
-    /// Render a treemap using the squarified layout algorithm.
-    ///
-    /// Each item occupies a rectangle proportional to its value, filled with the
-    /// item's color and labeled when space permits.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// use slt::{TreemapItem, Color};
-    /// let items = vec![
-    ///     TreemapItem::new("Rust", 40.0, Color::Cyan),
-    ///     TreemapItem::new("Go", 25.0, Color::Blue),
-    ///     TreemapItem::new("Python", 20.0, Color::Yellow),
-    ///     TreemapItem::new("Java", 15.0, Color::Red),
-    /// ];
-    /// ui.treemap(&items);
-    /// # });
-    /// ```
+    #[doc = " Render a treemap using the squarified layout algorithm."]
     pub fn treemap(&mut self, items: &[TreemapItem]) -> Response {
         if items.is_empty() {
             return Response::none();
@@ -274,11 +227,10 @@ impl Context {
                 return;
             }
 
-            // Filter out items that would be too small to render (< 1 cell)
             let total_area = w as f64 * h as f64;
             let max_value = items.iter().map(|item| item.value).fold(0.0, f64::max);
             let total_value: f64 = items.iter().map(|item| item.value / max_value).sum();
-            let min_area_threshold = 1.0; // at least 1 cell
+            let min_area_threshold = 1.0;
             let visible_items: Vec<&TreemapItem> = if total_value > 0.0 {
                 items
                     .iter()
@@ -294,12 +246,10 @@ impl Context {
                 return;
             }
 
-            // Build filtered items for layout
             let filtered: Vec<TreemapItem> = visible_items.into_iter().cloned().collect();
             let rects = squarify_layout(&filtered, 0.0, 0.0, w as f64, h as f64);
 
             for (item, r) in filtered.iter().zip(rects.iter()) {
-                // Integer cell bounds — use round for consistent placement
                 let x0 = r.x.round() as usize;
                 let y0 = r.y.round() as usize;
                 let x1 = (r.x + r.w).round() as usize;
@@ -311,7 +261,6 @@ impl Context {
                     continue;
                 }
 
-                // Fill the rectangle with the item's color
                 for row in y0..y1.min(h) {
                     for col in x0..x1.min(w) {
                         buf.set_char(
@@ -325,8 +274,6 @@ impl Context {
 
                 let text_color = treemap_label_color(item.color);
 
-                // Label: truncate to fit with ellipsis, center in cell
-                // (unicode-safe, fix #112; ellipsis fix for fix #v020-truncate)
                 if cell_w >= 2 {
                     let max_label_w = cell_w.saturating_sub(1);
                     let label_owned = crate::chart::truncate_label(&item.label, max_label_w);
@@ -343,7 +290,6 @@ impl Context {
                         );
                     }
 
-                    // Value label below if space permits
                     if cell_h >= 3 {
                         let value_str = format_compact_number(item.value);
                         let value_y = label_y + 1;
@@ -366,19 +312,19 @@ impl Context {
     }
 }
 
-/// A single item in a treemap.
+#[doc = " A single item in a treemap."]
 #[derive(Debug, Clone)]
 pub struct TreemapItem {
-    /// Display label.
+    #[doc = " Display label."]
     pub label: String,
-    /// Numeric value determining area.
+    #[doc = " Numeric value determining area."]
     pub value: f64,
-    /// Fill color for this item's rectangle.
+    #[doc = " Fill color for this item's rectangle."]
     pub color: Color,
 }
 
 impl TreemapItem {
-    /// Create a new treemap item.
+    #[doc = " Create a new treemap item."]
     pub fn new(label: impl Into<String>, value: f64, color: Color) -> Self {
         Self {
             label: label.into(),
@@ -388,7 +334,6 @@ impl TreemapItem {
     }
 }
 
-/// Rectangle produced by the squarified layout.
 #[derive(Clone)]
 struct LayoutRect {
     x: f64,
@@ -397,7 +342,6 @@ struct LayoutRect {
     h: f64,
 }
 
-/// Squarified treemap layout algorithm (Bruls, Huizing, van Wijk 2000).
 fn squarify_layout(items: &[TreemapItem], x: f64, y: f64, w: f64, h: f64) -> Vec<LayoutRect> {
     if items.is_empty()
         || !x.is_finite()
@@ -437,7 +381,6 @@ fn squarify_layout(items: &[TreemapItem], x: f64, y: f64, w: f64, h: f64) -> Vec
         })
         .sum();
 
-    // Normalize values to fill the available area
     let area = w * h;
     let mut sorted_indices: Vec<usize> = (0..items.len()).collect();
     sorted_indices.sort_by(|a, b| items[*b].value.total_cmp(&items[*a].value));
@@ -467,16 +410,6 @@ fn squarify_layout(items: &[TreemapItem], x: f64, y: f64, w: f64, h: f64) -> Vec
     result
 }
 
-/// Incremental form of [`worst_ratio`] that uses pre-aggregated row statistics.
-///
-/// `sum` is the total of all areas in the row (including non-positive ones, to
-/// match `row.iter().sum()`). `pos_max` and `pos_min` are the max/min over
-/// strictly positive areas only — set them to `f64::NEG_INFINITY` / `f64::INFINITY`
-/// when there are no positives. `pos_count` is the number of strictly positive areas.
-///
-/// Returns the same value as `worst_ratio` for any row whose sum/min/max/count
-/// match, since `worst_ratio`'s loop reduces to `max(side²·max / sum², sum² / (side²·min))`
-/// when all summed areas are positive, and to `0.0` when none are.
 #[inline]
 fn worst_ratio_incremental(
     sum: f64,
@@ -493,7 +426,6 @@ fn worst_ratio_incremental(
     }
     let s2 = side * side;
     let sum2 = sum * sum;
-    // sum2 > 0 here because pos_count > 0 implies sum > 0.
     (s2 * pos_max / sum2).max(sum2 / (s2 * pos_min))
 }
 
@@ -518,9 +450,6 @@ fn squarify_recursive(
     let short_side = w.min(h);
     let mut row: Vec<f64> = Vec::new();
     let mut row_indices: Vec<usize> = Vec::new();
-    // Incremental row statistics avoid cloning `row` each iteration just to
-    // probe the ratio of `row + [area]`. `pos_*` track positive-only stats to
-    // match `worst_ratio`'s zero-skip behavior exactly.
     let mut row_sum_acc = 0f64;
     let mut row_pos_max = f64::NEG_INFINITY;
     let mut row_pos_min = f64::INFINITY;
@@ -560,12 +489,10 @@ fn squarify_recursive(
             row_pos_min = cand_pos_min;
             row_pos_count = cand_pos_count;
         } else {
-            // Layout the current row
             let row_sum: f64 = row.iter().sum();
             let row_fraction = row_sum / (w * h).max(f64::EPSILON);
 
             if w >= h {
-                // Lay out vertically on the left
                 let row_w = w * row_fraction;
                 let mut cy = y;
                 for (j, &a) in row.iter().enumerate() {
@@ -592,7 +519,6 @@ fn squarify_recursive(
                     result,
                 );
             } else {
-                // Lay out horizontally on top
                 let row_h = h * row_fraction;
                 let mut cx = x;
                 for (j, &a) in row.iter().enumerate() {
@@ -623,7 +549,6 @@ fn squarify_recursive(
         }
     }
 
-    // Layout remaining row
     if !row.is_empty() {
         let row_sum: f64 = row.iter().sum();
         if w >= h {
@@ -662,10 +587,6 @@ fn squarify_recursive(
     }
 }
 
-/// Linearly interpolate between two RGB colors.
-///
-/// Both colors must be `Color::Rgb` for true interpolation; mixed/named inputs
-/// fall back to a binary threshold at `t = 0.5`. `t` is clamped to `[0.0, 1.0]`.
 #[inline]
 fn blend_color(a: Color, b: Color, t: f64) -> Color {
     let t = if t.is_finite() {
@@ -689,7 +610,6 @@ fn blend_color(a: Color, b: Color, t: f64) -> Color {
     }
 }
 
-/// Choose a contrasting label color for treemap cells.
 fn treemap_label_color(bg: Color) -> Color {
     Color::contrast_fg(bg)
 }

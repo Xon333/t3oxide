@@ -1,12 +1,3 @@
-//! Terminal input events.
-//!
-//! This module defines the event types that SLT delivers to your UI closure
-//! each frame: keyboard, mouse, resize, paste, and focus events. In most
-//! cases you'll use the convenience methods on [`crate::Context`] (e.g.,
-//! [`Context::key`](crate::Context::key),
-//! [`Context::mouse_down`](crate::Context::mouse_down)) instead of matching
-//! on these types directly.
-
 #[cfg(feature = "crossterm")]
 use crossterm::event as crossterm_event;
 
@@ -19,30 +10,26 @@ mod native;
 #[cfg(feature = "crossterm")]
 pub(crate) use reply::{poll, read};
 
-/// A terminal input event.
-///
-/// Produced each frame by the run loop and passed to your UI closure via
-/// [`crate::Context`]. Use the helper methods on `Context` (e.g., `key()`,
-/// `key_code()`) rather than matching on this type directly.
+#[doc = " A terminal input event."]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
-    /// A keyboard event.
+    #[doc = " A keyboard event."]
     Key(KeyEvent),
-    /// A mouse event (requires `mouse: true` in [`crate::RunConfig`]).
+    #[doc = " A mouse event (requires `mouse: true` in [`crate::RunConfig`])."]
     Mouse(MouseEvent),
-    /// The terminal was resized to the given `(columns, rows)`.
+    #[doc = " The terminal was resized to the given `(columns, rows)`."]
     Resize(u32, u32),
-    /// Pasted text (bracketed paste). May contain newlines.
+    #[doc = " Pasted text (bracketed paste). May contain newlines."]
     Paste(String),
-    /// The terminal window gained focus.
+    #[doc = " The terminal window gained focus."]
     FocusGained,
-    /// The terminal window lost focus. Used to clear hover state.
+    #[doc = " The terminal window lost focus. Used to clear hover state."]
     FocusLost,
 }
 
 impl Event {
-    /// Create a key press event for a character.
+    #[doc = " Create a key press event for a character."]
     pub fn key_char(c: char) -> Self {
         Event::Key(KeyEvent {
             code: KeyCode::Char(c),
@@ -51,7 +38,7 @@ impl Event {
         })
     }
 
-    /// Create a key press event for a special key.
+    #[doc = " Create a key press event for a special key."]
     pub fn key(code: KeyCode) -> Self {
         Event::Key(KeyEvent {
             code,
@@ -60,7 +47,7 @@ impl Event {
         })
     }
 
-    /// Create a key press event with Ctrl modifier.
+    #[doc = " Create a key press event with Ctrl modifier."]
     pub fn key_ctrl(c: char) -> Self {
         Event::Key(KeyEvent {
             code: KeyCode::Char(c),
@@ -69,7 +56,7 @@ impl Event {
         })
     }
 
-    /// Create a key press event with custom modifiers.
+    #[doc = " Create a key press event with custom modifiers."]
     pub fn key_mod(code: KeyCode, modifiers: KeyModifiers) -> Self {
         Event::Key(KeyEvent {
             code,
@@ -78,12 +65,12 @@ impl Event {
         })
     }
 
-    /// Create a terminal resize event.
+    #[doc = " Create a terminal resize event."]
     pub fn resize(width: u32, height: u32) -> Self {
         Event::Resize(width, height)
     }
 
-    /// Create a left mouse click event at (x, y).
+    #[doc = " Create a left mouse click event at (x, y)."]
     pub fn mouse_click(x: u32, y: u32) -> Self {
         Event::Mouse(MouseEvent {
             kind: MouseKind::Down(MouseButton::Left),
@@ -95,7 +82,7 @@ impl Event {
         })
     }
 
-    /// Create a mouse move event at the given position.
+    #[doc = " Create a mouse move event at the given position."]
     pub fn mouse_move(x: u32, y: u32) -> Self {
         Event::Mouse(MouseEvent {
             kind: MouseKind::Moved,
@@ -107,7 +94,7 @@ impl Event {
         })
     }
 
-    /// Create a left mouse drag event at (x, y).
+    #[doc = " Create a left mouse drag event at (x, y)."]
     pub fn mouse_drag(x: u32, y: u32) -> Self {
         Event::Mouse(MouseEvent {
             kind: MouseKind::Drag(MouseButton::Left),
@@ -119,7 +106,7 @@ impl Event {
         })
     }
 
-    /// Create a left mouse button release event at (x, y).
+    #[doc = " Create a left mouse button release event at (x, y)."]
     pub fn mouse_up(x: u32, y: u32) -> Self {
         Event::Mouse(MouseEvent {
             kind: MouseKind::Up(MouseButton::Left),
@@ -131,7 +118,7 @@ impl Event {
         })
     }
 
-    /// Create a scroll up event at the given position.
+    #[doc = " Create a scroll up event at the given position."]
     pub fn scroll_up(x: u32, y: u32) -> Self {
         Event::Mouse(MouseEvent {
             kind: MouseKind::ScrollUp,
@@ -143,7 +130,7 @@ impl Event {
         })
     }
 
-    /// Create a scroll down event at the given position.
+    #[doc = " Create a scroll down event at the given position."]
     pub fn scroll_down(x: u32, y: u32) -> Self {
         Event::Mouse(MouseEvent {
             kind: MouseKind::ScrollDown,
@@ -155,7 +142,7 @@ impl Event {
         })
     }
 
-    /// Create a key release event for a character.
+    #[doc = " Create a key release event for a character."]
     pub fn key_release(c: char) -> Self {
         Event::Key(KeyEvent {
             code: KeyCode::Char(c),
@@ -164,12 +151,12 @@ impl Event {
         })
     }
 
-    /// Create a paste event with the given text.
+    #[doc = " Create a paste event with the given text."]
     pub fn paste(text: impl Into<String>) -> Self {
         Event::Paste(text.into())
     }
 
-    /// Returns the key event data if this is a `Key` variant.
+    #[doc = " Returns the key event data if this is a `Key` variant."]
     pub fn as_key(&self) -> Option<&KeyEvent> {
         match self {
             Event::Key(k) => Some(k),
@@ -177,7 +164,7 @@ impl Event {
         }
     }
 
-    /// Returns the mouse event data if this is a `Mouse` variant.
+    #[doc = " Returns the mouse event data if this is a `Mouse` variant."]
     pub fn as_mouse(&self) -> Option<&MouseEvent> {
         match self {
             Event::Mouse(m) => Some(m),
@@ -185,7 +172,7 @@ impl Event {
         }
     }
 
-    /// Returns `(columns, rows)` if this is a `Resize` variant.
+    #[doc = " Returns `(columns, rows)` if this is a `Resize` variant."]
     pub fn as_resize(&self) -> Option<(u32, u32)> {
         match self {
             Event::Resize(w, h) => Some((*w, *h)),
@@ -193,7 +180,7 @@ impl Event {
         }
     }
 
-    /// Returns the pasted text if this is a `Paste` variant.
+    #[doc = " Returns the pasted text if this is a `Paste` variant."]
     pub fn as_paste(&self) -> Option<&str> {
         match self {
             Event::Paste(s) => Some(s),
@@ -201,45 +188,45 @@ impl Event {
         }
     }
 
-    /// Returns `true` if this is a `Key` event.
+    #[doc = " Returns `true` if this is a `Key` event."]
     pub fn is_key(&self) -> bool {
         matches!(self, Event::Key(_))
     }
 
-    /// Returns `true` if this is a `Mouse` event.
+    #[doc = " Returns `true` if this is a `Mouse` event."]
     pub fn is_mouse(&self) -> bool {
         matches!(self, Event::Mouse(_))
     }
 }
 
-/// A keyboard event with key code and modifiers.
+#[doc = " A keyboard event with key code and modifiers."]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyEvent {
-    /// The key that was pressed.
+    #[doc = " The key that was pressed."]
     pub code: KeyCode,
-    /// Modifier keys held at the time of the press.
+    #[doc = " Modifier keys held at the time of the press."]
     pub modifiers: KeyModifiers,
-    /// The type of key event. Always `Press` without Kitty keyboard protocol.
+    #[doc = " The type of key event. Always `Press` without Kitty keyboard protocol."]
     pub kind: KeyEventKind,
 }
 
 impl KeyEvent {
-    /// Returns `true` if this is a press of the given character (no modifiers).
+    #[doc = " Returns `true` if this is a press of the given character (no modifiers)."]
     pub fn is_char(&self, c: char) -> bool {
         self.code == KeyCode::Char(c)
             && self.modifiers == KeyModifiers::NONE
             && self.kind == KeyEventKind::Press
     }
 
-    /// Returns `true` if this is Ctrl+`c`.
+    #[doc = " Returns `true` if this is Ctrl+`c`."]
     pub fn is_ctrl_char(&self, c: char) -> bool {
         self.code == KeyCode::Char(c)
             && self.modifiers == KeyModifiers::CONTROL
             && self.kind == KeyEventKind::Press
     }
 
-    /// Returns `true` if this is a press of the given key code (no modifiers).
+    #[doc = " Returns `true` if this is a press of the given key code (no modifiers)."]
     pub fn is_code(&self, code: KeyCode) -> bool {
         self.code == code
             && self.modifiers == KeyModifiers::NONE
@@ -247,212 +234,158 @@ impl KeyEvent {
     }
 }
 
-/// The type of key event.
+#[doc = " The type of key event."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeyEventKind {
-    /// Key was pressed.
+    #[doc = " Key was pressed."]
     Press,
-    /// Key was released (requires Kitty keyboard protocol).
+    #[doc = " Key was released (requires Kitty keyboard protocol)."]
     Release,
-    /// Key is being held/repeated (requires Kitty keyboard protocol).
+    #[doc = " Key is being held/repeated (requires Kitty keyboard protocol)."]
     Repeat,
 }
 
-/// Key identifier.
-///
-/// Covers printable characters, control keys, arrow keys, function keys,
-/// and navigation keys. Unrecognized keys are silently dropped by the
-/// crossterm conversion layer.
+#[doc = " Key identifier."]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyCode {
-    /// A printable character (letter, digit, symbol, space, etc.).
+    #[doc = " A printable character (letter, digit, symbol, space, etc.)."]
     Char(char),
-    /// Enter / Return key.
+    #[doc = " Enter / Return key."]
     Enter,
-    /// Backspace key.
+    #[doc = " Backspace key."]
     Backspace,
-    /// Tab key (forward tab).
+    #[doc = " Tab key (forward tab)."]
     Tab,
-    /// Shift+Tab (back tab).
+    #[doc = " Shift+Tab (back tab)."]
     BackTab,
-    /// Escape key.
+    #[doc = " Escape key."]
     Esc,
-    /// Up arrow key.
+    #[doc = " Up arrow key."]
     Up,
-    /// Down arrow key.
+    #[doc = " Down arrow key."]
     Down,
-    /// Left arrow key.
+    #[doc = " Left arrow key."]
     Left,
-    /// Right arrow key.
+    #[doc = " Right arrow key."]
     Right,
-    /// Home key.
+    #[doc = " Home key."]
     Home,
-    /// End key.
+    #[doc = " End key."]
     End,
-    /// Page Up key.
+    #[doc = " Page Up key."]
     PageUp,
-    /// Page Down key.
+    #[doc = " Page Down key."]
     PageDown,
-    /// Delete (forward delete) key.
+    #[doc = " Delete (forward delete) key."]
     Delete,
-    /// Insert key.
+    #[doc = " Insert key."]
     Insert,
-    /// Null key (Ctrl+Space on some terminals).
+    #[doc = " Null key (Ctrl+Space on some terminals)."]
     Null,
-    /// Caps Lock key (Kitty keyboard protocol only).
+    #[doc = " Caps Lock key (Kitty keyboard protocol only)."]
     CapsLock,
-    /// Scroll Lock key (Kitty keyboard protocol only).
+    #[doc = " Scroll Lock key (Kitty keyboard protocol only)."]
     ScrollLock,
-    /// Num Lock key (Kitty keyboard protocol only).
+    #[doc = " Num Lock key (Kitty keyboard protocol only)."]
     NumLock,
-    /// Print Screen key (Kitty keyboard protocol only).
+    #[doc = " Print Screen key (Kitty keyboard protocol only)."]
     PrintScreen,
-    /// Pause/Break key (Kitty keyboard protocol only).
+    #[doc = " Pause/Break key (Kitty keyboard protocol only)."]
     Pause,
-    /// Menu / context menu key.
+    #[doc = " Menu / context menu key."]
     Menu,
-    /// Keypad center key (numpad 5 without NumLock).
+    #[doc = " Keypad center key (numpad 5 without NumLock)."]
     KeypadBegin,
-    /// Function key `F1`..`F12` (and beyond). The inner `u8` is the number.
+    #[doc = " Function key `F1`..`F12` (and beyond). The inner `u8` is the number."]
     F(u8),
-    /// A modifier key pressed on its own (a bare Ctrl/Shift/Alt/Super press
-    /// or release, with no accompanying character).
-    ///
-    /// Only delivered when the Kitty keyboard protocol is active **and**
-    /// [`RunConfig::report_all_keys(true)`](crate::RunConfig::report_all_keys)
-    /// was set, on a supporting terminal (kitty, Ghostty, WezTerm). Most
-    /// terminals never emit these, so handlers must treat them as optional.
-    ///
-    /// Since 0.21.0.
+    #[doc = " A modifier key pressed on its own (a bare Ctrl/Shift/Alt/Super press"]
+    #[doc = " or release, with no accompanying character)."]
     Modifier(ModifierKey),
 }
 
-/// A modifier key reported on its own (no character), e.g. a bare Ctrl press.
-///
-/// Mirrors crossterm's `ModifierKeyCode` with SLT naming. Only delivered when
-/// the Kitty keyboard protocol is active **and**
-/// [`RunConfig::report_all_keys(true)`](crate::RunConfig::report_all_keys) was
-/// set, on a supporting terminal (kitty, Ghostty, WezTerm). Most terminals
-/// never emit these.
-///
-/// Useful for vi-style leader/chord overlays ("Ctrl is being held") and
-/// hold-to-repeat affordances keyed off a modifier-down → modifier-up window.
-///
-/// Since 0.21.0.
-///
-/// # Example
-///
-/// ```no_run
-/// use slt::{KeyCode, ModifierKey, RunConfig};
-///
-/// // `report_all_keys` only has an effect with `kitty_keyboard` enabled.
-/// let cfg = RunConfig::default().kitty_keyboard(true).report_all_keys(true);
-/// slt::run_with(cfg, |ui| {
-///     if ui.key_code(KeyCode::Modifier(ModifierKey::LeftCtrl)) {
-///         ui.text("Left Ctrl is down");
-///     }
-/// })
-/// .unwrap();
-/// ```
+#[doc = " A modifier key reported on its own (no character), e.g. a bare Ctrl press."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModifierKey {
-    /// Left Shift key.
+    #[doc = " Left Shift key."]
     LeftShift,
-    /// Left Control key.
+    #[doc = " Left Control key."]
     LeftCtrl,
-    /// Left Alt / Option key.
+    #[doc = " Left Alt / Option key."]
     LeftAlt,
-    /// Left Super key (Cmd on macOS, Win on Windows).
+    #[doc = " Left Super key (Cmd on macOS, Win on Windows)."]
     LeftSuper,
-    /// Right Shift key.
+    #[doc = " Right Shift key."]
     RightShift,
-    /// Right Control key.
+    #[doc = " Right Control key."]
     RightCtrl,
-    /// Right Alt / Option key.
+    #[doc = " Right Alt / Option key."]
     RightAlt,
-    /// Right Super key (Cmd on macOS, Win on Windows).
+    #[doc = " Right Super key (Cmd on macOS, Win on Windows)."]
     RightSuper,
-    /// Left Hyper key.
+    #[doc = " Left Hyper key."]
     LeftHyper,
-    /// Left Meta key.
+    #[doc = " Left Meta key."]
     LeftMeta,
-    /// Right Hyper key.
+    #[doc = " Right Hyper key."]
     RightHyper,
-    /// Right Meta key.
+    #[doc = " Right Meta key."]
     RightMeta,
-    /// ISO Level 3 Shift key (AltGr).
+    #[doc = " ISO Level 3 Shift key (AltGr)."]
     IsoLevel3Shift,
-    /// ISO Level 5 Shift key.
+    #[doc = " ISO Level 5 Shift key."]
     IsoLevel5Shift,
 }
 
-/// Modifier keys held during a key press.
-///
-/// Stored as bitflags in a `u8`. Check individual modifiers with
-/// [`KeyModifiers::contains`].
+#[doc = " Modifier keys held during a key press."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct KeyModifiers(pub u8);
 
 impl KeyModifiers {
-    /// No modifier keys held.
+    #[doc = " No modifier keys held."]
     pub const NONE: Self = Self(0);
-    /// Shift key held.
+    #[doc = " Shift key held."]
     pub const SHIFT: Self = Self(1 << 0);
-    /// Control key held.
+    #[doc = " Control key held."]
     pub const CONTROL: Self = Self(1 << 1);
-    /// Alt / Option key held.
+    #[doc = " Alt / Option key held."]
     pub const ALT: Self = Self(1 << 2);
-    /// Super key (Cmd on macOS, Win on Windows). Kitty keyboard protocol only.
+    #[doc = " Super key (Cmd on macOS, Win on Windows). Kitty keyboard protocol only."]
     pub const SUPER: Self = Self(1 << 3);
-    /// Hyper modifier. Kitty keyboard protocol only.
+    #[doc = " Hyper modifier. Kitty keyboard protocol only."]
     pub const HYPER: Self = Self(1 << 4);
-    /// Meta modifier. Kitty keyboard protocol only.
+    #[doc = " Meta modifier. Kitty keyboard protocol only."]
     pub const META: Self = Self(1 << 5);
 
-    /// Returns `true` if all bits in `other` are set in `self`.
+    #[doc = " Returns `true` if all bits in `other` are set in `self`."]
     #[inline]
     pub fn contains(self, other: Self) -> bool {
         (self.0 & other.0) == other.0
     }
 }
 
-/// A mouse event with position and kind.
-///
-/// Coordinates are zero-based terminal columns (`x`) and rows (`y`).
-/// `pixel_x` and `pixel_y` are reserved for future sub-cell precision
-/// (e.g. Kitty pixel mouse protocol, WASM backend); they are currently
-/// always `None` with the crossterm backend, since SGR 1006 only reports
-/// cell coordinates and crossterm 0.29 has no pixel mouse fields.
-/// Mouse events are only produced when `mouse: true` is set in
-/// [`crate::RunConfig`].
+#[doc = " A mouse event with position and kind."]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MouseEvent {
-    /// The type of mouse action that occurred.
+    #[doc = " The type of mouse action that occurred."]
     pub kind: MouseKind,
-    /// Column (horizontal position), zero-based.
+    #[doc = " Column (horizontal position), zero-based."]
     pub x: u32,
-    /// Row (vertical position), zero-based.
+    #[doc = " Row (vertical position), zero-based."]
     pub y: u32,
-    /// Modifier keys held at the time of the event.
+    #[doc = " Modifier keys held at the time of the event."]
     pub modifiers: KeyModifiers,
-    /// Pixel-level x coordinate (reserved).
-    ///
-    /// Currently always `None` with the crossterm backend; populated only
-    /// when a Kitty-capable or WASM backend provides sub-cell precision.
+    #[doc = " Pixel-level x coordinate (reserved)."]
     pub pixel_x: Option<u16>,
-    /// Pixel-level y coordinate (reserved).
-    ///
-    /// Currently always `None` with the crossterm backend; populated only
-    /// when a Kitty-capable or WASM backend provides sub-cell precision.
+    #[doc = " Pixel-level y coordinate (reserved)."]
     pub pixel_y: Option<u16>,
 }
 
 impl MouseEvent {
-    /// Create a new MouseEvent with all fields.
+    #[doc = " Create a new MouseEvent with all fields."]
     pub fn new(
         kind: MouseKind,
         x: u32,
@@ -471,7 +404,7 @@ impl MouseEvent {
         }
     }
 
-    /// Returns true if this is a scroll event.
+    #[doc = " Returns true if this is a scroll event."]
     pub fn is_scroll(&self) -> bool {
         matches!(
             self.kind,
@@ -483,37 +416,37 @@ impl MouseEvent {
     }
 }
 
-/// The type of mouse event.
+#[doc = " The type of mouse event."]
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MouseKind {
-    /// A mouse button was pressed.
+    #[doc = " A mouse button was pressed."]
     Down(MouseButton),
-    /// A mouse button was released.
+    #[doc = " A mouse button was released."]
     Up(MouseButton),
-    /// The mouse was moved while a button was held.
+    #[doc = " The mouse was moved while a button was held."]
     Drag(MouseButton),
-    /// The scroll wheel was rotated upward.
+    #[doc = " The scroll wheel was rotated upward."]
     ScrollUp,
-    /// The scroll wheel was rotated downward.
+    #[doc = " The scroll wheel was rotated downward."]
     ScrollDown,
-    /// The scroll wheel was rotated leftward (horizontal scroll).
+    #[doc = " The scroll wheel was rotated leftward (horizontal scroll)."]
     ScrollLeft,
-    /// The scroll wheel was rotated rightward (horizontal scroll).
+    #[doc = " The scroll wheel was rotated rightward (horizontal scroll)."]
     ScrollRight,
-    /// The mouse was moved without any button held.
+    #[doc = " The mouse was moved without any button held."]
     Moved,
 }
 
-/// Mouse button identifier.
+#[doc = " Mouse button identifier."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MouseButton {
-    /// Primary (left) mouse button.
+    #[doc = " Primary (left) mouse button."]
     Left,
-    /// Secondary (right) mouse button.
+    #[doc = " Secondary (right) mouse button."]
     Right,
-    /// Middle mouse button (scroll wheel click).
+    #[doc = " Middle mouse button (scroll wheel click)."]
     Middle,
 }
 
@@ -571,16 +504,7 @@ fn convert_button(button: crossterm_event::MouseButton) -> MouseButton {
     }
 }
 
-// ── crossterm conversions ────────────────────────────────────────────
-
-/// Convert a raw crossterm event into SLT's lightweight [`Event`].
-///
-/// Returns `None` for event kinds SLT does not model. Public so external
-/// integrations (custom event loops, embeddings that bring their own
-/// crossterm reader — see issue #278) can reuse SLT's conversion instead of
-/// reimplementing it. The `crossterm` crate is re-exported at the crate root
-/// as [`crate::crossterm`] so callers can name the input type without pinning
-/// their own (potentially mismatched) crossterm version.
+#[doc = " Convert a raw crossterm event into SLT's lightweight [`Event`]."]
 #[cfg(feature = "crossterm")]
 pub fn from_crossterm(raw: crossterm_event::Event) -> Option<Event> {
     match raw {
@@ -651,10 +575,6 @@ pub fn from_crossterm(raw: crossterm_event::Event) -> Option<Event> {
         }
         crossterm_event::Event::Resize(cols, rows) => Some(Event::Resize(cols as u32, rows as u32)),
         crossterm_event::Event::Paste(mut s) => {
-            // Defense-in-depth: cap bracketed-paste payload to bound memory and
-            // prevent O(n²) handling in text widgets. 1 MiB is far more than any
-            // reasonable interactive paste; larger payloads are truncated on a
-            // char boundary with an ellipsis so the user sees that it was cut.
             const MAX_PASTE_BYTES: usize = 1 << 20;
             if s.len() > MAX_PASTE_BYTES {
                 let mut end = MAX_PASTE_BYTES;
@@ -675,9 +595,6 @@ pub fn from_crossterm(raw: crossterm_event::Event) -> Option<Event> {
 mod event_constructor_tests {
     use super::*;
 
-    // Issue #278: compile-time proof that the crossterm backend types and the
-    // event conversion are publicly reachable from the crate root, so external
-    // integrations can drive SLT's render pipeline with their own event loop.
     #[cfg(feature = "crossterm")]
     #[test]
     fn issue_278_backend_and_conversion_are_public() {
@@ -821,7 +738,6 @@ mod crossterm_conversion_tests {
 
     #[test]
     fn from_crossterm_modifier_key_exhaustive() {
-        // Guards against drift if crossterm reorders/extends ModifierKeyCode.
         let cases: [(ModifierKeyCode, ModifierKey); 14] = [
             (ModifierKeyCode::LeftShift, ModifierKey::LeftShift),
             (ModifierKeyCode::LeftControl, ModifierKey::LeftCtrl),

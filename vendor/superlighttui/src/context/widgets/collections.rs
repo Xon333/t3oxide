@@ -1,11 +1,3 @@
-//! Collections family — lists (plain, reorderable, virtual), tables,
-//! paginators, trees, directory trees, calendars and file pickers.
-//!
-//! State types ([`crate::widgets::ListState`],
-//! [`crate::widgets::TableState`], [`crate::widgets::TreeState`],
-//! [`crate::widgets::CalendarState`], [`crate::widgets::FilePickerState`],
-//! ...) live in `src/widgets/collections.rs`.
-
 use super::*;
 
 mod calendar;
@@ -15,21 +7,6 @@ mod table;
 mod tree;
 
 impl Context {
-    /// Rows a self-scrolling `list` / unpaged `table` body can draw this frame
-    /// (#487).
-    ///
-    /// Uses the parent's available content height below this widget: the
-    /// parent size is resolved for the current frame when it is known (root
-    /// area, explicit heights), otherwise from the previous frame's layout, and
-    /// this widget's previous-frame offset inside the parent is subtracted.
-    /// The widget also never extends below the current terminal bottom from
-    /// where it was last drawn, which covers offsets of outer ancestors and
-    /// makes a shrinking resize take effect in the same frame. `reserved` rows
-    /// (table header + rule) are removed, the result is capped by `total` and
-    /// never drops below one row, so the selected row is always emitted. Must
-    /// run after `begin_widget_interaction` and before the widget pushes any
-    /// command, so the geometry cache attributes the offset to this widget's
-    /// interaction marker.
     fn collection_viewport_rows(
         &mut self,
         interaction_id: usize,
@@ -49,9 +26,6 @@ impl Context {
     }
 }
 
-/// Clamp a viewport `offset` so `selected` lies in `[offset, offset + rows)`
-/// and the window never runs past the end of `total` items. Scrolls only when
-/// the selection leaves the window (the same rule `virtual_list` uses).
 fn keep_selection_in_window(offset: usize, selected: usize, rows: usize, total: usize) -> usize {
     if rows == 0 || total == 0 {
         return 0;
@@ -112,8 +86,6 @@ mod collection_command_count_tests {
 
 #[cfg(test)]
 mod list_table_viewport_tests {
-    //! Issue #487: `list` and unpaged `table` render only the rows that fit
-    //! and keep the selected row inside the drawn viewport.
     use super::*;
     use crate::{EventBuilder, TestBackend};
 
@@ -130,8 +102,6 @@ mod list_table_viewport_tests {
         )
     }
 
-    /// Exact cell text of a table row (`"25 │ User 25"`) for tables of at
-    /// most 100 rows, whose ID column is two cells wide.
     fn user_row(i: usize) -> String {
         format!("{i:<2} │ User {i}")
     }
@@ -159,7 +129,6 @@ mod list_table_viewport_tests {
                 let _ = ui.table(&mut table);
             });
             tb.assert_contains(&user_row(25));
-            // Header and rule stay pinned while the body scrolls.
             assert!(tb.line(0).starts_with("ID"), "{:?}", tb.line(0));
             assert!(tb.line(1).starts_with("──"), "{:?}", tb.line(1));
         }
@@ -199,7 +168,6 @@ mod list_table_viewport_tests {
         tb.render(|ui| {
             let _ = ui.list(&mut list);
         });
-        // 20 rows with item 50 at the bottom: rows 31..=50 are drawn.
         assert!(tb.line(0).contains("Item 00031"), "{:?}", tb.line(0));
         tb.run_with_events(EventBuilder::new().click(4, 3).build(), |ui| {
             let _ = ui.list(&mut list);
@@ -212,7 +180,6 @@ mod list_table_viewport_tests {
         tb.render(|ui| {
             let _ = ui.table(&mut table);
         });
-        // Header + rule leave 18 body rows: 33..=50.
         assert!(tb.line(2).starts_with("33 "), "{:?}", tb.line(2));
         tb.run_with_events(EventBuilder::new().click(1, 5).build(), |ui| {
             let _ = ui.table(&mut table);
@@ -220,8 +187,6 @@ mod list_table_viewport_tests {
         assert_eq!(table.selected_index(), Some(36));
     }
 
-    /// Persistent-frame-state harness so a terminal resize keeps the previous
-    /// frame's geometry, like the real run loop.
     struct Resizable {
         state: crate::FrameState,
     }
@@ -268,7 +233,6 @@ mod list_table_viewport_tests {
                 });
             });
         };
-        // 40 rows: header + 39 list rows (0..=38); the table shows 37 rows.
         assert!(list.set_selected_index(38));
         assert!(table.set_selected_index(36));
         for _ in 0..2 {
@@ -277,9 +241,6 @@ mod list_table_viewport_tests {
             assert!(lines[39].contains(&user_row(36)), "{:?}", lines[39]);
         }
 
-        // A resize clears all previous-frame geometry, so the resize frame
-        // cannot know the header above the widgets: it may hide the bottom
-        // row. The next frame must show the selection (one-frame bound).
         let _ = harness.frame(120, 10, &mut |ui| render(ui, &mut list, &mut table));
         let lines = harness.frame(120, 10, &mut |ui| render(ui, &mut list, &mut table));
         let text = lines.join("\n");
@@ -339,7 +300,6 @@ mod list_table_viewport_tests {
                 let _ = ui.table(&mut table);
                 counts.1 = ui.commands.len();
             });
-            // Begin/End + interaction marker + at most 50 rows.
             assert!(counts.0 <= 55, "list n={n}: {} commands", counts.0);
             assert!(counts.1 <= 55, "table n={n}: {} commands", counts.1);
         }

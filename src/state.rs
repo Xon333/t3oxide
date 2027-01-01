@@ -1,5 +1,3 @@
-//! Private, fsynced client drafts and exact unresolved operation identities.
-//! This is not a transcript store or an execution queue.
 use crate::config::{default_directory, read_bounded, valid_id};
 use crate::operation::Mutation;
 use crate::scratchpad::{DraftSave, SaveOutcome, Scratchpad};
@@ -107,7 +105,6 @@ impl LegacyThreadInput {
         }
     }
 }
-/// The journal slot is independent of the packet's transport priority.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PendingLane {
     Ordinary,
@@ -139,20 +136,14 @@ impl PendingLane {
     }
 }
 
-// Historical three-part keys remain exact. A separate single-conversation slot
-// avoids overwriting retained batch forms and their original pending identities.
 pub(crate) fn valid_launch_form_ids(ids: &[String]) -> bool {
     (ids.len() == 3 || (ids.len() == 4 && ids[3] == "native-conversation"))
         && ids.iter().all(|id| valid_id(id, 4096))
 }
 
 impl State {
-    /// Import the former client state once, without changing its file or host journals.
-    /// Existing Rust state always wins, including an intentionally empty state.
     pub fn open(path: &Path) -> Result<Self> {
         let directory = prepare_parent(path)?;
-        // The previous client takes an exclusive lock on this path for its
-        // entire lifetime. Updated clients share it and serialize only commits.
         let compatibility = StateLease::shared(
             &lock::sibling(path, ".lock"),
             "Close the previous t3oxide client before opening shared state",
@@ -161,7 +152,6 @@ impl State {
         let _transaction = StateLease::transaction(&transaction_path)?;
         let source = directory.join("go-drafts.json");
         let existing = state_revision(path)?.is_some();
-        // Keep the Go writer excluded through validation and publication.
         let import_lease = if !existing && source != path && source.try_exists()? {
             Some(StateLease::shared(
                 &lock::sibling(&source, ".lock"),
@@ -206,7 +196,6 @@ impl State {
         self.inspect(Value::clone)
     }
 
-    /// Reserve the writable prompt and native request form for one exact source.
     pub(crate) fn claim_draft(&self, source: &ThreadIdentity) -> Result<Arc<StateLease>> {
         ensure!(source.is_valid(), "Draft ownership needs an exact source");
         let lease = StateLease::draft(&self.path, &source.key())?;
@@ -219,8 +208,6 @@ impl State {
         StateLease::lookup_draft_owner(path, &source.key())
     }
 
-    /// Read pane metadata without contending with an in-progress draft claim.
-    /// The caller must validate the reported Rex process before using it.
     pub(crate) fn published_draft_owner(path: &Path, source: &ThreadIdentity) -> Option<Value> {
         StateLease::published_draft_owner(path, &source.key())
     }
@@ -230,7 +217,6 @@ impl State {
         StateLease::transaction(&lock::sibling(path, ".rex-launch.lock"))
     }
 
-    /// Reserve the editable native launch form while a pane has it open.
     pub(crate) fn claim_launch_form(&self, key: &str) -> Result<Arc<StateLease>> {
         let ids: Vec<String> = serde_json::from_str(key).context("Invalid launch form source")?;
         ensure!(
@@ -268,8 +254,6 @@ impl State {
 
     fn inspect<T>(&self, read: impl FnOnce(&Value) -> T) -> T {
         let mut saved = self.saved.lock().unwrap();
-        // Keep rendering the last valid view. Writes independently fail closed
-        // when they cannot load the latest committed state.
         let _ = self.refresh(&mut saved);
         read(&saved.value)
     }
@@ -315,7 +299,6 @@ impl State {
             Ok(())
         })
     }
-    /// Retain observed substantive events across lifecycle-only metadata and restart.
     pub fn observe_thread_activity(
         &self,
         environment: &str,
@@ -328,7 +311,6 @@ impl State {
         self.observe_native_thread_activity(environment, &events)
     }
 
-    /// Retain the newest source event when concurrent panes observe pages out of order.
     pub(crate) fn observe_native_thread_activity(
         &self,
         environment: &str,
@@ -371,8 +353,6 @@ impl State {
                 let expired: Vec<_> = observed
                     .drain(..observed.len() - MAX_THREAD_READS)
                     .collect();
-                // Losing a newer observation must not revive an older read marker.
-                // Expire both compatibility marker sets in this same transaction.
                 for field in ["threadReads", "completionReads"] {
                     saved[field]
                         .as_array_mut()
@@ -388,7 +368,6 @@ impl State {
             Ok(())
         })
     }
-    /// Reading qualifies one exact source event and never changes native state.
     pub fn is_thread_unread(
         &self,
         environment: &str,
@@ -399,7 +378,6 @@ impl State {
         thread_unread(&saved.value, environment, thread, generation)
     }
 
-    /// Persist an explicit verified open; absent events record only the open.
     pub fn mark_thread_read(
         &self,
         environment: &str,
@@ -463,14 +441,12 @@ impl State {
         })
     }
 
-    /// Read the global scratchpad from the latest committed client state.
     pub(crate) fn scratchpad(&self) -> Result<Scratchpad> {
         let mut saved = self.saved.lock().expect("client state lock poisoned");
         self.refresh(&mut saved)?;
         read_scratchpad(&saved.value)
     }
 
-    /// Keep a stale editor's exact bytes in the backlog without replacing the newer draft.
     pub(crate) fn save_scratchpad_draft(
         &self,
         expected_revision: u64,
@@ -495,7 +471,6 @@ impl State {
         })
     }
 
-    /// Append the note and clear only the draft revision from which it was staged.
     pub(crate) fn capture_scratchpad(
         &self,
         expected_revision: u64,
@@ -514,7 +489,6 @@ impl State {
         })
     }
 
-    /// One copy-on-write transaction. Unknown schema fields survive every commit.
     pub fn update(&self, change: impl FnOnce(&mut Value) -> Result<()>) -> Result<()> {
         self.transact(change)
     }
@@ -530,8 +504,6 @@ impl State {
         }
         normalize(&mut next)?;
         validate(&next)?;
-        // If directory fsync fails after rename, the next operation reloads the
-        // published revision before it can touch the journal again.
         write_state(&self.path, &next)?;
         saved.revision = state_revision(&self.path)?;
         saved.value = next;
@@ -562,7 +534,6 @@ impl State {
         })
     }
 
-    /// Advance the exact form slot and preserve fields from newer clients.
     pub(crate) fn save_launch_form(&self, key: &str, fields: Value) -> Result<()> {
         let Value::Object(mut fields) = fields else {
             bail!("Launch form must be an object");
@@ -595,7 +566,6 @@ impl State {
             Ok(())
         })
     }
-    /// Discard a reviewed form while its caller holds the exact form lease.
     pub(crate) fn discard_launch_form(&self, key: &str, expected: &Value) -> Result<()> {
         self.update(|value| {
             ensure!(
@@ -687,7 +657,6 @@ impl State {
             "An action on this conversation is still awaiting acknowledgement",
         )
     }
-    /// Return the unique original slot, including old Stop records in Ordinary.
     pub(crate) fn recovery_lane(&self, environment: &str, id: &str) -> Option<PendingLane> {
         self.inspect(|saved| {
             let mut lanes = PendingLane::ALL.into_iter().flat_map(|lane| {
@@ -740,13 +709,10 @@ impl State {
         records.sort_by(|a, b| (&a.environment_id, a.lane).cmp(&(&b.environment_id, b.lane)));
         records
     }
-    /// Refuses replacement of any unresolved operation, even if its ID is reused.
     pub fn save_pending(&self, environment: &str, lane: PendingLane, record: Value) -> Result<()> {
         self.stage_pending(environment, lane, record, false)
     }
 
-    /// Persist a new send and its recall before starting a separate next draft.
-    /// A rejection may retire the operation, but never its recoverable human text.
     pub fn save_send_detaching_draft(&self, environment: &str, record: Value) -> Result<()> {
         self.stage_pending(environment, PendingLane::Ordinary, record, true)
     }
@@ -833,7 +799,6 @@ impl State {
             Ok(())
         })
     }
-    /// Validate the exact originally saved request again while holding its lane.
     pub(crate) fn verify_pending(
         &self,
         environment: &str,
@@ -848,7 +813,6 @@ impl State {
         Ok(())
     }
 
-    /// Clear only the exact reviewed record. A live worker retains its lane.
     pub(crate) fn clear_pending_reviewed(&self, lane: PendingLane, record: &Value) -> Result<()> {
         let _operation = self.claim_operation(record, lane)?;
         let environment = record["environmentId"]
@@ -864,7 +828,6 @@ impl State {
             Ok(())
         })
     }
-    /// Only a definite rejection (or an explicitly reviewed local-clear action) may call this.
     pub fn clear_pending(&self, environment: &str, lane: PendingLane, id: &str) -> Result<()> {
         let record = self
             .pending_exact(environment, lane, id)
@@ -881,7 +844,6 @@ impl State {
             Ok(())
         })
     }
-    /// Atomically retire this exact operation and only its unchanged submitted draft.
     pub fn acknowledge(
         &self,
         environment: &str,
@@ -893,9 +855,6 @@ impl State {
         self.acknowledge_preserving_draft(environment, lane, id, thread, message, None)
     }
 
-    /// A newer cached edit, including a same-byte replacement, is committed in
-    /// the same fsynced transaction as acknowledgement and override retirement.
-    /// `None` retains the ordinary exact-submitted-draft clearing semantics.
     pub fn acknowledge_preserving_draft(
         &self,
         environment: &str,
@@ -1044,7 +1003,6 @@ impl State {
             Ok(())
         })?;
         for generation in retired_images {
-            // A committed native acknowledgement must survive a local unlink failure.
             let _ = self.remove_sent_blob(&generation);
         }
         Ok(())
@@ -1501,7 +1459,6 @@ fn validate(value: &Value) -> Result<()> {
     let history = value["promptHistory"]
         .as_array()
         .context("prompt history must be a list")?;
-    // Imports may retain two interrupted checkpoints. New recall is compacted to 24.
     validate_prompt_entries(history, 48, 1024 * 1024)?;
     let receipts = object(value, "batchReceipts")?;
     ensure!(receipts.len() <= 16, "batch receipt limit exceeded");
@@ -1634,8 +1591,6 @@ fn legacy_values<'a>(value: &'a Value, collection: &str) -> impl Iterator<Item =
         .flat_map(|saved| saved.values())
 }
 
-/// Local presentation ranks are separate from native task/run disposition.
-/// Import the Go sidecar once under its already-held process lock.
 fn import_inbox_preferences(source: &Path, value: &mut Value) -> Result<()> {
     let path = PathBuf::from(format!("{}.inbox-v1.json", source.display()));
     if !path.exists() || value.get("inboxPreferences").is_some() {
@@ -2718,7 +2673,6 @@ mod tests {
             .unwrap();
         drop(inflight);
 
-        // An out-of-pane acknowledgement cannot clear a replacement of equal bytes.
         first
             .acknowledge("env", PendingLane::Ordinary, "send-two", "two", "submitted")
             .unwrap();
@@ -3037,8 +2991,6 @@ mod tests {
                 .save_pending("env", PendingLane::Stop, stop.clone())
                 .is_err()
         );
-        // Files produced before thread-scoped recovery could already contain
-        // both lanes with a colliding ID. Preserve both and refuse replay.
         state
             .update(|saved| {
                 saved["pendingStops"]["env"] = stop.clone();

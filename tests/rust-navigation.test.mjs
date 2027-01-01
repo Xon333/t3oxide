@@ -285,7 +285,6 @@ test('Browse brings old pins and recorded questions forward before cutting a pag
       latestRunCompletedAt: stamp,
     })),
   };
-  // T3 Code Sidebar.logic.test.ts, MIT: keyed shelf entries precede keyless entries.
   data.threads.push(
     { ...thread('later-key', 'Later key'), pinnedAt: stamp, pinOrderKey: 't' },
     { ...thread('earlier-key', 'Earlier key'), pinnedAt: stamp, pinOrderKey: 'g' },
@@ -295,7 +294,6 @@ test('Browse brings old pins and recorded questions forward before cutting a pag
       activeRunId: 'active-run', pendingRuntimeRequest: {
         id: 'question', kind: 'user_input', blocking: false, createdAt: '2026-09-01T00:00:00Z',
       } },
-    // Loupe asks-counts.json (MIT), known-01. An inferred ask stays in the project.
     { ...thread('prose-question', 'Question in prose'),
       latestVisibleMessage: { role: 'assistant', text: 'Should I run a third count-only check?' } },
     { ...thread('auth', 'Auth refresh'), pendingRuntimeRequest: { id: 'auth', kind: 'auth_refresh' } },

@@ -1,5 +1,3 @@
-//! Terminal backend unit tests, grouped by the submodule they exercise.
-
 use super::*;
 
 mod capability_tests;

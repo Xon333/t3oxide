@@ -32,8 +32,6 @@ function backend(rows = [row(0)]) {
 function update(server, i, sequence, text) {
   server.onEvent({kind:'event',sequence,event:{type:'message.updated',threadId:'thread-a',payload:{id:`m${i}`,text,streaming:true}}});
 }
-// This fixture follows the pinned upstream's exclusive identity-first cursor.
-// It deliberately returns large complete-turn pages, as the real endpoint can.
 function historySource(server, rows) {
   server.http = async path => {
     const params = new URL(path,'http://fixture').searchParams;
@@ -148,7 +146,7 @@ test('cancelNavigation aborts the in-flight HTTP body but not independent contro
       signal.addEventListener('abort',()=>controller.error(new DOMException('Aborted','AbortError')),{once:true});
     }}));
   };
-  delete server.bounded; // exercise the real HTTP read and its AbortSignal
+  delete server.bounded;
   try {
     const navigation=server.watch('thread-a');await tick();
     const control=server.bounded('thread-a');await tick();
@@ -268,8 +266,6 @@ test('stream updates carry provided native run identity without changing row ide
 });
 
 
-// The pinned T3 contracts put display fields on the turn item and identity
-// and position on the projected row. This fixture has the same boundaries.
 function nativeRow(position, type, fields, source = 'thread-a') {
   const id = 'native-' + position;
   const at = '2026-10-24T10:00:00Z';

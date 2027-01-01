@@ -1,6 +1,3 @@
-//! Unit tests for the text-input widget family (suggestions, form
-//! validation, grapheme editing).
-
 use super::*;
 use crate::{EventBuilder, KeyCode, TestBackend};
 
@@ -59,12 +56,8 @@ fn text_input_empty_value_shows_no_suggestions() {
     assert!(!input.show_suggestions);
 }
 
-// ── Form field validation triggers ────────────────────────────────────────
-
 use crate::widgets::{FormField, ValidateTrigger, validators};
 
-/// Render one form field (focusable #0) followed by a button (focusable #1).
-/// `focus_index` selects which is focused; `prev_focus_count` is 2.
 fn render_field_with_focus(backend: &mut TestBackend, field: &mut FormField, focus_index: usize) {
     backend.render_with_events(Vec::new(), focus_index, 2, |ui| {
         ui.form_field(field);
@@ -76,20 +69,15 @@ fn render_field_with_focus(backend: &mut TestBackend, field: &mut FormField, foc
 fn form_field_on_blur_validates_only_after_focus_leaves() {
     let mut backend = TestBackend::new(40, 10);
     let mut field = FormField::new("Name").validate(validators::required("Name is required"));
-    field.input.value = String::new(); // invalid (empty)
+    field.input.value = String::new();
 
-    // Frame 0: field focused (index 0). OnBlur must NOT validate yet.
     render_field_with_focus(&mut backend, &mut field, 0);
     assert_eq!(field.error, None);
     assert!(!backend.to_string_trimmed().contains("Name is required"));
 
-    // Frame 1: focus moves to the button (index 1) -> field loses focus and
-    // validation runs *after* the field paints, so `error` is set now but the
-    // message only appears on the next paint.
     render_field_with_focus(&mut backend, &mut field, 1);
     assert_eq!(field.error.as_deref(), Some("Name is required"));
 
-    // Frame 2: re-render with the error present -> the message is shown.
     render_field_with_focus(&mut backend, &mut field, 1);
     backend.assert_contains("Name is required");
 }
@@ -102,32 +90,25 @@ fn form_field_on_change_validates_immediately_and_clears() {
         .on_change();
     assert_eq!(field.trigger, ValidateTrigger::OnChange);
 
-    // First frame: register the field as the sole focusable so subsequent
-    // keystrokes are routed to it.
     backend.render(|ui| {
         ui.form_field(&mut field);
     });
 
-    // Type an invalid value one char at a time; the field is the only
-    // focusable so it stays focused and each keystroke sets `changed`.
     backend.type_string("abc", |ui| {
         ui.form_field(&mut field);
     });
     assert_eq!(field.input.value, "abc");
     assert_eq!(field.error.as_deref(), Some("invalid email"));
-    // Re-render so the error set after the last keystroke's paint is shown.
     backend.render(|ui| {
         ui.form_field(&mut field);
     });
     backend.assert_contains("invalid email");
 
-    // Continue typing to a valid address; OnChange clears the error.
     backend.type_string("@b.co", |ui| {
         ui.form_field(&mut field);
     });
     assert_eq!(field.input.value, "abc@b.co");
     assert_eq!(field.error, None);
-    // Re-render so the cleared error is reflected in the painted buffer.
     backend.render(|ui| {
         ui.form_field(&mut field);
     });
@@ -140,24 +121,19 @@ fn form_field_manual_never_auto_validates() {
     let mut field = FormField::new("Name")
         .validate(validators::required("required"))
         .manual();
-    field.input.value = String::new(); // invalid
+    field.input.value = String::new();
 
-    // Focus, then blur — manual must not validate on either.
     render_field_with_focus(&mut backend, &mut field, 0);
     render_field_with_focus(&mut backend, &mut field, 1);
     assert_eq!(field.error, None);
     assert!(!backend.to_string_trimmed().contains("required"));
 
-    // Explicit run populates the error.
     assert!(!field.run_validators());
     assert_eq!(field.error.as_deref(), Some("required"));
 }
 
-// ── Grapheme-cluster cursor movement (issue #259) ──────────────────────────
-
 use crate::widgets::TextareaState;
 
-/// A bare regional indicator with no paired partner — a flag split in half.
 fn has_lone_regional_indicator(s: &str) -> bool {
     s.chars()
         .filter(|c| ('\u{1F1E6}'..='\u{1F1FF}').contains(c))
@@ -168,13 +144,10 @@ fn has_lone_regional_indicator(s: &str) -> bool {
 
 #[test]
 fn textarea_cursor_steps_over_grapheme() {
-    // Seed "🇰🇷x": the flag is one cluster (two regional indicators), then "x".
     let mut state = TextareaState::new();
     state.set_value("🇰🇷x");
     assert_eq!(state.cursor_col, 0);
 
-    // One Right step lands after the whole flag (cluster index 1), not between
-    // the two regional indicators.
     let mut backend = TestBackend::new(40, 6);
     let events = EventBuilder::new().key_code(KeyCode::Right).build();
     backend.render_with_events(events, 0, 1, |ui| {
@@ -185,14 +158,12 @@ fn textarea_cursor_steps_over_grapheme() {
         "Right did not step a whole flag cluster"
     );
 
-    // A second Right lands after "x" (cluster index 2).
     let events = EventBuilder::new().key_code(KeyCode::Right).build();
     backend.render_with_events(events, 0, 1, |ui| {
         let _ = ui.textarea(&mut state, 4);
     });
     assert_eq!(state.cursor_col, 2);
 
-    // End/Home are also cluster-based: 2 clusters total.
     let events = EventBuilder::new().key_code(KeyCode::Home).build();
     backend.render_with_events(events, 0, 1, |ui| {
         let _ = ui.textarea(&mut state, 4);
@@ -202,11 +173,9 @@ fn textarea_cursor_steps_over_grapheme() {
 
 #[test]
 fn textarea_backspace_removes_whole_cluster() {
-    // Type a flag emoji (two regional indicators = one cluster) then Backspace
-    // once: the entire cluster is removed, leaving the line empty.
     let mut state = TextareaState::new();
     state.set_value("🇰🇷");
-    state.cursor_col = 1; // cursor after the single flag cluster
+    state.cursor_col = 1;
 
     let mut backend = TestBackend::new(40, 6);
     let events = EventBuilder::new().key_code(KeyCode::Backspace).build();
@@ -224,29 +193,23 @@ fn textarea_backspace_removes_whole_cluster() {
 
 #[test]
 fn text_input_cursor_grapheme() {
-    // Left/Right/Backspace on a TextInputState seeded with "🇰🇷x" step by
-    // whole grapheme cluster.
     let mut input = TextInputState::new();
     input.value = "🇰🇷x".to_string();
     input.cursor = 0;
 
     let mut backend = TestBackend::new(40, 6);
-    // Right once -> after the flag (cluster index 1).
     let events = EventBuilder::new().key_code(KeyCode::Right).build();
     backend.render_with_events(events, 0, 1, |ui| {
         let _ = ui.text_input(&mut input);
     });
     assert_eq!(input.cursor, 1);
 
-    // Right again -> after "x" (cluster index 2).
     let events = EventBuilder::new().key_code(KeyCode::Right).build();
     backend.render_with_events(events, 0, 1, |ui| {
         let _ = ui.text_input(&mut input);
     });
     assert_eq!(input.cursor, 2);
 
-    // Cursor sits at end (index 2, after "🇰🇷x"). Backspace removes "x"
-    // wholly; the flag stays intact and whole.
     let events = EventBuilder::new().key_code(KeyCode::Backspace).build();
     backend.render_with_events(events, 0, 1, |ui| {
         let _ = ui.text_input(&mut input);
@@ -255,8 +218,6 @@ fn text_input_cursor_grapheme() {
     assert_eq!(input.cursor, 1);
     assert!(!has_lone_regional_indicator(&input.value));
 
-    // A second Backspace now removes the whole flag cluster (both regional
-    // indicators), never a half flag.
     let events = EventBuilder::new().key_code(KeyCode::Backspace).build();
     backend.render_with_events(events, 0, 1, |ui| {
         let _ = ui.text_input(&mut input);
@@ -267,7 +228,6 @@ fn text_input_cursor_grapheme() {
 
 #[test]
 fn text_input_ascii_cursor_unchanged() {
-    // ASCII regression: cluster index equals scalar index for ASCII.
     let mut input = TextInputState::new();
     input.value = "abc".to_string();
     input.cursor = 0;
@@ -283,8 +243,6 @@ fn text_input_ascii_cursor_unchanged() {
     assert_eq!(input.value, "ac");
     assert_eq!(input.cursor, 1);
 }
-
-// ── number_input ─────────────────────────────────────────────────────────
 
 #[test]
 fn number_input_renders_value() {
@@ -314,7 +272,6 @@ fn number_input_up_increments_by_step() {
 
 #[test]
 fn number_input_down_and_vim_keys_step() {
-    // Down decrements.
     let mut backend = TestBackend::new(40, 5);
     let mut s = NumberInputState::integer(5, 0, 100).step(1.0);
     backend.run_with_events(EventBuilder::new().key_code(KeyCode::Down).build(), |ui| {
@@ -322,7 +279,6 @@ fn number_input_down_and_vim_keys_step() {
     });
     assert_eq!(s.value, 4.0);
 
-    // `k` increments, `j` decrements.
     let mut backend = TestBackend::new(40, 5);
     let mut s = NumberInputState::integer(5, 0, 100).step(1.0);
     backend.run_with_events(EventBuilder::new().key('k').build(), |ui| {
@@ -375,7 +331,6 @@ fn number_input_integer_mode_never_fractional() {
         assert_eq!(s.value.fract(), 0.0);
     }
     assert_eq!(s.value, 5.0);
-    // Rendered output for an integer stepper contains no decimal point.
     let mut backend = TestBackend::new(40, 5);
     backend.render(|ui| {
         let _ = ui.number_input(&mut s);
@@ -401,7 +356,6 @@ fn number_input_float_mode_formats_trimmed() {
         let _ = ui.number_input(&mut s);
     });
     backend.assert_contains("1.6");
-    // format_compact_number trims trailing zeros.
     assert!(!backend.to_string_trimmed().contains("1.60"));
 }
 
@@ -409,12 +363,10 @@ fn number_input_float_mode_formats_trimmed() {
 fn number_input_typing_and_enter_commits() {
     let mut backend = TestBackend::new(40, 5);
     let mut s = NumberInputState::integer(0, 0, 100).step(1.0);
-    // Type "17" across frames (the field accumulates a buffer).
     backend.type_string("17", |ui| {
         let _ = ui.number_input(&mut s);
     });
     assert_eq!(s.editing.as_deref(), Some("17"));
-    // Enter commits.
     let mut resp_changed = false;
     backend.run_with_events(EventBuilder::new().key_code(KeyCode::Enter).build(), |ui| {
         let r = ui.number_input(&mut s);
@@ -435,11 +387,9 @@ fn number_input_typing_and_enter_commits() {
 fn number_input_invalid_typed_sets_parse_error() {
     let mut backend = TestBackend::new(40, 10);
     let mut s = NumberInputState::integer(3, 0, 100).step(1.0);
-    // '9' is accepted; 'x' is rejected as a non-numeric char, so the buffer is "9".
     backend.type_string("9", |ui| {
         let _ = ui.number_input(&mut s);
     });
-    // Force an unparsable buffer directly, then press Enter.
     s.editing = Some("9x".to_string());
     backend.run_with_events(EventBuilder::new().key_code(KeyCode::Enter).build(), |ui| {
         let _ = ui.number_input(&mut s);
@@ -455,14 +405,11 @@ fn number_input_non_numeric_chars_rejected() {
     backend.type_string("9x4", |ui| {
         let _ = ui.number_input(&mut s);
     });
-    // Only digits accumulate; 'x' is dropped.
     assert_eq!(s.editing.as_deref(), Some("94"));
 }
 
 #[test]
 fn number_input_dot_only_in_float_mode() {
-    // Float mode accepts a single '.'; a second '.' is dropped but later
-    // digits still accumulate, so "1.5.5" becomes "1.55".
     let mut backend = TestBackend::new(40, 5);
     let mut s = NumberInputState::new(0.0, 0.0, 10.0).step(0.1);
     backend.type_string("1.5.5", |ui| {
@@ -470,7 +417,6 @@ fn number_input_dot_only_in_float_mode() {
     });
     assert_eq!(s.editing.as_deref(), Some("1.55"), "only one dot allowed");
 
-    // Integer mode rejects '.'.
     let mut backend = TestBackend::new(40, 5);
     let mut s = NumberInputState::integer(0, 0, 10).step(1.0);
     backend.type_string("1.5", |ui| {
@@ -481,7 +427,6 @@ fn number_input_dot_only_in_float_mode() {
 
 #[test]
 fn number_input_leading_minus_only_when_negative_allowed() {
-    // Negative range allows a leading '-'.
     let mut backend = TestBackend::new(40, 5);
     let mut s = NumberInputState::integer(0, -10, 10).step(1.0);
     backend.type_string("-5", |ui| {
@@ -493,7 +438,6 @@ fn number_input_leading_minus_only_when_negative_allowed() {
     });
     assert_eq!(s.value, -5.0);
 
-    // Non-negative range rejects '-'.
     let mut backend = TestBackend::new(40, 5);
     let mut s = NumberInputState::integer(0, 0, 10).step(1.0);
     backend.type_string("-5", |ui| {
@@ -537,11 +481,9 @@ fn number_input_backspace_edits_buffer() {
 fn number_input_scroll_wheel_adjusts() {
     let mut backend = TestBackend::new(40, 5);
     let mut s = NumberInputState::integer(5, 0, 100).step(1.0);
-    // First frame establishes the prev_hit_map rect for the widget.
     backend.render(|ui| {
         let _ = ui.number_input(&mut s);
     });
-    // Scroll up over the top-left where the field renders.
     backend.run_with_events(EventBuilder::new().scroll_up(1, 0).build(), |ui| {
         let _ = ui.number_input(&mut s);
     });
@@ -559,7 +501,6 @@ fn number_input_consumes_up_so_global_handler_does_not_fire() {
     let mut quit_seen = false;
     backend.run_with_events(EventBuilder::new().key_code(KeyCode::Up).build(), |ui| {
         let _ = ui.number_input(&mut s);
-        // A later global handler must NOT see the consumed Up key.
         if ui.key_code(KeyCode::Up) {
             quit_seen = true;
         }
@@ -570,16 +511,14 @@ fn number_input_consumes_up_so_global_handler_does_not_fire() {
 
 #[test]
 fn number_input_unfocused_ignores_keys() {
-    // A second focusable steals focus; keys must not adjust the unfocused field.
     let mut backend = TestBackend::new(40, 5);
     let mut s = NumberInputState::integer(5, 0, 100).step(1.0);
     let mut other = TextInputState::new();
     backend.run_with_events(EventBuilder::new().key_code(KeyCode::Up).build(), |ui| {
-        let r = ui.number_input(&mut s); // first focusable -> focused
+        let r = ui.number_input(&mut s);
         let _ = r;
         let _ = ui.text_input(&mut other);
     });
-    // number_input is the first focusable, so it IS focused and adjusts.
     assert_eq!(s.value, 6.0);
 }
 

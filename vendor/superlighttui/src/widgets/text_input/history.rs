@@ -1,56 +1,25 @@
-//! Delta undo history for [`TextareaState`] and [`TextInputState`] (#415).
-//!
-//! Earlier versions stored every undo step as a full copy of the document,
-//! so a 1 MB textarea at the default cap of 100 steps retained about
-//! 156 MB. History now keeps **one** materialized copy of the document (the
-//! *base*, taken at the first recorded edit) plus one edit record per step.
-//! An edit record holds only the changed region (rows for a textarea, bytes
-//! for a text input) before and after the edit, so retained memory scales
-//! with edit size, not document size. Records are additionally bounded by a
-//! byte budget.
-//!
-//! Records are computed by diffing the base against the live document when a
-//! step is recorded, never from what an editing primitive *claims* to have
-//! changed. `TextareaState::lines` and `TextInputState::value` are public, so
-//! direct mutation between recordings is captured exactly like before.
-//!
-//! The engine ([`DeltaHistory`]) stores a linear sequence of states
-//! `S_0 .. S_{n-1}`: per-state metadata (cursor, selection) plus edit
-//! `deltas[i]` turning the content of `S_i` into that of `S_{i+1}`. The base
-//! is the content of one state and walks along the sequence by applying
-//! deltas forward or backward. [`TextareaHistory`] and [`TextInputHistory`]
-//! map the two widgets' original snapshot-stack semantics onto it unchanged.
-
 use super::*;
 use std::collections::VecDeque;
 
-/// Default byte budget for retained undo edit records
-/// ([`TextareaState::history_max_bytes`]). Excludes the one materialized
-/// copy of the document that history keeps once an edit is recorded.
 pub(crate) const DEFAULT_HISTORY_MAX_BYTES: usize = 8 * 1024 * 1024;
 
-/// Approximate retained heap bytes of one `String` beyond its text: the
-/// `String` header in its containing `Vec`.
 const STRING_OVERHEAD: usize = std::mem::size_of::<String>();
 
-/// A document type the delta history can store.
 pub(crate) trait HistoryDoc: Clone + PartialEq {
-    /// One edit between two documents.
+    #[doc = " One edit between two documents."]
     type Delta: Clone + std::fmt::Debug;
 
-    /// The edit turning `from` into `to`.
+    #[doc = " The edit turning `from` into `to`."]
     fn diff(from: &Self, to: &Self) -> Self::Delta;
 
-    /// Apply `delta` forward (its `from` side to its `to` side) or backward.
-    /// `self` must equal the side being replaced.
+    #[doc = " Apply `delta` forward (its `from` side to its `to` side) or backward."]
+    #[doc = " `self` must equal the side being replaced."]
     fn apply(&mut self, delta: &Self::Delta, forward: bool);
 
-    /// Approximate retained heap bytes of `delta`.
+    #[doc = " Approximate retained heap bytes of `delta`."]
     fn delta_bytes(delta: &Self::Delta) -> usize;
 }
 
-/// Length in bytes of the longest common prefix of `a` and `b`, at a char
-/// boundary.
 fn common_prefix(a: &str, b: &str) -> usize {
     let mut len = a
         .as_bytes()
@@ -58,15 +27,12 @@ fn common_prefix(a: &str, b: &str) -> usize {
         .zip(b.as_bytes())
         .take_while(|(x, y)| x == y)
         .count();
-    // Equal bytes up to `len`: a boundary in `a` is a boundary in `b`.
     while !a.is_char_boundary(len) {
         len -= 1;
     }
     len
 }
 
-/// Length in bytes of the longest common suffix of `a` and `b`, at most
-/// `limit`, at a char boundary.
 fn common_suffix(a: &str, b: &str, limit: usize) -> usize {
     let mut len = a
         .as_bytes()
@@ -82,14 +48,6 @@ fn common_suffix(a: &str, b: &str, limit: usize) -> usize {
     len
 }
 
-/// Edit between two textarea documents: rows `row .. row + old.len()` of the
-/// `from` side become rows `row .. row + new.len()` of the `to` side.
-///
-/// When both sides are non-empty, the first changed row of both sides starts
-/// with the same `prefix` bytes and the last changed row of both sides ends
-/// with the same `suffix` bytes; those shared bytes stay in the document and
-/// are trimmed from `old` / `new`. Typing into a 1 MB single-line document
-/// therefore records a few bytes, not the line.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct RowsDelta {
     row: usize,
@@ -99,8 +57,6 @@ pub(crate) struct RowsDelta {
     new: Vec<String>,
 }
 
-/// Trim `prefix` bytes from the first row and `suffix` bytes from the last
-/// row of `rows` (non-empty).
 fn trimmed(rows: &[String], prefix: usize, suffix: usize) -> Vec<String> {
     let last = rows.len() - 1;
     rows.iter()
@@ -117,8 +73,6 @@ fn trimmed(rows: &[String], prefix: usize, suffix: usize) -> Vec<String> {
         .collect()
 }
 
-/// Replace the trimmed rows `remove` at `row` with `insert` (see
-/// [`RowsDelta`]).
 fn splice_rows(
     doc: &mut Vec<String>,
     row: usize,
@@ -178,8 +132,6 @@ impl HistoryDoc for Vec<String> {
             };
         }
         let prefix = common_prefix(&old[0], &new[0]);
-        // Room left for the suffix in each side's last changed row; a
-        // single changed row shares it with the prefix.
         let room = |rows: &[String]| {
             let last = rows[rows.len() - 1].len();
             if rows.len() == 1 { last - prefix } else { last }
@@ -218,7 +170,6 @@ impl HistoryDoc for Vec<String> {
     }
 }
 
-/// Edit between two single-line values: `old` at byte `at` becomes `new`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct TextDelta {
     at: usize,
@@ -254,17 +205,11 @@ impl HistoryDoc for String {
     }
 }
 
-/// Linear sequence of document states stored as one materialized base plus
-/// edit records (see the module docs).
 #[derive(Clone)]
 pub(crate) struct DeltaHistory<D: HistoryDoc, M> {
-    /// Per-state metadata (cursor, selection).
     metas: VecDeque<M>,
-    /// `deltas[i]` turns the content of state `i` into that of `i + 1`.
     deltas: VecDeque<D::Delta>,
-    /// Sum of [`HistoryDoc::delta_bytes`] over `deltas`.
     delta_bytes: usize,
-    /// Materialized content of state `base_index`; `None` when empty.
     base: Option<D>,
     base_index: usize,
 }
@@ -291,12 +236,10 @@ impl<D: HistoryDoc, M> std::fmt::Debug for DeltaHistory<D, M> {
 }
 
 impl<D: HistoryDoc, M: Clone> DeltaHistory<D, M> {
-    /// Number of stored states.
     pub(crate) fn len(&self) -> usize {
         self.metas.len()
     }
 
-    /// Retained bytes of the edit records (excludes the base copy).
     pub(crate) fn delta_bytes(&self) -> usize {
         self.delta_bytes
     }
@@ -305,8 +248,6 @@ impl<D: HistoryDoc, M: Clone> DeltaHistory<D, M> {
         *self = Self::default();
     }
 
-    /// Walk the base to state `target`, applying the same steps to `live`
-    /// when `live` is `Some` (it must equal the base).
     fn walk(&mut self, target: usize, mut live: Option<&mut D>) {
         let Some(base) = self.base.as_mut() else {
             return;
@@ -329,7 +270,6 @@ impl<D: HistoryDoc, M: Clone> DeltaHistory<D, M> {
         }
     }
 
-    /// Drop every state from index `len` on.
     pub(crate) fn truncate(&mut self, len: usize) {
         if len >= self.metas.len() {
             return;
@@ -349,7 +289,6 @@ impl<D: HistoryDoc, M: Clone> DeltaHistory<D, M> {
         }
     }
 
-    /// Append `live` as the newest state. Afterwards the base equals `live`.
     pub(crate) fn push_back(&mut self, live: &D, meta: M) {
         if self.metas.is_empty() {
             self.base = Some(live.clone());
@@ -371,7 +310,6 @@ impl<D: HistoryDoc, M: Clone> DeltaHistory<D, M> {
         self.base_index = last + 1;
     }
 
-    /// Drop the oldest state.
     pub(crate) fn pop_front(&mut self) {
         if self.metas.len() <= 1 {
             self.clear();
@@ -387,16 +325,11 @@ impl<D: HistoryDoc, M: Clone> DeltaHistory<D, M> {
         self.base_index -= 1;
     }
 
-    /// Replace `live` with the content of state `target` and return its
-    /// metadata. `live_is_base` promises that `live` equals the base, which
-    /// skips the comparison.
     pub(crate) fn load(&mut self, target: usize, live: &mut D, live_is_base: bool) -> M {
         let in_sync = live_is_base || self.base.as_ref() == Some(&*live);
         if in_sync {
             self.walk(target, Some(live));
         } else {
-            // `live` was changed outside the history (or never matched):
-            // restore the stored content exactly, as a snapshot would.
             self.walk(target, None);
             if let Some(base) = &self.base {
                 live.clone_from(base);
@@ -405,16 +338,11 @@ impl<D: HistoryDoc, M: Clone> DeltaHistory<D, M> {
         self.metas[target].clone()
     }
 
-    /// Exchange `live` (with `meta`) and stored state `index`: `live` gets
-    /// the stored content, the state gets `live`'s. Returns the state's old
-    /// metadata.
     pub(crate) fn swap_with_live(&mut self, index: usize, live: &mut D, meta: M) -> M {
         self.walk(index, None);
         let Some(base) = self.base.as_mut() else {
             return meta;
         };
-        // `live` now holds the stored content exactly, so the neighbouring
-        // deltas can be replayed on it to rebuild both links.
         std::mem::swap(base, live);
         if index > 0 {
             let old = &self.deltas[index - 1];
@@ -436,7 +364,6 @@ impl<D: HistoryDoc, M: Clone> DeltaHistory<D, M> {
     }
 }
 
-/// Cursor state stored with each textarea undo step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TextareaMeta {
     pub(crate) cursor_row: usize,
@@ -444,18 +371,10 @@ pub(crate) struct TextareaMeta {
     pub(crate) navigation: Option<TextareaNavigation>,
 }
 
-/// Undo history of a [`TextareaState`].
-///
-/// Semantics are those of the original snapshot stack: past states
-/// `S_0 .. S_{n-1}`, an index `p` (`n` means "at the live tip") and a redo
-/// tip captured by the first undo from the tip. The tip is stored as an
-/// extra state at index `n` so it costs an edit record, not a document.
 #[derive(Debug, Clone)]
 pub(crate) struct TextareaHistory {
     states: DeltaHistory<Vec<String>, TextareaMeta>,
-    /// Next undo target is `index - 1`; `index == past_len()` is the tip.
     index: usize,
-    /// The redo tip is stored as the last state.
     has_tip: bool,
     pub(crate) max: usize,
     pub(crate) max_bytes: usize,
@@ -472,12 +391,10 @@ impl TextareaHistory {
         }
     }
 
-    /// Number of past (undoable) states, excluding the redo tip.
     pub(crate) fn len(&self) -> usize {
         self.states.len() - usize::from(self.has_tip)
     }
 
-    /// Retained bytes of the edit records.
     pub(crate) fn bytes(&self) -> usize {
         self.states.delta_bytes()
     }
@@ -488,9 +405,6 @@ impl TextareaHistory {
         self.has_tip = false;
     }
 
-    /// Record `lines` / `meta` as an undo step, dropping the redo branch and
-    /// evicting the oldest steps beyond the count cap or byte budget. The
-    /// newest step is always kept.
     pub(crate) fn push(&mut self, lines: &Vec<String>, meta: TextareaMeta) {
         if self.max == 0 {
             return;
@@ -507,7 +421,6 @@ impl TextareaHistory {
         self.index = self.states.len();
     }
 
-    /// Step back one state, restoring it into `lines`. Returns its metadata.
     pub(crate) fn undo(
         &mut self,
         lines: &mut Vec<String>,
@@ -519,8 +432,6 @@ impl TextareaHistory {
         }
         let mut live_is_base = false;
         if self.index == past {
-            // Keep the live tip outside the bounded past states so the first
-            // undo stays redoable even when `max == 1`.
             self.states.truncate(past);
             self.states.push_back(lines, live);
             self.has_tip = true;
@@ -530,7 +441,6 @@ impl TextareaHistory {
         Some(self.states.load(self.index, lines, live_is_base))
     }
 
-    /// Step forward one state, restoring it into `lines`.
     pub(crate) fn redo(&mut self, lines: &mut Vec<String>) -> Option<TextareaMeta> {
         let past = self.len();
         if self.index + 1 < past {
@@ -545,20 +455,15 @@ impl TextareaHistory {
     }
 }
 
-/// Cursor and selection stored with each text-input undo step.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct TextInputMeta {
     pub(crate) cursor: usize,
     pub(crate) anchor: Option<usize>,
 }
 
-/// Undo/redo history of a [`TextInputState`]: the original undo and redo
-/// stacks laid out as one sequence `undo[0..] ++ reverse(redo)`, with the
-/// live value sitting between them at `boundary`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TextInputHistory {
     states: DeltaHistory<String, TextInputMeta>,
-    /// Number of undo states; the rest are redo states.
     boundary: usize,
 }
 
@@ -568,7 +473,6 @@ impl TextInputHistory {
         self.boundary = 0;
     }
 
-    /// Record `value` / `meta` as an undo step, dropping the redo branch.
     pub(crate) fn push(
         &mut self,
         value: &String,
@@ -587,7 +491,6 @@ impl TextInputHistory {
         self.boundary = self.states.len();
     }
 
-    /// Swap the live value with the newest undo state.
     pub(crate) fn undo(
         &mut self,
         value: &mut String,
@@ -600,7 +503,6 @@ impl TextInputHistory {
         Some(self.states.swap_with_live(self.boundary, value, live))
     }
 
-    /// Swap the live value with the nearest redo state.
     pub(crate) fn redo(
         &mut self,
         value: &mut String,
@@ -614,13 +516,11 @@ impl TextInputHistory {
         Some(meta)
     }
 
-    /// Number of undo steps.
     #[cfg(test)]
     pub(crate) fn undo_len(&self) -> usize {
         self.boundary
     }
 
-    /// Retained bytes of the edit records.
     #[cfg(test)]
     pub(crate) fn bytes(&self) -> usize {
         self.states.delta_bytes()

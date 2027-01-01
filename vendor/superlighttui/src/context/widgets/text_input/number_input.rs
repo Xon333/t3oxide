@@ -1,45 +1,13 @@
-//! The `number_input` stepper widget: keyboard and wheel stepping, typed
-//! entry and range clamping.
-
 use super::*;
 
 impl Context {
-    /// Numeric stepper field: Up/Down (or `k`/`j`) and scroll-wheel adjust by
-    /// `step`, or type a value directly and press `Enter`. The committed value
-    /// is always clamped to `[min, max]` (and rounded in integer mode).
-    ///
-    /// Unlike [`slider`](Context::slider) — a bar-and-thumb control keyed by
-    /// Left/Right — this renders the raw value as a `▾ 42 ▴` field that accepts
-    /// direct typing. Config lives on [`NumberInputState`]. Up/`k` increments,
-    /// Down/`j` decrements; `Enter` commits a typed buffer, `Esc` discards it,
-    /// `Backspace` edits it. Left/Right are intentionally unused (reserved).
-    ///
-    /// `Response.focused` reflects focus and `Response.changed` is `true` iff
-    /// the committed value changed this frame. All handled key and scroll
-    /// events are consumed so they do not leak to other widgets or the global
-    /// quit handler.
-    ///
-    /// Available since `0.21.0`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # use slt::*;
-    /// # use slt::widgets::NumberInputState;
-    /// # TestBackend::new(80, 24).render(|ui| {
-    /// let mut qty = NumberInputState::integer(3, 0, 10).step(1.0);
-    /// let r = ui.number_input(&mut qty);
-    /// if r.changed { /* qty.value updated */ }
-    /// # });
-    /// ```
+    #[doc = " Numeric stepper field: Up/Down (or `k`/`j`) and scroll-wheel adjust by"]
+    #[doc = " `step`, or type a value directly and press `Enter`. The committed value"]
+    #[doc = " is always clamped to `[min, max]` (and rounded in integer mode)."]
     pub fn number_input(&mut self, state: &mut NumberInputState) -> Response {
         let focused = self.register_focusable();
-        // Capture focus-edge flags here: number_input assembles its Response
-        // by hand, so it must set gained/lost_focus itself (#208).
         let (gained_focus, lost_focus) = self.focus_transitions(focused);
 
-        // Normalize the committed value before processing input so the
-        // pre-frame baseline used for `changed` is itself in-range.
         state.normalize();
         let old = state.value;
         let step = state.step;
@@ -48,8 +16,6 @@ impl Context {
             if delta == 0.0 {
                 return;
             }
-            // Adjusting commits any in-progress buffer (discarding it) and
-            // clears a prior parse error.
             state.editing = None;
             state.parse_error = None;
             state.value =
@@ -115,7 +81,6 @@ impl Context {
             self.consume_indices(consumed_indices);
         }
 
-        // Clamp again after key handling so the rendered value is in-range.
         state.value = state.clamped();
 
         let display = if let Some(buf) = state.editing.as_ref() {
@@ -155,11 +120,6 @@ impl Context {
             }
         });
 
-        // Scroll-wheel adjustment over the rendered field's rect. The row's
-        // `Response.rect` comes from the previous frame's hit map (the standard
-        // `prev_hit_map` pattern, mirroring `rich_log`), so a scroll tick takes
-        // effect on the next frame. `ScrollUp` increments, `ScrollDown`
-        // decrements, both clamped to `[min, max]`.
         if response.rect.width > 0 && response.rect.height > 0 {
             let rect = response.rect;
             let mut consumed = Vec::new();
@@ -179,11 +139,9 @@ impl Context {
             self.consume_indices(consumed);
         }
 
-        // Final clamp guards against any direct mutation or scroll adjustment.
         state.value = state.clamped();
 
         response.focused = focused;
-        // `changed` is true iff the committed value actually moved this frame.
         response.changed = (state.value - old).abs() > f64::EPSILON;
         response.gained_focus = gained_focus;
         response.lost_focus = lost_focus;
@@ -191,11 +149,6 @@ impl Context {
     }
 }
 
-/// Whether `ch` may be appended to the in-progress edit buffer.
-///
-/// Always allows ASCII digits. Allows a single `.` in float mode (not when the
-/// buffer already contains one). Allows a leading `-` only when negatives are
-/// representable (`min < 0`) and the buffer is empty.
 fn is_number_char(ch: char, state: &NumberInputState) -> bool {
     if ch.is_ascii_digit() {
         return true;

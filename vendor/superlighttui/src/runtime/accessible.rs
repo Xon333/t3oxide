@@ -1,27 +1,3 @@
-//! Accessible linear output mode (issue #469).
-//!
-//! Screen readers read a repainted cell grid poorly or not at all. This
-//! module drives the same frame closure as the visual runtimes, but turns
-//! each frame into plain, sequential lines, the way Huh's accessible mode
-//! replaces a form with standard prompts and Ink's screen-reader mode
-//! linearizes its tree:
-//!
-//! - display text (`text`, rich text, links, container titles, toasts) is
-//!   printed once when it appears or changes, rows joined into one line;
-//! - every interactive widget records an [`A11yNode`] (role, name, value,
-//!   options, errors) while it renders, keeping its own cells out of the
-//!   text stream;
-//! - focus moves are announced as `Focused: <name>, <role>`;
-//! - the focused node becomes a one-line prompt, and the answer read from
-//!   stdin is handed back to that widget on the next frame, which applies it
-//!   to its state and reports `changed` / `submitted` / `clicked` exactly as
-//!   a keyboard edit would;
-//! - focus then moves to the next answerable widget, so a form is completed
-//!   field by field.
-//!
-//! The visual runtimes never set [`FrameState::accessible`](super::FrameState::accessible), so widgets pay a
-//! single `bool` check per call there.
-
 #[cfg(any(feature = "crossterm", test))]
 use std::io;
 
@@ -34,13 +10,10 @@ use crate::Context;
 #[cfg(any(feature = "crossterm", test))]
 use crate::layout::{Command, Direction};
 
-/// Reserved `named_states` key holding the in-flight [`A11yFrame`].
 pub(crate) const A11Y_FRAME_KEY: &str = "__slt_a11y_frame";
 
-/// Environment variable that enables accessible mode by default.
 pub(crate) const ACCESSIBLE_ENV: &str = "SLT_ACCESSIBLE";
 
-/// `true` when `SLT_ACCESSIBLE` is `1`, `true`, `yes` or `on` (any case).
 pub(crate) fn accessible_from_env() -> bool {
     std::env::var(ACCESSIBLE_ENV).is_ok_and(|value| env_truthy(&value))
 }
@@ -52,28 +25,27 @@ fn env_truthy(value: &str) -> bool {
     )
 }
 
-/// Semantic role of an interactive widget, in the spirit of ARIA roles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum A11yRole {
-    /// Single-line text input.
+    #[doc = " Single-line text input."]
     TextField,
-    /// Masked single-line text input. Its value is never recorded.
+    #[doc = " Masked single-line text input. Its value is never recorded."]
     Password,
-    /// Multi-line text input.
+    #[doc = " Multi-line text input."]
     TextArea,
-    /// Dropdown select.
+    #[doc = " Dropdown select."]
     Select,
-    /// Radio group.
+    #[doc = " Radio group."]
     Radio,
-    /// Multi-select list.
+    #[doc = " Multi-select list."]
     MultiSelect,
-    /// Checkbox.
+    #[doc = " Checkbox."]
     CheckBox,
-    /// On/off toggle switch.
+    #[doc = " On/off toggle switch."]
     Switch,
-    /// Yes/No confirmation.
+    #[doc = " Yes/No confirmation."]
     Confirm,
-    /// Button.
+    #[doc = " Button."]
     Button,
 }
 
@@ -95,7 +67,6 @@ impl A11yRole {
     }
 }
 
-/// An answer read from a prompt, applied by the widget on the next frame.
 #[cfg_attr(
     not(any(feature = "crossterm", test)),
     expect(
@@ -105,21 +76,20 @@ impl A11yRole {
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum A11yAnswer {
-    /// Replace a text value and submit it.
+    #[doc = " Replace a text value and submit it."]
     Text(String),
-    /// Submit a text field without changing its value.
+    #[doc = " Submit a text field without changing its value."]
     Submit,
-    /// Choose option `n` (zero-based) of a select or radio group.
+    #[doc = " Choose option `n` (zero-based) of a select or radio group."]
     Choice(usize),
-    /// Toggle option `n` (zero-based) of a multi-select.
+    #[doc = " Toggle option `n` (zero-based) of a multi-select."]
     Toggle(usize),
-    /// Set a checkbox, toggle or confirmation.
+    #[doc = " Set a checkbox, toggle or confirmation."]
     Bool(bool),
-    /// Activate a button.
+    #[doc = " Activate a button."]
     Activate,
 }
 
-/// What a widget reports about itself.
 #[cfg_attr(
     not(any(feature = "crossterm", test)),
     expect(
@@ -129,10 +99,10 @@ pub(crate) enum A11yAnswer {
 )]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct A11yInfo {
-    /// Widget-intrinsic name (checkbox / button label, confirm question).
+    #[doc = " Widget-intrinsic name (checkbox / button label, confirm question)."]
     pub label: Option<String>,
     pub placeholder: Option<String>,
-    /// Current text value. `None` for masked inputs.
+    #[doc = " Current text value. `None` for masked inputs."]
     pub value: Option<String>,
     pub options: Vec<String>,
     pub selected: Vec<usize>,
@@ -141,7 +111,6 @@ pub(crate) struct A11yInfo {
     pub max_len: Option<usize>,
 }
 
-/// One interactive widget recorded during a frame.
 #[cfg_attr(
     not(any(feature = "crossterm", test)),
     expect(
@@ -152,20 +121,19 @@ pub(crate) struct A11yInfo {
 #[derive(Debug, Clone)]
 pub(crate) struct A11yNode {
     pub role: A11yRole,
-    /// Focus slot, `None` when focus is suppressed (outside an open modal).
+    #[doc = " Focus slot, `None` when focus is suppressed (outside an open modal)."]
     pub slot: Option<usize>,
     pub focused: bool,
-    /// Name set by [`Context::a11y_label`] or a form field label.
+    #[doc = " Name set by [`Context::a11y_label`] or a form field label."]
     pub name: Option<String>,
     pub info: A11yInfo,
-    /// Command range the widget emitted; kept out of the text stream.
+    #[doc = " Command range the widget emitted; kept out of the text stream."]
     pub start: usize,
     pub end: usize,
 }
 
 #[cfg(any(feature = "crossterm", test))]
 impl A11yNode {
-    /// Accessible name: explicit name, intrinsic label, placeholder, role.
     fn display_name(&self) -> String {
         let name = self
             .name
@@ -190,7 +158,6 @@ impl A11yNode {
     }
 }
 
-/// Linearized frame item.
 #[cfg(any(feature = "crossterm", test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum A11yItem {
@@ -198,68 +165,33 @@ pub(crate) enum A11yItem {
     Node(usize),
 }
 
-/// Per-frame accessible state, stored under [`A11Y_FRAME_KEY`].
 #[derive(Debug, Default)]
 pub(crate) struct A11yFrame {
     pub nodes: Vec<A11yNode>,
     pub pending_name: Option<String>,
-    /// Answer for the widget in slot `.0`, taken by that widget.
+    #[doc = " Answer for the widget in slot `.0`, taken by that widget."]
     pub answer: Option<(usize, A11yAnswer)>,
     #[cfg(any(feature = "crossterm", test))]
     pub items: Vec<A11yItem>,
 }
 
-/// Bookkeeping a widget carries between [`Context::a11y_begin`] and
-/// [`Context::a11y_end`].
 #[derive(Debug)]
 pub(crate) struct A11yBegin {
     start: usize,
     slot: Option<usize>,
     focused: bool,
     name: Option<String>,
-    /// Answer addressed to this widget, if any. Widgets `take()` it.
+    #[doc = " Answer addressed to this widget, if any. Widgets `take()` it."]
     pub answer: Option<A11yAnswer>,
 }
 
 impl Context {
-    /// Whether this frame runs in accessible linear output mode.
-    ///
-    /// `true` under [`RunConfig::accessible`](crate::RunConfig::accessible)
-    /// (or `SLT_ACCESSIBLE=1`), where the frame is printed as plain lines and
-    /// interactive widgets are answered as sequential prompts. Use it to drop
-    /// visual-only hints such as key legends. Like Ink's
-    /// `useIsScreenReaderEnabled`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # slt::TestBackend::new(40, 4).render(|ui| {
-    /// if !ui.is_accessible() {
-    ///     ui.text("Tab: next field  Enter: submit");
-    /// }
-    /// # });
-    /// ```
+    #[doc = " Whether this frame runs in accessible linear output mode."]
     pub fn is_accessible(&self) -> bool {
         self.accessible
     }
 
-    /// Set the accessible name of the next interactive widget.
-    ///
-    /// The name is announced on focus and used as the prompt in accessible
-    /// mode, overriding the widget's own label, the preceding text line and
-    /// the placeholder. Applies to `text_input`, `textarea`, `select`,
-    /// `radio`, `multi_select`, `checkbox`, `toggle`, `confirm`, `button`
-    /// and `form_field`. Outside accessible mode it records nothing.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # use slt::widgets::TextInputState;
-    /// # let mut email = TextInputState::new();
-    /// # slt::TestBackend::new(40, 4).render(|ui| {
-    /// let _ = ui.a11y_label("Email address").text_input(&mut email);
-    /// # });
-    /// ```
+    #[doc = " Set the accessible name of the next interactive widget."]
     pub fn a11y_label(&mut self, label: impl Into<String>) -> &mut Self {
         if self.accessible
             && let Some(frame) = self.a11y_frame_mut()
@@ -275,8 +207,6 @@ impl Context {
             .and_then(|boxed| boxed.downcast_mut::<A11yFrame>())
     }
 
-    /// Start recording an interactive widget. Call right after the widget's
-    /// focus registration. `None` (one `bool` check) outside accessible mode.
     #[inline]
     pub(crate) fn a11y_begin(&mut self, focused: bool) -> Option<A11yBegin> {
         if !self.accessible {
@@ -308,7 +238,6 @@ impl Context {
         })
     }
 
-    /// Finish recording a widget started with [`a11y_begin`](Self::a11y_begin).
     #[cold]
     pub(crate) fn a11y_end(&mut self, begin: A11yBegin, role: A11yRole, info: A11yInfo) {
         let end = self.commands.len();
@@ -325,7 +254,6 @@ impl Context {
         }
     }
 
-    /// Name the next widget unless a name is already pending (form fields).
     #[cold]
     pub(crate) fn a11y_default_name(&mut self, name: &str) {
         if let Some(frame) = self.a11y_frame_mut()
@@ -335,8 +263,6 @@ impl Context {
         }
     }
 
-    /// Widen the last node recorded since `start` to cover `start..` and add
-    /// `error` (form field label and error text).
     #[cold]
     pub(crate) fn a11y_extend_last(&mut self, start: usize, error: Option<&str>) {
         let end = self.commands.len();
@@ -354,8 +280,6 @@ impl Context {
         }
     }
 
-    /// Linearize this frame's commands into lines and widget slots. Runs at
-    /// the end of the frame closure, before layout drains the commands.
     #[cfg(any(feature = "crossterm", test))]
     pub(crate) fn a11y_harvest(&mut self) {
         if !self.accessible {
@@ -375,8 +299,6 @@ impl Context {
     }
 }
 
-/// Widget adapters: apply an answer and describe the widget. Kept here so
-/// each widget method only gains a `begin` / `apply` / `end` hook.
 impl Context {
     #[cold]
     pub(crate) fn a11y_end_text_input(
@@ -459,8 +381,6 @@ fn non_empty(text: &str) -> Option<String> {
 }
 
 impl A11yBegin {
-    /// Take a text answer: `Some(Some(text))` replaces the value,
-    /// `Some(None)` submits it unchanged.
     pub(crate) fn take_text(begin: Option<&mut Self>) -> Option<Option<String>> {
         match begin?.answer.take()? {
             A11yAnswer::Text(text) => Some(Some(text)),
@@ -469,7 +389,6 @@ impl A11yBegin {
         }
     }
 
-    /// Take a select / radio choice.
     pub(crate) fn take_choice(begin: Option<&mut Self>) -> Option<usize> {
         match begin?.answer.take()? {
             A11yAnswer::Choice(index) => Some(index),
@@ -477,7 +396,6 @@ impl A11yBegin {
         }
     }
 
-    /// Take a multi-select toggle.
     pub(crate) fn take_toggle(begin: Option<&mut Self>) -> Option<usize> {
         match begin?.answer.take()? {
             A11yAnswer::Toggle(index) => Some(index),
@@ -485,7 +403,6 @@ impl A11yBegin {
         }
     }
 
-    /// Take a yes / no answer.
     pub(crate) fn take_bool(begin: Option<&mut Self>) -> Option<bool> {
         match begin?.answer.take()? {
             A11yAnswer::Bool(value) => Some(value),
@@ -493,13 +410,11 @@ impl A11yBegin {
         }
     }
 
-    /// Take a button activation.
     pub(crate) fn take_activate(begin: Option<&mut Self>) -> bool {
         begin.is_some_and(|begin| begin.answer.take() == Some(A11yAnswer::Activate))
     }
 }
 
-/// Strip decoration and a trailing colon from a label.
 #[cfg(any(feature = "crossterm", test))]
 fn clean_label(label: &str) -> String {
     label
@@ -511,7 +426,6 @@ fn clean_label(label: &str) -> String {
         .collect()
 }
 
-/// Replace control characters so printed text cannot carry escapes.
 #[cfg(any(feature = "crossterm", test))]
 pub(crate) fn plain_text(input: &str) -> String {
     input
@@ -526,8 +440,6 @@ pub(crate) fn plain_text(input: &str) -> String {
         .collect()
 }
 
-/// Lines with no letter or digit (rules, box drawing, bullets, spinners)
-/// carry nothing for a listener.
 #[cfg(any(feature = "crossterm", test))]
 fn is_meaningful(line: &str) -> bool {
     line.chars().any(char::is_alphanumeric)
@@ -545,7 +457,6 @@ fn push_plain_lines(items: &mut Vec<A11yItem>, text: &str) {
 
 #[cfg(any(feature = "crossterm", test))]
 struct LineBuilder {
-    /// One entry per open container: `true` for rows.
     rows: Vec<bool>,
     line: String,
 }
@@ -608,8 +519,6 @@ fn harvest(commands: &[Command], frame: &mut A11yFrame) {
     };
     let mut index = 0;
     while index <= commands.len() {
-        // Nodes that start here claim their command range. A node nested
-        // inside another node's range was already skipped with it.
         let mut claimed = None;
         while next < order.len() && frame.nodes[order[next]].start <= index {
             let node = &frame.nodes[order[next]];
@@ -621,8 +530,6 @@ fn harvest(commands: &[Command], frame: &mut A11yFrame) {
             next += 1;
         }
         if let Some(end) = claimed {
-            // Containers opened and closed inside the widget are balanced,
-            // so the row stack is unaffected by skipping them.
             index = end.max(index + 1);
             continue;
         }
@@ -655,14 +562,13 @@ fn harvest(commands: &[Command], frame: &mut A11yFrame) {
     builder.flush(items);
 }
 
-/// Line-oriented input and output used by the accessible session.
 #[cfg(any(feature = "crossterm", test))]
 pub(crate) trait A11yIo {
-    /// Write `text` and flush.
+    #[doc = " Write `text` and flush."]
     fn write_str(&mut self, text: &str) -> io::Result<()>;
-    /// Write `prompt`, then read one line without its terminator. `masked`
-    /// input must not be echoed, so echo is switched off before the prompt
-    /// appears. `None` ends the session (end of input or Ctrl+C).
+    #[doc = " Write `prompt`, then read one line without its terminator. `masked`"]
+    #[doc = " input must not be echoed, so echo is switched off before the prompt"]
+    #[doc = " appears. `None` ends the session (end of input or Ctrl+C)."]
     fn ask(&mut self, prompt: &str, masked: bool) -> io::Result<Option<String>>;
 }
 
@@ -675,17 +581,16 @@ mod session {
     use crate::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use crate::{Buffer, RunConfig};
 
-    /// What the prompt for a node produced.
     enum Outcome {
-        /// Apply the answer; `advance` moves focus on once it settles.
+        #[doc = " Apply the answer; `advance` moves focus on once it settles."]
         Answer {
             answer: A11yAnswer,
             advance: bool,
             kept: bool,
         },
-        /// Move to the next answerable widget without answering.
+        #[doc = " Move to the next answerable widget without answering."]
         Skip,
-        /// Invalid input, already explained; ask again.
+        #[doc = " Invalid input, already explained; ask again."]
         Again,
         Quit,
     }
@@ -700,13 +605,9 @@ mod session {
         printed: Vec<String>,
         announced: Option<(Option<usize>, A11yRole, String)>,
         raw_notice: bool,
-        /// The last answer was invalid: ask again without re-listing options.
         repeat: bool,
     }
 
-    /// Drive `f` as an accessible line-oriented session until it quits or
-    /// input ends. `extra_lines` supplies lines printed before each frame's
-    /// output (`run_static` scrollback).
     pub(crate) fn run_accessible_session<I: A11yIo>(
         io: &mut I,
         config: &RunConfig,
@@ -746,8 +647,6 @@ mod session {
                     .iter()
                     .position(|node| node.focused && node.slot.is_some());
                 let Some(index) = focused else {
-                    // Focus sits on a widget without a prompt (or nowhere):
-                    // move to the next answerable widget, once or twice.
                     if retargets < 2
                         && let Some(slot) = next_slot(&frame.nodes, self.focus_slot(), true)
                     {
@@ -791,9 +690,6 @@ mod session {
                         kept,
                     } => {
                         let focus_before = self.state.focus.focus_index;
-                        // Answer frame: the widget applies the answer and the
-                        // app reacts. Settle frame: app-side validation and
-                        // screen changes become visible.
                         if self
                             .render(Vec::new(), Some((slot, answer)), extra)?
                             .is_none()
@@ -811,11 +707,9 @@ mod session {
                             .map(|at| labelled(&frame, at))
                             .filter(|candidate| candidate.same_widget(&node));
                         let Some(current) = same else {
-                            // The answer replaced the UI; prompt what is there.
                             continue;
                         };
                         if self.state.focus.focus_index != focus_before {
-                            // The app moved focus itself.
                             continue;
                         }
                         if !current.info.errors.is_empty() {
@@ -857,7 +751,6 @@ mod session {
             self.io.write_str(&out)
         }
 
-        /// Run one frame and print its new lines. `None` once the app quit.
         fn render(
             &mut self,
             events: Vec<Event>,
@@ -915,7 +808,6 @@ mod session {
                 .unwrap_or_default()
         }
 
-        /// Print lines that were not on the previous frame (multiset diff).
         fn print_lines(&mut self, frame: &A11yFrame) -> io::Result<()> {
             let lines = visible_lines(frame);
             let mut previous = std::mem::take(&mut self.printed);
@@ -1182,7 +1074,6 @@ mod session {
             }
         }
 
-        /// No answerable widget: forward a typed line as key presses.
         fn raw_keys(
             &mut self,
             extra: &mut dyn FnMut() -> Vec<String>,
@@ -1219,7 +1110,6 @@ mod session {
         }
     }
 
-    /// The node with the preceding text line as its name when it has none.
     fn labelled(frame: &A11yFrame, index: usize) -> A11yNode {
         let mut node = frame.nodes[index].clone();
         if node.name.is_none()
@@ -1242,8 +1132,6 @@ mod session {
         }
     }
 
-    /// Lines to print: every text line except those that name the widget
-    /// right after them.
     fn visible_lines(frame: &A11yFrame) -> Vec<String> {
         let mut lines = Vec::new();
         for (at, item) in frame.items.iter().enumerate() {
@@ -1262,8 +1150,6 @@ mod session {
         lines
     }
 
-    /// Next answerable slot after `slot` (or at it when `inclusive`),
-    /// wrapping to the first one.
     fn next_slot(nodes: &[A11yNode], slot: usize, inclusive: bool) -> Option<usize> {
         let mut slots: Vec<usize> = nodes.iter().filter_map(|node| node.slot).collect();
         slots.sort_unstable();
@@ -1276,7 +1162,6 @@ mod session {
     }
 }
 
-/// Standard input / output for the native accessible runtime.
 #[cfg(feature = "crossterm")]
 pub(crate) struct StdA11yIo {
     stdin_is_terminal: bool,
@@ -1320,10 +1205,6 @@ impl A11yIo for StdA11yIo {
     }
 }
 
-/// Read a line from the terminal with echo off. Raw mode only switches the
-/// line discipline (no bytes are written), and is restored on every exit.
-/// `prompt` runs once echo is off, so keys typed in answer to it are never
-/// echoed.
 #[cfg(feature = "crossterm")]
 fn read_masked_line(prompt: impl FnOnce() -> io::Result<()>) -> io::Result<Option<String>> {
     use std::io::Read;
@@ -1351,10 +1232,8 @@ fn read_masked_line(prompt: impl FnOnce() -> io::Result<()>) -> io::Result<Optio
         }
         match byte[0] {
             b'\r' | b'\n' => break,
-            // Ctrl+C cancels the session; Ctrl+D on an empty line ends input.
             0x03 => return Ok(None),
             0x04 if bytes.is_empty() => return Ok(None),
-            // Backspace / Delete remove one character.
             0x08 | 0x7f => {
                 while let Some(last) = bytes.pop() {
                     if last & 0xC0 != 0x80 {
@@ -1362,7 +1241,6 @@ fn read_masked_line(prompt: impl FnOnce() -> io::Result<()>) -> io::Result<Optio
                     }
                 }
             }
-            // Ctrl+U clears the line.
             0x15 => bytes.clear(),
             control if control < 0x20 => {}
             other => bytes.push(other),
@@ -1371,7 +1249,6 @@ fn read_masked_line(prompt: impl FnOnce() -> io::Result<()>) -> io::Result<Optio
     Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-/// Native entry: run `f` as an accessible session on stdin / stdout.
 #[cfg(feature = "crossterm")]
 pub(crate) fn run_accessible(
     config: &crate::RunConfig,

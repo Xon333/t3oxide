@@ -32,7 +32,7 @@ test('exact restoration preserves inherited rows, full bodies, requests and curs
   p.turnItems[1].id=8;p.turnItems[1].checkpointId=7;
   p.turnItems[2].id=10;p.turnItems[2].subagentId=9;p.runtimeRequests[0].id=6;
   assert.deepEqual(restoreBoundedSnapshot(s),expected);
-  assert.deepEqual(restoreBoundedSnapshot(s),expected); // consumed markers are idempotent
+  assert.deepEqual(restoreBoundedSnapshot(s),expected);
 });
 test('malformed ID tables and missing or marked body sources fail closed',()=>{
   for (const id of [-1,0.5,99]) {

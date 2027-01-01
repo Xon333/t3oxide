@@ -1,25 +1,7 @@
-//! Grid layout: `grid`, `grid_with` and `grid_columns` place children in
-//! fixed or specified columns.
-
 use super::*;
 
 impl Context {
-    /// Render children in a fixed grid with the given number of columns.
-    ///
-    /// Children are placed left-to-right, top-to-bottom. Each cell has equal
-    /// width (`area_width / cols`). Rows wrap automatically.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.grid(3, |ui| {
-    ///     for i in 0..9 {
-    ///         ui.text(format!("Cell {i}"));
-    ///     }
-    /// });
-    /// # });
-    /// ```
+    #[doc = " Render children in a fixed grid with the given number of columns."]
     pub fn grid(&mut self, cols: u32, f: impl FnOnce(&mut Context)) -> Response {
         slt_assert(cols > 0, "grid() requires at least 1 column");
         let interaction_id = self.next_interaction_id();
@@ -106,43 +88,14 @@ impl Context {
         self.response_for(interaction_id)
     }
 
-    /// Render children in a grid with per-column width specifications.
+    #[doc = " Render children in a grid with per-column width specifications."]
     #[deprecated(since = "0.26.0", note = "renamed to `grid_columns(columns, f)`")]
     pub fn grid_with(&mut self, columns: &[GridColumn], f: impl FnOnce(&mut Context)) -> Response {
         self.grid_columns(columns, f)
     }
 
-    /// Render children in a grid with per-column width specifications (CSS
-    /// `grid-template-columns`).
-    ///
-    /// The number of columns is determined by the length of `columns`. Children
-    /// are placed left-to-right, top-to-bottom, wrapping into rows
-    /// automatically.
-    ///
-    /// # Column specifications
-    ///
-    /// - [`GridColumn::Auto`] — equal-width flex column (same as `grid()`)
-    /// - [`GridColumn::Fixed(n)`](GridColumn::Fixed) — exactly `n` character cells wide
-    /// - [`GridColumn::Grow(w)`](GridColumn::Grow) — flexible with grow weight `w`
-    /// - [`GridColumn::Percent(p)`](GridColumn::Percent) — `p`% of the grid width
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::GridColumn;
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.grid_columns(&[
-    ///     GridColumn::Fixed(8),
-    ///     GridColumn::Grow(1),
-    ///     GridColumn::Grow(1),
-    ///     GridColumn::Fixed(4),
-    /// ], |ui| {
-    ///     for i in 0..8 {
-    ///         ui.text(format!("Cell {i}"));
-    ///     }
-    /// });
-    /// # });
-    /// ```
+    #[doc = " Render children in a grid with per-column width specifications (CSS"]
+    #[doc = " `grid-template-columns`)."]
     pub fn grid_columns(
         &mut self,
         columns: &[GridColumn],
@@ -241,12 +194,6 @@ impl Context {
     }
 }
 
-/// Group `child_commands` into per-cell command vectors for `grid()` / `grid_with()`.
-///
-/// Each container subtree (`BeginContainer`/`BeginScrollable` … matching `EndContainer`)
-/// becomes one element. Bare `InteractionMarker`s are flushed onto the next element so
-/// hit-testing slots stay attached to the cell that owns them. Trailing markers with
-/// no following command form their own (empty-content) element.
 fn collect_grid_elements(child_commands: Vec<Command>) -> Vec<Vec<Command>> {
     let mut elements: Vec<Vec<Command>> = Vec::new();
     let mut iter = child_commands.into_iter().peekable();
@@ -286,7 +233,6 @@ fn collect_grid_elements(child_commands: Vec<Command>) -> Vec<Vec<Command>> {
             }
         }
     }
-    // Flush any trailing markers (edge case: marker with no following command)
     if !pending_markers.is_empty() {
         elements.push(pending_markers);
     }

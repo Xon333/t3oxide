@@ -1,28 +1,13 @@
-//! List widgets: `list`, `list_reorderable` and the windowed
-//! `virtual_list` / `virtual_list_variable` renderers.
-
 use super::*;
 
 impl Context {
-    /// Render a selectable list. Handles Up/Down (and `k`/`j`) navigation when focused.
-    ///
-    /// The selected item is highlighted with the theme's primary color. If the
-    /// list is empty, nothing is rendered.
-    ///
-    /// The list scrolls itself: it is at most as tall as the content height
-    /// its parent has left below it (the terminal height at the top level),
-    /// only the rows that fit are built, and the viewport follows the
-    /// selection. A list that fits renders every row. Give it a sized parent
-    /// (`.h(n)`, `.max_h(n)` or a `.grow(1)` container) to leave room for
-    /// siblings below it. Inside a `scrollable` it sizes itself to that
-    /// viewport rather than exposing every row to the outer scroller; use
-    /// [`virtual_list`](Context::virtual_list) for custom row rendering.
+    #[doc = " Render a selectable list. Handles Up/Down (and `k`/`j`) navigation when focused."]
     pub fn list(&mut self, state: &mut ListState) -> Response {
         let colors = self.widget_theme.list;
         self.list_colored(state, &colors)
     }
 
-    /// Render a navigable list with custom widget colors.
+    #[doc = " Render a navigable list with custom widget colors."]
     pub fn list_colored(&mut self, state: &mut ListState, colors: &WidgetColors) -> Response {
         let visible_len = state.visible_indices().len();
         if visible_len == 0 && state.is_empty() {
@@ -63,8 +48,6 @@ impl Context {
         response
     }
 
-    /// Map left clicks on a self-scrolling list to view indices: the clicked
-    /// row plus the viewport offset that was drawn last frame (#487).
     fn list_handle_clicks(&mut self, state: &mut ListState, interaction_id: usize) {
         let Some((rect, clicks)) = self.left_clicks_for_interaction(interaction_id) else {
             return;
@@ -83,12 +66,6 @@ impl Context {
         self.consume_indices(consumed);
     }
 
-    /// Emit the list container with only the rows that fit (#487).
-    ///
-    /// The window height comes from the parent's available content height
-    /// (see `collection_viewport_rows`), and the viewport offset is clamped so
-    /// the selected row stays inside it. Lists that fit render every row, so
-    /// their output is unchanged.
     fn list_render_window(
         &mut self,
         state: &mut ListState,
@@ -148,48 +125,13 @@ impl Context {
         self.rollback.last_text_idx = None;
     }
 
-    /// Render a selectable list that supports keyboard reordering of items.
-    ///
-    /// Behaves exactly like [`list`](Context::list) for navigation (Up/Down and
-    /// `k`/`j` move the selection), scrolling and click selection, but
-    /// additionally lets the focused user reorder the selected item with
-    /// `Shift+Up`/`Shift+Down` or `Alt+Up`/`Alt+Down`. Reordering operates on
-    /// the underlying item order via [`ListState::move_item`], keeping the
-    /// selection on the moved item.
-    ///
-    /// Returns a [`ListResponse`](crate::ListResponse) which derefs to the
-    /// standard [`Response`] and exposes
-    /// [`reordered`](crate::ListResponse::reordered) — `Some((from, to))` with
-    /// the data indices when an item moved this frame, otherwise `None`.
-    ///
-    /// The plain [`list`](Context::list) entry point is unchanged; opt into
-    /// reordering by calling this method instead.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::widgets::ListState;
-    /// # let mut list = ListState::new(vec!["First", "Second", "Third"]);
-    /// # slt::run(move |ui: &mut slt::Context| {
-    /// let r = ui.list_reorderable(&mut list);
-    /// if let Some((from, to)) = r.reordered {
-    ///     let _ = (from, to); // persist new order
-    /// }
-    /// # });
-    /// ```
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Render a selectable list that supports keyboard reordering of items."]
     pub fn list_reorderable(&mut self, state: &mut ListState) -> crate::widgets::ListResponse {
         let colors = self.widget_theme.list;
         self.list_reorderable_colored(state, &colors)
     }
 
-    /// Render a reorderable list with custom widget colors.
-    ///
-    /// See [`list_reorderable`](Context::list_reorderable) for the reorder
-    /// keybindings and return semantics.
-    ///
-    /// Available since `0.21.1`.
+    #[doc = " Render a reorderable list with custom widget colors."]
     pub fn list_reorderable_colored(
         &mut self,
         state: &mut ListState,
@@ -214,12 +156,8 @@ impl Context {
         if focused {
             let mut consumed_indices = Vec::new();
             for (i, key) in self.available_key_presses() {
-                // Reorder takes precedence over navigation when a Shift/Alt
-                // modifier is held with a vertical-movement key.
                 let modded = key.modifiers.contains(KeyModifiers::SHIFT)
                     || key.modifiers.contains(KeyModifiers::ALT);
-                // Direction of the move: -1 (up) or +1 (down) for the selected
-                // view row, `None` for non-movement keys.
                 let dir: Option<isize> = match key.code {
                     KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('K') => Some(-1),
                     KeyCode::Down | KeyCode::Char('j') | KeyCode::Char('J') => Some(1),
@@ -236,9 +174,6 @@ impl Context {
                             let next = cur_view + 1;
                             (next < view.len()).then_some(next)
                         };
-                        // Map both endpoints from view positions to data indices
-                        // so reordering survives an active filter. The view is
-                        // read fresh: a previous move this frame rebuilt it.
                         if let Some(target_view) = target_view
                             && let (Some(&from), Some(&to)) =
                                 (view.get(cur_view), view.get(target_view))
@@ -246,8 +181,6 @@ impl Context {
                         {
                             reordered = Some((from, to));
                         }
-                        // Consume regardless so a held modifier never also
-                        // triggers a plain navigation step on the same key.
                         consumed_indices.push(i);
                     }
                     continue;
@@ -275,17 +208,7 @@ impl Context {
         }
     }
 
-    // ── virtual list ─────────────────────────────────────────────────
-
-    /// Render a virtual list that only renders visible items.
-    ///
-    /// `visible_height` limits how many rows are rendered. The closure `f`
-    /// receives underlying item indices from [`ListState::visible_indices`],
-    /// while selection and viewport offsets address the filtered view.
-    ///
-    /// This is the uniform fixed-height fast path: every item is treated as
-    /// exactly one row. For chat/feed bubbles of differing heights see
-    /// [`virtual_list_variable`](Context::virtual_list_variable).
+    #[doc = " Render a virtual list that only renders visible items."]
     pub fn virtual_list(
         &mut self,
         state: &mut ListState,
@@ -295,42 +218,7 @@ impl Context {
         self.virtual_list_impl(state, visible_height, false, f)
     }
 
-    /// Variable-height variant of [`virtual_list`](Context::virtual_list).
-    ///
-    /// Each item's height (in rows) comes from
-    /// [`ListState::set_item_heights`](crate::widgets::ListState::set_item_heights);
-    /// the visible range is computed so the rendered items fill at most
-    /// `visible_height` rows starting from the current viewport. This is the
-    /// chat/feed use case where bubbles vary in height (a one-line reply next
-    /// to a 30-line code block). When no per-item heights are set it falls back
-    /// to the uniform fast path and produces output identical to
-    /// [`virtual_list`](Context::virtual_list). Rendering remains `O(visible)`:
-    /// only items in the computed range invoke `f`, prefix-sum lookups are
-    /// `O(log n)` and the prefix-sum rebuild is `O(n)` gated behind a dirty
-    /// flag.
-    ///
-    /// An item taller than `visible_height` renders from its top and is never
-    /// skipped. `PageUp`/`PageDown` move the selection by the number of *items*
-    /// that fill `visible_height` *rows* from the current position. The
-    /// "↑ N more / ↓ N more" affordances continue to count *items*.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::widgets::ListState;
-    ///
-    /// let mut state = ListState::new(vec!["short reply", "long\ncode\nblock", "ok"])
-    ///     .with_item_heights(vec![1, 3, 1]);
-    ///
-    /// slt::run(|ui| {
-    ///     ui.virtual_list_variable(&mut state, 10, |ui, idx| {
-    ///         ui.text(format!("bubble {idx}"));
-    ///     });
-    /// })?;
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
-    ///
-    /// Available since `0.21.0`.
+    #[doc = " Variable-height variant of [`virtual_list`](Context::virtual_list)."]
     pub fn virtual_list_variable(
         &mut self,
         state: &mut ListState,
@@ -405,11 +293,6 @@ impl Context {
         let (start, end) = if use_heights {
             row_visible_range(state, vh)
         } else {
-            // Uniform fixed-height path — byte-identical to the original
-            // `virtual_list`: one item == one row.
-            //
-            // Clamp viewport_offset so `selected` stays inside [offset, offset + vh)
-            // without forcing the cursor onto the bottom row when scrolling down.
             if state.view_cursor() < state.viewport_offset {
                 state.viewport_offset = state.view_cursor();
             }
@@ -474,19 +357,7 @@ impl Context {
     }
 }
 
-// ── variable-height virtual_list helpers ─────────────────────────────────
-//
-// These operate on the per-item `row_prefix` cached in `ListState` so the
-// visible range and page jumps are computed in *rows*, not items, while the
-// public `viewport_offset` keeps its "top item index" meaning. All lookups are
-// O(log n) (binary search) or O(visible) (bounded linear accumulation).
-
-/// Largest item index `i` such that `row_prefix[i] <= target_row` — i.e. the
-/// item containing (or starting at) `target_row`. Result is in `0..n`.
 fn item_at_row(row_prefix: &[u32], target_row: u32, n: usize) -> usize {
-    // `row_prefix` has `n + 1` entries; entry `i` is the first row of item `i`.
-    // partition_point returns the count of entries `<= target_row`; subtract one
-    // to get the index of the item that owns that row, clamped to the last item.
     if n == 0 {
         return 0;
     }
@@ -494,14 +365,6 @@ fn item_at_row(row_prefix: &[u32], target_row: u32, n: usize) -> usize {
     count.saturating_sub(1).min(n - 1)
 }
 
-/// Compute the `[start, end)` item range for the variable-height path.
-///
-/// Clamps `state.viewport_offset` (top item index) so `selected` is fully
-/// visible by *rows*, then accumulates item heights from the top until the
-/// viewport is filled. `viewport_row_offset` is kept in sync with the top
-/// item's starting row. `end` always covers at least one item, so an item
-/// taller than the viewport renders from its top instead of being skipped
-/// (no zero-progress loop).
 fn row_visible_range(state: &mut ListState, vh: usize) -> (usize, usize) {
     state.ensure_row_prefix();
     let n = state.visible_indices().len();
@@ -513,39 +376,23 @@ fn row_visible_range(state: &mut ListState, vh: usize) -> (usize, usize) {
 
     let vh_rows = vh as u32;
     let row_prefix = state.row_prefix();
-    // `row_prefix[i]` is the top row of item `i`.
     let sel = state.view_cursor().min(n - 1);
     let sel_top = row_prefix[sel];
-    let sel_bottom = row_prefix[sel + 1]; // exclusive bottom row of `selected`
+    let sel_bottom = row_prefix[sel + 1];
 
     let mut top = state.viewport_offset.min(n - 1);
 
-    // Scroll up: if the selection's top row is above the viewport top row,
-    // pull the viewport up to the selected item.
     if sel_top < row_prefix[top] {
         top = sel;
     }
 
-    // Jump directly to the first item whose top allows the selection to fit.
-    // A selected item taller than the viewport starts at the viewport top.
     if top < sel && sel_bottom.saturating_sub(row_prefix[top]) > vh_rows {
         let earliest = sel_bottom.saturating_sub(vh_rows);
         top = row_prefix.partition_point(|&row| row < earliest).min(sel);
     }
 
-    // Accumulate items from `top` until adding the next item would overflow
-    // `vh` rows; the rendered items then sum to at most `vh` rows (a partially
-    // clipped item is excluded). Always include at least the top item so a
-    // tall item is never skipped (it renders from its top).
     let top_row = row_prefix[top];
     let target_bottom = top_row.saturating_add(vh_rows);
-    // Largest exclusive `end` such that `row_prefix[end] <= target_bottom`,
-    // i.e. items `top..end` fully fit within `vh` rows (their cumulative bottom
-    // row does not exceed the viewport bottom). `partition_point` returns the
-    // count of entries `<= target_bottom` (one past the largest matching
-    // index), so subtract one to get the inclusive prefix index = exclusive
-    // item end. Clamp to `[top + 1, n]` so at least one item always renders
-    // (a tall item that overflows `vh` shows alone, from its top).
     let end = row_prefix
         .partition_point(|&r| r <= target_bottom)
         .saturating_sub(1)
@@ -556,9 +403,6 @@ fn row_visible_range(state: &mut ListState, vh: usize) -> (usize, usize) {
     (top, end)
 }
 
-/// Item index reached by paging *down* one viewport (`vh` rows) from `from`.
-/// Advances by the count of items whose cumulative height fills `vh` rows,
-/// guaranteeing forward progress of at least one item.
 fn page_down_target(state: &mut ListState, from: usize, visible_height: u32) -> usize {
     state.ensure_row_prefix();
     let n = state.visible_indices().len();
@@ -573,9 +417,6 @@ fn page_down_target(state: &mut ListState, from: usize, visible_height: u32) -> 
     next.max(from + 1).min(n - 1)
 }
 
-/// Item index reached by paging *up* one viewport (`vh` rows) from `from`.
-/// Retreats by the count of items whose cumulative height fills `vh` rows,
-/// guaranteeing backward progress of at least one item (until index 0).
 fn page_up_target(state: &mut ListState, from: usize, visible_height: u32) -> usize {
     state.ensure_row_prefix();
     let n = state.visible_indices().len();
@@ -599,7 +440,7 @@ mod list_reorder_render_tests {
     fn shift_down_reorders_selected_item() {
         let mut backend = TestBackend::new(20, 6);
         let mut state = ListState::new(vec!["alpha", "beta", "gamma"]);
-        *state.view_cursor_mut() = 0; // "alpha"
+        *state.view_cursor_mut() = 0;
 
         let events = EventBuilder::new()
             .key_with(KeyCode::Down, KeyModifiers::SHIFT)
@@ -611,10 +452,8 @@ mod list_reorder_render_tests {
             reordered = r.reordered;
         });
 
-        // "alpha" (data 0) swapped down with "beta" (data 1).
         assert_eq!(reordered, Some((0, 1)));
         assert_eq!(state.items(), ["beta", "alpha", "gamma"]);
-        // Selection follows the moved item to its new position.
         assert_eq!(state.view_cursor(), 1);
         assert_eq!(state.selected_item(), Some("alpha"));
     }
@@ -623,7 +462,7 @@ mod list_reorder_render_tests {
     fn alt_up_reorders_selected_item() {
         let mut backend = TestBackend::new(20, 6);
         let mut state = ListState::new(vec!["one", "two", "three"]);
-        *state.view_cursor_mut() = 2; // "three"
+        *state.view_cursor_mut() = 2;
 
         let events = EventBuilder::new()
             .key_with(KeyCode::Up, KeyModifiers::ALT)
@@ -654,7 +493,6 @@ mod list_reorder_render_tests {
             reordered = ui.list_reorderable(&mut state).reordered;
         });
 
-        // No room to move up from the top: nothing reordered.
         assert_eq!(reordered, None);
         assert_eq!(state.items(), ["a", "b", "c"]);
         assert_eq!(state.view_cursor(), 0);
@@ -673,7 +511,6 @@ mod list_reorder_render_tests {
             reordered = ui.list_reorderable(&mut state).reordered;
         });
 
-        // Without a modifier, Down moves the selection but never reorders.
         assert_eq!(reordered, None);
         assert_eq!(state.items(), ["a", "b", "c"]);
         assert_eq!(state.view_cursor(), 1);

@@ -1,5 +1,3 @@
-//! Preserve native input consumed while a synchronous terminal probe owns stdin.
-
 use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MediaKeyCode,
     ModifierKeyCode, MouseButton, MouseEvent, MouseEventKind,
@@ -27,8 +25,6 @@ static REPLAY: Mutex<Replay> = Mutex::new(Replay {
     native_owned: false,
 });
 
-/// Split only complete, recognizable probe replies. Paste is opaque input,
-/// including escape sequences resembling replies inside its delimiters.
 pub(crate) fn split(bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
     let mut replies = Vec::new();
     let mut input = Vec::new();
@@ -139,16 +135,12 @@ fn is_reply(bytes: &[u8]) -> bool {
         {
             return numeric_fields(state);
         }
-        // Kitty keyboard flags reply (`CSI ? <flags> u`, issue #448).
         if let Some(flags) = body
             .strip_prefix('?')
             .and_then(|body| body.strip_suffix('u'))
         {
             return !flags.is_empty() && flags.bytes().all(|b| b.is_ascii_digit());
         }
-        // Cursor-position report from the width probe (`CSI r ; c R`, #449).
-        // The probe never measures on row 1, so `CSI 1 ; <mods> R` stays a
-        // legacy modified F3 key.
         if let Some((row, col)) = body.strip_suffix('R').and_then(|f| f.split_once(';')) {
             return row != "1" && numeric_fields(row) && !col.contains(';') && numeric_fields(col);
         }
@@ -170,8 +162,6 @@ fn is_reply(bytes: &[u8]) -> bool {
     })
 }
 
-/// Raw probing is startup-only. Once crossterm may hold an event or partial
-/// sequence, ownership never returns to the raw reader during this process.
 #[cfg(unix)]
 pub(crate) fn query(
     request: &str,
@@ -259,7 +249,6 @@ impl Replay {
                     offset += end + 12;
                     continue;
                 }
-                // Preserve a split paste across query deadlines and event polls.
                 if bytes.len() < 4 * 1024 * 1024 {
                     break;
                 }
@@ -669,7 +658,6 @@ fn poll_inner(timeout: Option<Duration>, #[cfg(unix)] interruptible: bool) -> io
         if !replay.events.is_empty() {
             return Ok(true);
         }
-        // An unfinished paste remains owned by the raw replay path.
         if !replay.bytes.is_empty() {
             return Ok(false);
         }

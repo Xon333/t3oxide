@@ -1,11 +1,3 @@
-//! Selection family — buttons, checkboxes, toggles, tabs, select / dropdown,
-//! radio groups, multi-select and the color picker.
-//!
-//! State types ([`crate::widgets::SelectState`],
-//! [`crate::widgets::RadioState`], [`crate::widgets::TabsState`],
-//! [`crate::widgets::ColorPickerState`], [`crate::widgets::ButtonVariant`],
-//! ...) live in `src/widgets/selection.rs`.
-
 use super::*;
 use crate::runtime::{A11yBegin, A11yRole};
 
@@ -13,20 +5,16 @@ mod button;
 
 pub use button::Button;
 
-/// Placeholder row of an open select whose filter matches nothing.
 const NO_MATCHES: &str = "  (no matches)";
 
 impl Context {
-    /// Render a horizontal tab bar. Handles Left/Right navigation when focused.
-    ///
-    /// The active tab is rendered in the theme's primary color. If the labels
-    /// list is empty, nothing is rendered.
+    #[doc = " Render a horizontal tab bar. Handles Left/Right navigation when focused."]
     pub fn tabs(&mut self, state: &mut TabsState) -> Response {
         let colors = self.widget_theme.tabs;
         self.tabs_colored(state, &colors)
     }
 
-    /// Render a horizontal tab bar with custom widget colors.
+    #[doc = " Render a horizontal tab bar with custom widget colors."]
     pub fn tabs_colored(&mut self, state: &mut TabsState, colors: &WidgetColors) -> Response {
         if state.labels.is_empty() {
             state.selected = 0;
@@ -121,17 +109,13 @@ impl Context {
         response
     }
 
-    /// Render a checkbox. Toggles the bool on Enter, Space, or click.
-    ///
-    /// The checked state is shown with the theme's success color. When focused,
-    /// a `▸` prefix is added.
-    /// Render a checkbox toggle.
+    #[doc = " Render a checkbox. Toggles the bool on Enter, Space, or click."]
     pub fn checkbox(&mut self, label: impl Into<String>, checked: &mut bool) -> Response {
         let colors = self.widget_theme.checkbox;
         self.checkbox_colored(label, checked, &colors)
     }
 
-    /// Render a checkbox toggle with custom widget colors.
+    #[doc = " Render a checkbox toggle with custom widget colors."]
     pub fn checkbox_colored(
         &mut self,
         label: impl Into<String>,
@@ -209,18 +193,13 @@ impl Context {
         response
     }
 
-    /// Render an on/off toggle switch.
-    ///
-    /// Toggles `on` when activated via Enter, Space, or click. The switch
-    /// renders as `●━━ ON` or `━━● OFF` colored with the theme's success or
-    /// dim color respectively.
-    /// Render an on/off toggle switch.
+    #[doc = " Render an on/off toggle switch."]
     pub fn toggle(&mut self, label: impl Into<String>, on: &mut bool) -> Response {
         let colors = self.widget_theme.toggle;
         self.toggle_colored(label, on, &colors)
     }
 
-    /// Render an on/off toggle switch with custom widget colors.
+    #[doc = " Render an on/off toggle switch with custom widget colors."]
     pub fn toggle_colored(
         &mut self,
         label: impl Into<String>,
@@ -298,18 +277,13 @@ impl Context {
         response
     }
 
-    // ── select / dropdown ─────────────────────────────────────────────
-
-    /// Render a dropdown select. Shows the selected item; expands on activation.
-    ///
-    /// Returns `true` when the selection changed this frame.
-    /// Render a dropdown select widget.
+    #[doc = " Render a dropdown select. Shows the selected item; expands on activation."]
     pub fn select(&mut self, state: &mut SelectState) -> Response {
         let colors = self.widget_theme.select;
         self.select_colored(state, &colors)
     }
 
-    /// Render a dropdown select widget with custom widget colors.
+    #[doc = " Render a dropdown select widget with custom widget colors."]
     pub fn select_colored(&mut self, state: &mut SelectState, colors: &WidgetColors) -> Response {
         if !state.is_empty() {
             state.selected = state.selected.min(state.len().saturating_sub(1));
@@ -333,7 +307,6 @@ impl Context {
             state.open = false;
             state.filter.clear();
         }
-        // Keep the cursor within the filtered subset before rendering.
         if state.open {
             let flen = state.filtered_indices().len();
             let cur = state.cursor();
@@ -365,10 +338,6 @@ impl Context {
         focus_slot: Option<usize>,
         interaction_id: usize,
     ) {
-        // #459: an open dropdown floats in an overlay with a light-dismiss
-        // backdrop, so presses resolve to the overlay, not to this widget.
-        // Hit-test them against the rect the dropdown was drawn at: a press on
-        // a row selects it, any other press (the trigger included) closes.
         let trigger = self.prev_hit_map.get(interaction_id).copied();
         if state.open
             && state.dropdown_drawn
@@ -385,8 +354,6 @@ impl Context {
                     state.filter.clear();
                     break;
                 }
-                // A press on the floating list keeps focus on the select,
-                // even when click-to-focus picked a widget drawn under it.
                 if let Some(slot) = focus_slot
                     && !focused
                 {
@@ -428,8 +395,6 @@ impl Context {
         let mut consumed_indices = Vec::new();
         for (i, key) in self.available_key_presses() {
             if state.open {
-                // Cursor indexes into the filtered subset (not `items`); arrow
-                // keys navigate, printable keys type into the filter.
                 let filtered_len = state.filtered_indices().len();
                 match key.code {
                     KeyCode::Up => {
@@ -452,7 +417,6 @@ impl Context {
                         consumed_indices.push(i);
                     }
                     KeyCode::Esc => {
-                        // First Esc clears a non-empty query; a second closes.
                         if state.filter.is_empty() {
                             state.open = false;
                         } else {
@@ -471,8 +435,6 @@ impl Context {
                         consumed_indices.push(i);
                     }
                     KeyCode::Char(c) if !has_global_shortcut_modifier(key.modifiers) => {
-                        // Printable keys (including space, 'j', 'k') type into the
-                        // filter — arrows remain the only navigation while open.
                         state.filter.push(c);
                         state.set_cursor(0);
                         consumed_indices.push(i);
@@ -546,8 +508,6 @@ impl Context {
 
         self.render_select_trigger(&display_text, arrow, border_color, colors);
 
-        // The dropdown hangs off last frame's trigger rect; on the very first
-        // frame there is none yet, so it appears from the next frame on.
         let trigger_known = self.prev_hit_map.get(interaction_id).is_some();
         state.dropdown_drawn = state.open && trigger_known;
         if state.dropdown_drawn {
@@ -603,10 +563,6 @@ impl Context {
         self.rollback.last_text_idx = None;
     }
 
-    /// Where the open dropdown of a select whose trigger was at `trigger`
-    /// last frame floats (#459): below the trigger (flipping above at the
-    /// bottom edge), at least as wide as the trigger, one row per filtered
-    /// item plus the query row and the border.
     pub(crate) fn select_dropdown_rect(&self, state: &SelectState, trigger: Rect) -> Rect {
         let filtered = state.filtered_indices();
         let mut inner_width = trigger.width.saturating_sub(2);
@@ -652,7 +608,6 @@ impl Context {
         let text = colors.fg.unwrap_or(self.theme.surface_text);
         let cursor = state.cursor();
         let _ = self.floating_panel(rect, true, |ui| {
-            // Show the active query so typing has visible feedback.
             if !state.filter.is_empty() {
                 let mut q = String::with_capacity(state.filter.len() + 1);
                 q.push('/');
@@ -680,16 +635,14 @@ impl Context {
         });
     }
 
-    // ── radio ────────────────────────────────────────────────────────
-
-    /// Render a radio button group. Returns `true` when selection changed.
-    /// Render a radio button group.
+    #[doc = " Render a radio button group. Returns `true` when selection changed."]
+    #[doc = " Render a radio button group."]
     pub fn radio(&mut self, state: &mut RadioState) -> Response {
         let colors = self.widget_theme.radio;
         self.radio_colored(state, &colors)
     }
 
-    /// Render a radio button group with custom widget colors.
+    #[doc = " Render a radio button group with custom widget colors."]
     pub fn radio_colored(&mut self, state: &mut RadioState, colors: &WidgetColors) -> Response {
         if state.items.is_empty() {
             return Response::none();
@@ -795,9 +748,7 @@ impl Context {
         response
     }
 
-    // ── multi-select ─────────────────────────────────────────────────
-
-    /// Render a multi-select list. Space toggles, Up/Down navigates.
+    #[doc = " Render a multi-select list. Space toggles, Up/Down navigates."]
     pub fn multi_select(&mut self, state: &mut MultiSelectState) -> Response {
         if state.is_empty() {
             return Response::none();
@@ -897,59 +848,13 @@ impl Context {
         response
     }
 
-    // ── color picker ───────────────────────────────────────────────────
-
-    /// Render an interactive color picker over the [`Color`] model.
-    ///
-    /// Shows a grid of color swatches plus an optional hex-entry field. When
-    /// focused, the arrow keys / `hjkl` move the 2D swatch cursor (clamped at
-    /// the grid edges), `Tab` toggles between palette and hex entry, and
-    /// `Enter` / `Space` confirms the current color. Returns `changed` on the
-    /// exact frames where the selected [`Color`] differs from the previous
-    /// frame. Read the chosen color back via
-    /// [`ColorPickerState::selected`](crate::widgets::ColorPickerState::selected).
-    ///
-    /// Each swatch is emitted with a full-RGB background; the terminal backend
-    /// downsamples it to the active [`ColorDepth`](crate::ColorDepth) on flush,
-    /// so the picker degrades correctly on 256-color, 16-color, and no-color
-    /// terminals. Uses the theme's `color_picker` slot for border and cursor
-    /// colors; override per-call with
-    /// [`color_picker_colored`](Self::color_picker_colored).
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::widgets::ColorPickerState;
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// let mut picker = ColorPickerState::tailwind();
-    /// if ui.color_picker(&mut picker).changed {
-    ///     let chosen = picker.selected();
-    ///     let _ = chosen;
-    /// }
-    /// # });
-    /// ```
+    #[doc = " Render an interactive color picker over the [`Color`] model."]
     pub fn color_picker(&mut self, state: &mut ColorPickerState) -> Response {
         let colors = self.widget_theme.color_picker;
         self.color_picker_colored(state, &colors)
     }
 
-    /// Render a color picker with custom [`WidgetColors`].
-    ///
-    /// Behaves exactly like [`color_picker`](Self::color_picker) but draws the
-    /// border, cursor highlight, and hex field with the supplied colors instead
-    /// of the theme's `color_picker` slot.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::widgets::ColorPickerState;
-    /// # use slt::{Color, WidgetColors};
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// let mut picker = ColorPickerState::tailwind();
-    /// let theme = WidgetColors::new().accent(Color::Cyan);
-    /// ui.color_picker_colored(&mut picker, &theme);
-    /// # });
-    /// ```
+    #[doc = " Render a color picker with custom [`WidgetColors`]."]
     pub fn color_picker_colored(
         &mut self,
         state: &mut ColorPickerState,
@@ -1064,9 +969,6 @@ impl Context {
         columns: usize,
     ) {
         if let Some((rect, clicks)) = self.left_clicks_for_interaction(interaction_id) {
-            // The interaction rect spans the whole bordered container; the
-            // swatch grid starts inside the top border and the left
-            // border + x-padding. Offset clicks back into grid space.
             let grid_x0 = rect.x + GRID_X_OFFSET;
             let grid_y0 = rect.y + GRID_Y_OFFSET;
             let rows = state.colors.len().div_ceil(columns);
@@ -1123,7 +1025,6 @@ impl Context {
                 group_name: None,
             }));
 
-        // Swatch grid: one Row container per grid row, one cell per swatch.
         let rows = state.colors.len().div_ceil(columns);
         for row in 0..rows {
             self.commands
@@ -1155,8 +1056,6 @@ impl Context {
                 cell.push(' ');
                 cell.push(marker);
                 cell.push(' ');
-                // Full-RGB bg; the terminal flush downsamples per ColorDepth.
-                // contrast_fg keeps the cursor marker legible on any swatch.
                 let mut style = Style::new().bg(swatch).fg(Color::contrast_fg(swatch));
                 if is_cursor {
                     style = style.bold();
@@ -1167,8 +1066,6 @@ impl Context {
             self.rollback.last_text_idx = None;
         }
 
-        // Selected color readout: a `#RRGGBB` label keeps the picker legible
-        // under `ColorDepth::NoColor`, where no background color is emitted.
         let selected = state.selected();
         let label = color_hex_label(selected).unwrap_or_else(|| "selected".to_string());
         let mut readout = String::with_capacity(label.len() + 3);
@@ -1176,9 +1073,6 @@ impl Context {
         readout.push_str(&label);
         self.styled(readout, Style::new().fg(text_color).bold());
 
-        // Hex entry line. The embedded field shows the typed value (or its
-        // placeholder); a `✗` flag surfaces the text-input validation error
-        // path on malformed input without panicking.
         let hex_active = state.mode == PickerMode::Hex;
         let hex_display = if state.hex_input.value.is_empty() {
             state.hex_input.placeholder.clone()
@@ -1205,22 +1099,12 @@ impl Context {
     }
 }
 
-/// Display width in cells of one color-picker swatch (` ▣ ` / `   `).
 const SWATCH_WIDTH: usize = 3;
 
-/// Horizontal offset from the picker's interaction rect to the swatch grid:
-/// the rounded left border (1) plus the container's left x-padding (1).
 const GRID_X_OFFSET: u32 = 2;
 
-/// Vertical offset from the picker's interaction rect to the swatch grid:
-/// the rounded top border (1); the container has no top padding.
 const GRID_Y_OFFSET: u32 = 1;
 
-/// Validate the hex-entry field, setting/clearing its `validation_error`.
-///
-/// An empty field is treated as "not yet entered" (no error). Any non-empty
-/// value that does not parse as `#RRGGBB` / `#RGB` records an error so the
-/// widget can surface the text-input validation path.
 fn color_picker_validate_hex(input: &mut TextInputState) {
     if input.value.is_empty() {
         input.validation_error = None;

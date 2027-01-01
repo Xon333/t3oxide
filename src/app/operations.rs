@@ -1,4 +1,3 @@
-//! Admission, dispatch, and receipt handling for explicit native mutations.
 use super::*;
 use crate::state::DraftAcknowledgement;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -178,8 +177,6 @@ impl App {
         }
         let submitted_version = self.draft_version;
         let saved = if op == Mutation::Send && retry.is_none() {
-            // Hold the autosave cache lock across the durable handoff so an old
-            // save cannot resurrect submitted text as the next draft.
             let key = ThreadIdentity::new(&env.environment_id, string(&fields, "threadId"));
             let mut cache = self.draft_cache.lock().unwrap();
             let saved = self
@@ -335,8 +332,6 @@ impl App {
                             } else {
                                 None
                             };
-                            // Receipt, recall, override retirement and newer human
-                            // input commit together: no crash window between files.
                             state.acknowledge_operation(
                                 &env.environment_id,
                                 pending_lane,
@@ -421,8 +416,6 @@ impl App {
                 .as_ref()
                 .is_some_and(|a| a.profile == profile && fields["threadId"] == a.thread)
         {
-            // Only the submitted edit generation may be cleared. A new draft
-            // with identical bytes is still new human input, not this receipt.
             if draft_version == Some(self.draft_version) && self.text() == string(fields, "message")
             {
                 self.composer.clear();
@@ -496,8 +489,6 @@ impl App {
         })()
         .ok();
         let host = &mut self.hosts[profile];
-        // A page begun before this snapshot cannot put old disposition back.
-        // Preserve a user's pending query and rerun that read only.
         let pending = if host.loading {
             host.generation += 1;
             host.loading = false;
@@ -572,7 +563,6 @@ impl App {
     }
 }
 
-// One acknowledged frame in flight leaves the writer and the host Stop lane available.
 fn transfer_image(connection: &Connection, id: &str, bytes: &[u8]) -> Result<()> {
     let mut offset = 0;
     for chunk in bytes.chunks(48 * 1024) {

@@ -1,8 +1,5 @@
-// Effect RPC JSON envelopes, adapted from upstream RpcMessage.ts; see NOTICE.
 import { Fault, LIMIT, requireThat } from './core.mjs';
 
-// Upstream client-runtime/rpc/protocol.ts permits 15 seconds without any frame;
-// Effect sends application-level Ping every 5 seconds, even on an idle socket.
 const PING_INTERVAL = 5000, FRAME_TIMEOUT = 15000;
 
 export class Rpc {
@@ -61,8 +58,6 @@ export class Rpc {
       }
       if (!this.closed && this.pending.get(id) === p) this.send({ _tag: 'Ack', requestId: frame.requestId });
     } else if (frame._tag === 'Exit') {
-      // This subscription is open-ended. Even Success means live observation
-      // stopped. Retire the channel so the owner reconnects and resynchronizes.
       if (p.subscription) {
         this.terminate(new Fault('stream_ended', 'T3 live subscription ended; reconnecting is required.', true));
         return;
@@ -70,10 +65,7 @@ export class Rpc {
       this.remove(id);
       if (frame.exit?._tag === 'Success') p.resolve(frame.exit.value);
       else {
-        // Deliberately do not forward arbitrary error payloads or stack traces.
         const cause = Array.isArray(frame.exit?.cause) ? frame.exit.cause : [];
-        // T3's RPC server returns a request-scoped Die when an older release
-        // does not register an optional stream. Keep mutation errors unchanged.
         if (p.tag === 'scheduledTasks.subscribe' && cause.some(c =>
           c?._tag === 'Die' && c.defect === 'Unknown request tag: scheduledTasks.subscribe')) {
           p.reject(new Fault('unsupported', 'T3 does not support the scheduled tasks read.'));
@@ -93,8 +85,6 @@ export class Rpc {
   call(tag, payload, onValue = null, timeout = 20000) {
     const id = String(++this.next); let resolve, reject;
     const promise = new Promise((r, j) => { resolve = r; reject = j; });
-    // The owner can attach its handler after a synchronous socket failure.
-    // Keep the original rejecting promise so callers still observe the failure.
     promise.catch(() => {});
     const p = { tag, resolve, reject, onValue, timer: null, subscription: Boolean(onValue) && tag === 'orchestration.subscribeThread' };
     this.pending.set(id, p);
@@ -111,8 +101,6 @@ export class Rpc {
     p.timer?.unref?.();
     try { this.send({ _tag: 'Request', id, tag, payload, headers: [] }); }
     catch (e) {
-      // send may throw after transport acceptance; never turn this into a
-      // definite write rejection, and notify the owner even without socket EOF.
       if (this.closed) { this.remove(id); reject(new Fault('disconnected', 'T3 socket is disconnected.', true)); }
       else this.terminate(e);
     }
@@ -123,7 +111,6 @@ export class Rpc {
     } };
   }
   failAll(error) {
-    // Every queued RPC may already have executed. A broken channel is never a rejection receipt.
     const uncertain = new Fault(error.code ?? 'disconnected', error.message ?? 'RPC channel failed.', true);
     for (const id of this.pending.keys()) this.remove(id).reject(uncertain);
   }
@@ -137,7 +124,6 @@ export class Rpc {
     this.socket.removeEventListener('error', this.onSocketError);
     this.failAll(error);
     try { this.socket.close(); } catch {}
-    // Do not wait for the closing handshake: it too can stall indefinitely.
     this.onClose(error);
   }
   close() { this.terminate(new Fault('closed', 'Connection closed.', true)); }

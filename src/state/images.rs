@@ -1,4 +1,3 @@
-//! Private file-backed composer images. Each staging generation owns one immutable blob.
 use super::*;
 use serde::Serialize;
 
@@ -75,7 +74,6 @@ fn mime(bytes: &[u8]) -> Result<&'static str> {
     }
 }
 
-// Check container bounds and required image blocks without decoding pixels.
 fn png_structure(bytes: &[u8]) -> Option<()> {
     let (header, mut chunks) = bytes.get(8..)?.split_at_checked(25)?;
     if &header[..8] != b"\0\0\0\x0dIHDR" || header[8..12] == [0; 4] || header[12..16] == [0; 4] {
@@ -86,7 +84,7 @@ fn png_structure(bytes: &[u8]) -> Option<()> {
         let (header, rest) = chunks.split_at_checked(8)?;
         let size = u32::from_be_bytes(header[..4].try_into().ok()?) as usize;
         let (_, rest) = rest.split_at_checked(size)?;
-        chunks = rest.get(4..)?; // CRC
+        chunks = rest.get(4..)?;
         match &header[4..] {
             b"IDAT" => has_data |= size != 0,
             b"IEND" => return (has_data && size == 0 && chunks.is_empty()).then_some(()),
@@ -107,8 +105,8 @@ fn jpeg_scan_end(mut bytes: &[u8]) -> Option<&[u8]> {
         }
         let (&kind, rest) = code.split_first()?;
         match kind {
-            0x00 => has_data = true, // A stuffed 0xff data byte.
-            0xd0..=0xd7 => {}        // Restart markers stay inside the scan.
+            0x00 => has_data = true,
+            0xd0..=0xd7 => {}
             _ => return has_data.then_some(marker),
         }
         bytes = rest;
@@ -140,7 +138,6 @@ fn jpeg_structure(bytes: &[u8]) -> Option<()> {
         }
         let (segment, next) = rest.split_at_checked(size)?;
         match kind {
-            // SOF markers, excluding table segments and reserved markers.
             0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
                 let components = *segment.get(7)? as usize;
                 if components == 0 || size != 8 + 3 * components || segment[5..7] == [0; 2] {
@@ -192,7 +189,7 @@ fn gif_structure(bytes: &[u8]) -> Option<()> {
     loop {
         let (&kind, rest) = blocks.split_first()?;
         blocks = match kind {
-            0x21 => gif_sub_blocks(rest.get(1..)?)?, // Extension label, then sub-blocks.
+            0x21 => gif_sub_blocks(rest.get(1..)?)?,
             0x2c => {
                 let (descriptor, rest) = rest.split_at_checked(9)?;
                 let (&code_size, data) = gif_color_table(rest, descriptor[8])?.split_first()?;
@@ -390,7 +387,6 @@ impl State {
             Ok(())
         });
         if staged.is_err() && published_blob {
-            // The state rename can succeed even when a later sync reports an error.
             let mut saved = self.saved.lock().unwrap();
             if self.refresh(&mut saved).is_ok()
                 && saved.value["draftImages"][&source_key]
@@ -697,7 +693,6 @@ mod tests {
         assert!(state.stage_image(&source, 7, directory.path()).is_err());
         fs::write(&path, b"text").unwrap();
         assert!(state.stage_image(&source, 7, &path).is_err());
-        // A valid GIF comment uses 255-byte blocks. Fill the exact input limit.
         let mut bytes = GIF[..GIF.len() - 1].to_vec();
         bytes.extend_from_slice(b"\x21\xfe");
         while MAX_IMAGE - bytes.len() > 258 {
@@ -749,7 +744,7 @@ mod tests {
         assert_eq!(state.staged_bytes(&record).unwrap(), GIF);
 
         let mut changed = GIF.to_vec();
-        changed[13] ^= 1; // Change a palette byte. The format and size stay valid.
+        changed[13] ^= 1;
         validate_structure(&changed, "image/gif").unwrap();
         let blob = state.image_path(&image.generation).unwrap();
         fs::write(&blob, changed).unwrap();

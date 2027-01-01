@@ -1,5 +1,4 @@
 #!/bin/sh
-# Host-local capability-records owns vault location and Python dependencies.
 set -eu
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 if ! command -v capability-records >/dev/null 2>&1; then

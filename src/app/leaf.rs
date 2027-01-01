@@ -1,4 +1,3 @@
-//! Optional local reviews. The job manifest names its source before Leaf opens.
 use super::*;
 use crate::{config::read_bounded, github_queue::valid_pr_url, scratchpad::private_directory};
 use serde::{Deserialize, Serialize};
@@ -275,10 +274,7 @@ impl App {
                     .and_then(|name| name.to_str())
                     .context("Missing review ID")?;
                 let key = identity.key();
-                // Block autosave and send acknowledgements until they can see the new draft.
                 let mut cache = self.draft_cache.lock().unwrap();
-                // Commit the append and its ID together. A failed archive or a crash cannot
-                // offer a second append of the same result after a restart.
                 self.state.update(|state| {
                     ensure!(
                         state["drafts"][&key].as_str().unwrap_or("") == self.text(),
@@ -467,7 +463,6 @@ impl App {
             if !result.try_exists()? {
                 continue;
             }
-            // One invalid or oversized job must not hide another valid return.
             match self.return_choice(dir) {
                 Ok(Some(choice)) => choices.push(choice),
                 Ok(None) => (),
@@ -514,10 +509,8 @@ impl App {
         Ok(())
     }
 
-    /// Only wake while a launched review can return. Saved results can also be opened after restart.
     pub(super) fn check_leaf_returns(&mut self) -> Result<Option<Duration>> {
         let now = Instant::now();
-        // A native read can schedule the foreground command earlier in this same frame.
         if self.foreground_leaf.is_some() || self.leaf_watch.is_empty() {
             return Ok(None);
         }
@@ -575,7 +568,6 @@ impl App {
                 choices,
             );
         }
-        // Completed jobs for other drafts wait for navigation, which already wakes SLT.
         Ok(self
             .leaf_watch
             .iter()

@@ -10,7 +10,6 @@ function tiffAsPng(data) {
     const info = ObjC.castRefToObject($.CGImageSourceCopyPropertiesAtIndex(source, 0, null));
     const width = info.objectForKey('PixelWidth').doubleValue;
     const height = info.objectForKey('PixelHeight').doubleValue;
-    // Bound the decode as well as the encoded bytes.
     if (!(width > 0 && height > 0 && width * height <= 16 * 1024 * 1024)) {
         throw new Error('Clipboard TIFF dimensions exceed the conversion limit. Use Attach image (Ctrl+G).');
     }

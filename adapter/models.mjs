@@ -1,5 +1,3 @@
-// Additive companion-v1 model controls. T3 contract provenance: docs/model-navigation.md.
-// No provider process, credentials, or model catalog is owned by this client.
 import { Fault, activity, clip, command, identifier, messageRow, pullRequests, launch, requireThat, stable, text, view, navigationPinned } from './core.mjs';
 import { activityPage } from './activity.mjs';
 
@@ -15,7 +13,6 @@ export function selection(value) {
   const model = text(value.model, 256);
   requireThat(model.trim() === model && model.length > 0 && !/[\x00-\x1f\x7f]/u.test(model), 'Invalid model.');
   let options = value.options === undefined ? [] : value.options;
-  // The pinned T3 schema also accepts this historical on-disk representation.
   if (options && typeof options === 'object' && !Array.isArray(options)) {
     options = Object.entries(options).map(([id, value]) => ({ id, value }));
   }
@@ -49,7 +46,6 @@ export function lineage(value) {
   try {
     const parentThreadId = value.parentThreadId == null ? null : identifier(value.parentThreadId);
     const rootThreadId = value.rootThreadId == null ? null : identifier(value.rootThreadId);
-    // A missing parent must not turn a known subagent into a main conversation.
     return { relationshipToParent, parentThreadId, rootThreadId,
       ...(value.sideChat === true ? {sideChat:true} : {}),
       ...(value.workflowStep === true ? {workflowStep:true} : {}) };
@@ -60,15 +56,12 @@ export function runtimeDetails(p) {
   const observed = activity(p);
   const active = [...p.runs].reverse().find(r => ACTIVE.has(r.status));
   const run = observed.source === 'provider-turn' ? null : active ?? p.runs.at(-1);
-  // Never relabel an old provider thread as the runtime of a newly starting run.
   const providerThreadId = run ? run.providerThreadId : p.thread.activeProviderThreadId;
   const providerThread = (p.providerThreads ?? []).find(t => t.id === providerThreadId);
   const session = providerThread && (p.providerSessions ?? []).find(s => s.id === providerThread.providerSessionId);
   return {
     scope: active ? 'active-run' : run ? 'last-run' : providerThread ? 'provider-thread' : 'unreported',
     runId: run?.id ?? null,
-    // Native OrchestrationV2Run.userMessageId is the initiating message, not
-    // the most recent user row (which can belong to a queued later send).
     runMessageId: optionalIdentifier(run?.userMessageId),
     providerThreadId: providerThread?.id ?? null,
     providerSessionId: session?.id ?? null,
@@ -80,7 +73,6 @@ export function runtimeDetails(p) {
     sessionReportedModel: clip(session?.model ?? '', 256).text || null,
   };
 }
-// Keep the current plan and file summary available when paging evicts their transcript rows.
 export function contextExcerpt(row) {
   const excerpt = clip(row.text, 1024);
   return {...row, text:excerpt.text, truncated:row.truncated || excerpt.truncated};
@@ -102,8 +94,6 @@ function threadContext(p) {
   };
   const planRows = compact(currentPlan), fileRows = compact(files);
   const context = {contextRows:[...planRows, ...fileRows], pullRequests:pullRequests(p.thread).slice(0, 8)};
-  // A bounded projection can contain an artifact without its turn item. Only
-  // a native turn item supplies the identity/revision needed by item actions.
   if (!planRows.length && plan) context.planSummary = clip(plan.markdown || 'Proposed plan', 768).text;
   if (!fileRows.length) {
     const checkpoint = p.checkpoints?.findLast(entry => entry.threadId === threadId);
@@ -154,8 +144,6 @@ function descriptor(raw) {
   return result;
 }
 
-// Native instance identity is routing metadata, not proof of a person/account.
-// Only an explicitly reported auth label is surfaced; no email/config scraping.
 export function providerIdentity(provider, instanceId) {
   const result = {instanceId:identifier(instanceId, 'provider instance'),
     driver:clip(provider?.driver,64).text,
@@ -183,7 +171,6 @@ export function catalog(config, p) {
       const rawOptions = raw.capabilities?.optionDescriptors ?? [];
       requireThat(Array.isArray(rawOptions) && rawOptions.length <= 64, 'Too many option descriptors.');
       for (const source of rawOptions) {
-        // Unknown future controls do not prevent selecting a known model.
         if (!['boolean', 'select'].includes(source?.type)) continue;
         const option = descriptor(source);
         requireThat(!optionIDs.has(option.id), 'Duplicate option descriptor.');
@@ -194,7 +181,7 @@ export function catalog(config, p) {
       const cost = Buffer.byteLength(JSON.stringify(item));
       if (models.length >= 200 || bytes + cost > 192 * 1024) { more = true; continue; }
       models.push(item); bytes += cost;
-    } catch { more = true; } // Never expose a truncated identity as a selectable model.
+    } catch { more = true; }
   }
   return { threadId: p.thread.id, current, instanceId: current.instanceId,
     providerIdentity:providerIdentity(provider,current.instanceId),
@@ -214,8 +201,6 @@ export function validateChoice(requested, current, modelCatalog, scope = 'curren
   requireThat(model, 'Model is not in the current T3 catalog; reopen the picker.', 'stale');
   const old = new Map(before.options?.map(o => [o.id, o.value]) ?? []);
   for (const option of next.options ?? []) {
-    // Preserve untouched provider-specific options on the same model. Newly
-    // introduced/changed options must be explicitly offered by T3.
     if (scope === 'current' && next.model === before.model && old.has(option.id) && old.get(option.id) === option.value) continue;
     const d = model.options.find(d => d.id === option.id);
     requireThat(d && (d.type === 'boolean' ? typeof option.value === 'boolean' : d.options.some(o => o.id === option.value)),
@@ -224,9 +209,6 @@ export function validateChoice(requested, current, modelCatalog, scope = 'curren
   return next;
 }
 
-// The native V2 launch RPC accepts modelSelection in the original create
-// operation. Launch choices never configure the source thread or follow up
-// with another mutation. The caller journals this complete payload unchanged.
 export function launchCommand(a, p, d, modelCatalog) {
   if (a.modelSelection === undefined) return launch(a, p);
   requireThat(d.capabilities?.serverResolvedCommandContext === true,
@@ -234,8 +216,6 @@ export function launchCommand(a, p, d, modelCatalog) {
   return launch(a, p, validateChoice(a.modelSelection, p.thread.modelSelection, modelCatalog, 'launch'));
 }
 
-// Called only for a NEW write, before the existing durable host journal is
-// prepared. Explicit retry uses the recorded command and skips all new reads.
 export function modelCommand(op, a, p, d, modelCatalog) {
   if (op === 'select-model') {
     requireThat(p.thread.id === a.threadId, 'Thread mismatch.', 'identity_mismatch');

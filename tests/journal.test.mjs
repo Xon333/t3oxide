@@ -258,8 +258,6 @@ test('legacy thread ACK decoration cannot hide a conflicting sequence, source or
   for(const [index,result] of [{sequence:99},{sequence:12,threadId:'other'},{sequence:12,action:'unsettle'}].entries()){
     const id='conflicting-legacy-'+index;
     const record=journal.access(id,hash(id),{tag:'orchestration.dispatchCommand',payload:{type:'thread.settle',commandId:id,threadId:'thread-a'}});
-    // Publish the old bytes directly so this checks compatibility validation,
-    // rather than requiring the current writer to create invalid metadata.
     const fd=journal.directoryFd();
     try {journal.publish(record.path+'.ack',{v:1,key:record.key,scope,fingerprint:record.fingerprint,payloadHash:record.payloadHash,result},fd)}
     finally {closeSync(fd)}

@@ -1,6 +1,3 @@
-//! Terminal graphics-protocol detection tests (Kitty, Sixel, iTerm2)
-//! against the environment fallback policy in `terminal::capabilities`.
-
 #[cfg(all(test, feature = "crossterm"))]
 fn terminal_supports_kitty() -> bool {
     crate::terminal::GraphicsEmissionSupport::for_context(
@@ -19,15 +16,6 @@ fn terminal_supports_sixel() -> bool {
     .should_emit_sprixel(crate::terminal::SprixelProtocol::Sixel)
 }
 
-/// Env-fallback detection for the iTerm2 OSC 1337 inline-image protocol
-/// (issue #265).
-///
-/// Consulted as the env-fallback when the runtime capability probe returned
-/// unknown, mirroring [`terminal_supports_sixel`]. Matches the `TERM_PROGRAM`
-/// identities of terminals that implement OSC 1337 inline images: iTerm2
-/// itself, WezTerm (iTerm2-compat mode), Tabby, and mintty. `SLT_FORCE_ITERM=1`
-/// forces a positive. Never fires on `xterm-256color`, matching the sixel
-/// regression-test parity.
 #[cfg(all(test, feature = "crossterm"))]
 fn terminal_supports_iterm() -> bool {
     crate::terminal::GraphicsEmissionSupport::for_context(
@@ -67,9 +55,6 @@ fn with_graphics_env<F: FnOnce()>(env: GraphicsEnv<'_>, f: F) {
     let prev_tmux = std::env::var("TMUX").ok();
     let prev_sty = std::env::var("STY").ok();
 
-    // SAFETY (edition 2024): set_var/remove_var are unsafe because env
-    // mutation races concurrent reads. GRAPHICS_ENV_GUARD serializes these
-    // tests so no other detection test observes a torn update.
     unsafe {
         match env.term {
             Some(v) => std::env::set_var("TERM", v),
@@ -236,9 +221,6 @@ mod sixel_detection_tests {
 
     #[test]
     fn sixel_xterm_256color_no_false_positive() {
-        // Regression: `term.contains("xterm")` previously matched
-        // `xterm-256color` and printed raw escape sequences to screen on
-        // macOS Terminal.app, VS Code, and most SSH clients.
         with_graphics_env(
             GraphicsEnv {
                 term: Some("xterm-256color"),
@@ -319,8 +301,6 @@ mod sixel_detection_tests {
 
     #[test]
     fn sixel_wezterm_detected_via_term_program() {
-        // Issue #264: WezTerm reports `TERM=xterm-256color` but is a capable
-        // image host; it must no longer fall through to `[sixel unsupported]`.
         with_graphics_env(
             GraphicsEnv {
                 term: Some("xterm-256color"),
@@ -399,8 +379,6 @@ mod iterm_detection_tests {
 
     #[test]
     fn iterm_xterm_256color_no_false_positive() {
-        // Parity with `sixel_xterm_256color_no_false_positive`: a plain xterm
-        // must never be mistaken for an OSC 1337 host.
         with_graphics_env(
             GraphicsEnv {
                 term: Some("xterm-256color"),

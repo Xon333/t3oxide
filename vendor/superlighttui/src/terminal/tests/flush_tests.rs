@@ -1,5 +1,3 @@
-//! Buffer diff flush, SGR style-delta and output sink tests.
-
 use super::*;
 
 #[test]
@@ -42,14 +40,12 @@ fn underline_extended_to_plain_never_reenables() {
     }
 }
 
-// Count occurrences of CSI cursor-move (`ESC [ ... H`) in flush output.
 fn count_move_tos(s: &str) -> usize {
     let bytes = s.as_bytes();
     let mut count = 0;
     let mut i = 0;
     while i + 1 < bytes.len() {
         if bytes[i] == 0x1b && bytes[i + 1] == b'[' {
-            // Scan to the terminator — final byte in 0x40..=0x7e.
             let mut j = i + 2;
             while j < bytes.len() && !(0x40..=0x7e).contains(&bytes[j]) {
                 j += 1;
@@ -67,7 +63,6 @@ fn count_move_tos(s: &str) -> usize {
 
 #[test]
 fn flush_coalesces_consecutive_same_style_cells_into_one_run() {
-    // 10 cells, identical Style, contiguous columns -> 1 MoveTo + 1 Print.
     let area = Rect::new(0, 0, 20, 1);
     let mut current = Buffer::empty(area);
     let previous = Buffer::empty(area);
@@ -90,7 +85,6 @@ fn flush_coalesces_consecutive_same_style_cells_into_one_run() {
     .unwrap();
     let s = String::from_utf8(out).unwrap();
 
-    // Exactly one cursor move for the whole run.
     assert_eq!(
         count_move_tos(&s),
         1,
@@ -98,7 +92,6 @@ fn flush_coalesces_consecutive_same_style_cells_into_one_run() {
         count_move_tos(&s),
         s
     );
-    // The 10 glyphs are emitted contiguously as a single run.
     assert!(
         s.contains("XXXXXXXXXX"),
         "expected contiguous run 'XXXXXXXXXX' in {:?}",
@@ -131,7 +124,6 @@ fn flush_normalizes_directly_mutated_cell_symbols() {
 
 #[test]
 fn flush_breaks_run_on_style_change() {
-    // 5 red cells + 5 blue cells in the same row -> 2 MoveTo calls not 10.
     let area = Rect::new(0, 0, 20, 1);
     let mut current = Buffer::empty(area);
     let previous = Buffer::empty(area);
@@ -160,9 +152,6 @@ fn flush_breaks_run_on_style_change() {
     .unwrap();
     let s = String::from_utf8(out).unwrap();
 
-    // First run needs a MoveTo; the second run starts exactly where the
-    // cursor already is, so `last_cursor` suppresses a redundant MoveTo.
-    // Either way, we should see at most 2 MoveTos and far fewer than 10.
     let moves = count_move_tos(&s);
     assert!(
         moves <= 2,
@@ -176,7 +165,6 @@ fn flush_breaks_run_on_style_change() {
 
 #[test]
 fn flush_breaks_run_on_column_gap() {
-    // Cells at x=0..3 and x=6..9; gap at x=3,4,5 must split runs.
     let area = Rect::new(0, 0, 20, 1);
     let mut current = Buffer::empty(area);
     let previous = Buffer::empty(area);
@@ -200,7 +188,6 @@ fn flush_breaks_run_on_column_gap() {
     .unwrap();
     let s = String::from_utf8(out).unwrap();
 
-    // Two separate runs means two MoveTo commands.
     assert_eq!(
         count_move_tos(&s),
         2,
@@ -212,9 +199,6 @@ fn flush_breaks_run_on_column_gap() {
     assert!(s.contains("BBB"), "missing 'BBB' run in {:?}", s);
 }
 
-/// Verifies that `flush_buffer_diff` produces identical ANSI output whether the
-/// destination is a plain `Vec<u8>` or a `BufWriter<Vec<u8>>`. This ensures the
-/// BufWriter wrapper introduced for stdout does not alter the byte stream.
 #[test]
 fn bufwriter_output_identical_to_direct_write() {
     let area = Rect::new(0, 0, 5, 1);
@@ -255,9 +239,6 @@ fn bufwriter_output_identical_to_direct_write() {
     );
 }
 
-/// Verifies that a `BufWriter<Vec<u8>>` sink accumulates all writes and only
-/// issues a single underlying `write` call to the inner sink when flushed.
-/// This is a proxy for the syscall-reduction guarantee on the real stdout.
 #[test]
 fn bufwriter_coalesces_writes_into_single_flush() {
     #[derive(Debug)]
@@ -279,7 +260,6 @@ fn bufwriter_coalesces_writes_into_single_flush() {
     let area = Rect::new(0, 0, 10, 1);
     let mut current = Buffer::empty(area);
     let previous = Buffer::empty(area);
-    // Alternate styles on every cell to maximise queue! calls inside flush_buffer_diff.
     for x in 0..10u32 {
         let color = if x % 2 == 0 {
             Color::Rgb(255, 0, 0)
@@ -309,7 +289,6 @@ fn bufwriter_coalesces_writes_into_single_flush() {
     bw.flush().unwrap();
     let inner = bw.into_inner().unwrap();
 
-    // BufWriter should have batched everything into 1 write call to the sink.
     assert_eq!(
         inner.write_call_count, 1,
         "expected 1 write syscall to sink, got {}",
@@ -317,16 +296,11 @@ fn bufwriter_coalesces_writes_into_single_flush() {
     );
 }
 
-/// Issue #171/#486 regression: identical buffers must produce no flush
-/// output. Validates that the per-row skip path is correctness-preserving —
-/// a skipped row emits zero bytes, exactly like the per-cell path would for
-/// an unchanged row.
 #[test]
 fn flush_skips_unchanged_rows() {
     let area = Rect::new(0, 0, 20, 4);
     let mut current = Buffer::empty(area);
     let mut previous = Buffer::empty(area);
-    // Populate both buffers with identical content.
     for y in 0..4u32 {
         current.set_string(0, y, "identical-row-content", Style::new());
         previous.set_string(0, y, "identical-row-content", Style::new());
@@ -350,9 +324,6 @@ fn flush_skips_unchanged_rows() {
     );
 }
 
-/// Issue #171/#486 regression: when only some rows match, only those rows
-/// are skipped. The differing row must still drive its full per-cell
-/// flush path so the terminal sees the correct glyphs.
 #[test]
 fn flush_skips_only_matching_rows_in_mixed_diff() {
     let area = Rect::new(0, 0, 6, 3);
@@ -376,8 +347,6 @@ fn flush_skips_only_matching_rows_in_mixed_diff() {
     )
     .unwrap();
     let s = String::from_utf8_lossy(&out);
-    // The mismatched row's new content must appear; matching rows'
-    // glyphs must not (they share content with `previous`).
     assert!(s.contains("xxxxxx"), "differing row must flush: {s:?}");
     assert!(
         !s.contains("abcdef"),
@@ -398,20 +367,16 @@ fn delta_bytes(old: &Style, new: &Style) -> Vec<u8> {
 #[test]
 fn apply_style_delta_emits_blink_set_and_reset() {
     let on = delta_bytes(&Style::new(), &Style::new().blink());
-    // SGR 5 = SlowBlink.
     assert!(contains_seq(&on, b"\x1b[5m"), "blink set: {on:?}");
     let off = delta_bytes(&Style::new().blink(), &Style::new());
-    // SGR 25 = NoBlink.
     assert!(contains_seq(&off, b"\x1b[25m"), "blink reset: {off:?}");
 }
 
 #[test]
 fn apply_style_delta_emits_overline_set_and_reset() {
     let on = delta_bytes(&Style::new(), &Style::new().overline());
-    // SGR 53 = OverLined.
     assert!(contains_seq(&on, b"\x1b[53m"), "overline set: {on:?}");
     let off = delta_bytes(&Style::new().overline(), &Style::new());
-    // SGR 55 = NotOverLined.
     assert!(contains_seq(&off, b"\x1b[55m"), "overline reset: {off:?}");
 }
 
@@ -477,9 +442,6 @@ fn apply_style_full_emits_blink_overline_and_underline() {
     );
 }
 
-/// Issue #274: a captured-sink `Terminal` routes a styled cell through the
-/// real flush pipeline into the in-process byte sink, and dropping it does
-/// not emit teardown escapes (no raw mode was entered).
 #[test]
 fn with_sink_captures_flush_bytes_and_drops_clean() {
     let mut term = Terminal::with_sink(10, 1, ColorDepth::TrueColor);
@@ -488,23 +450,15 @@ fn with_sink_captures_flush_bytes_and_drops_clean() {
     term.flush().unwrap();
     let bytes = term.take_sink_bytes();
     let s = String::from_utf8_lossy(&bytes);
-    // Real terminal control bytes + the printed glyph went to the sink.
     assert!(s.contains("\u{1b}["), "missing CSI: {s:?}");
     assert!(s.contains('Z'), "missing glyph: {s:?}");
-    // A second take after no flush yields nothing (capture was drained).
     assert!(term.take_sink_bytes().is_empty());
-    // Dropping the harness terminal must not panic or emit teardown.
     drop(term);
 }
 
-/// Issue #269: hoisting `run_buf` to a reused, caller-owned buffer must not
-/// change the emitted bytes. Re-running the diff twice through the *same*
-/// `run_buf` (which `clear()`s but keeps capacity at the top of each call)
-/// produces the same output as a single fresh-buffer run.
 #[test]
 fn reused_run_buf_byte_identical_across_frames() {
     let area = Rect::new(0, 0, 12, 2);
-    // `Buffer` is not `Clone`, so rebuild the frame pair on demand.
     let make_frame = || {
         let mut current = Buffer::empty(area);
         let previous = Buffer::empty(area);
@@ -513,7 +467,6 @@ fn reused_run_buf_byte_identical_across_frames() {
         (current, previous)
     };
 
-    // Baseline: a fresh run_buf per call.
     let mut baseline: Vec<u8> = Vec::new();
     {
         let (mut a, mut b) = make_frame();
@@ -527,8 +480,6 @@ fn reused_run_buf_byte_identical_across_frames() {
         .unwrap();
     }
 
-    // Reuse: run a throwaway frame first, then the real frame through the
-    // SAME run_buf (now carrying leftover capacity, freshly cleared).
     let mut shared = String::with_capacity(RUN_BUF_INITIAL_CAPACITY);
     {
         let mut warm: Vec<u8> = Vec::new();
@@ -559,24 +510,18 @@ fn reused_run_buf_byte_identical_across_frames() {
         baseline, reused,
         "reused run_buf must emit byte-identical output"
     );
-    // The reuse path keeps capacity across frames (never re-grows below the
-    // initial reservation) — the whole point of the hoist.
     assert!(
         shared.capacity() >= cap_after_warm,
         "run_buf capacity must persist across frames"
     );
 }
 
-/// Issue #269: the OSC 8 hyperlink open, rewritten from `format!` to three
-/// borrowed `Print`s, must still emit the exact `\x1b]8;;<url>\x1b\\ ...
-/// \x1b]8;;\x1b\\` sequence.
 #[test]
 fn osc8_hyperlink_emitted_verbatim_after_write_rewrite() {
     let area = Rect::new(0, 0, 8, 1);
     let mut current = Buffer::empty(area);
     let previous = Buffer::empty(area);
     let url = "https://example.com/x";
-    // `set_string_linked` sanitizes + attaches the hyperlink to each cell.
     current.set_string_linked(0, 0, "link", Style::new(), url);
 
     let mut out: Vec<u8> = Vec::new();
@@ -603,16 +548,10 @@ fn osc8_hyperlink_emitted_verbatim_after_write_rewrite() {
     );
 }
 
-/// Minimal terminal emulator for flush tests: applies cursor moves
-/// (`CSI row;col H`) and printable text to a symbol grid, ignoring SGR, OSC
-/// and mode sequences. A grapheme of display width `w` occupies `w` cells;
-/// the trailing cells become empty continuation markers.
 pub(super) fn apply_ansi_to_screen(screen: &mut [Vec<String>], bytes: &[u8]) {
     apply_ansi_to_screen_with(screen, bytes, &|grapheme| UnicodeWidthStr::width(grapheme));
 }
 
-/// [`apply_ansi_to_screen`] for a terminal that advances `width_of(cluster)`
-/// columns per grapheme (for example one column for VS16 emoji).
 pub(super) fn apply_ansi_to_screen_with(
     screen: &mut [Vec<String>],
     bytes: &[u8],
@@ -683,7 +622,6 @@ pub(super) fn apply_ansi_to_screen_with(
     }
 }
 
-/// Visible symbols of `buffer` in the same shape as [`apply_ansi_to_screen`].
 pub(super) fn buffer_symbols(buffer: &Buffer) -> Vec<Vec<String>> {
     (buffer.area.y..buffer.area.bottom())
         .map(|y| {
@@ -694,10 +632,6 @@ pub(super) fn buffer_symbols(buffer: &Buffer) -> Vec<Vec<String>> {
         .collect()
 }
 
-/// Issue #484: `"\r\n"` is one extended grapheme. It used to normalize to
-/// two `U+FFFD` (width 2, reserving a continuation cell) and then be stored
-/// as one, so the flush skipped the orphan continuation and left the previous
-/// frame's glyph on screen.
 #[test]
 fn crlf_write_leaves_no_stale_glyph_after_flush() {
     let area = Rect::new(0, 0, 6, 1);
@@ -740,10 +674,6 @@ fn crlf_write_leaves_no_stale_glyph_after_flush() {
     );
 }
 
-/// Issue #441: a VS16 emoji is drawn two columns wide by conformant
-/// terminals and one column by others. The flush must not pad it with a
-/// literal space (which shifts the rest of the row on two-column terminals)
-/// and must position the next cell explicitly.
 #[test]
 fn vs16_cluster_is_repositioned_not_padded() {
     let area = Rect::new(0, 0, 8, 1);
@@ -770,11 +700,6 @@ fn vs16_cluster_is_repositioned_not_padded() {
     );
 }
 
-/// Issue #441 on tmux < 3.5: tmux widens `U+2764 U+FE0F` but marks the
-/// padding cell one column too far right, so the pane keeps a stray cell and
-/// redraws shift the row. The fallback drops U+FE0F (text presentation),
-/// keeps the blank fill for the buffer's second column and still positions
-/// the next cell explicitly.
 #[test]
 fn tmux_vs16_fallback_emits_text_presentation() {
     let area = Rect::new(0, 0, 8, 1);
@@ -803,13 +728,10 @@ fn tmux_vs16_fallback_emits_text_presentation() {
         "\x1b[1;1HA\x1b[1;3H \x1b[1;2H\u{2764}\x1b[1;4HBC\x1b[0m"
     );
 
-    // Explicitly non-conservative width handling trusts the terminal.
     let trusting = WidthPolicy::default().with_tmux_vs16_fallback(true);
     assert!(!trusting.text_presentation);
 }
 
-/// Issue #441: after frames that change only the trailing cell, the screen
-/// equals the buffer on both one- and two-column VS16 terminals.
 #[test]
 fn vs16_row_stays_in_sync_on_one_and_two_column_terminals() {
     for vs16_columns in [1usize, 2] {
@@ -839,8 +761,6 @@ fn vs16_row_stays_in_sync_on_one_and_two_column_terminals() {
             apply_ansi_to_screen_with(&mut screen, &out, &width_of);
             let mut expected = buffer_symbols(&current);
             if vs16_columns == 1 {
-                // The terminal shows the blank fill where the buffer keeps
-                // the cluster's continuation cell.
                 expected[0][3] = " ".to_string();
             }
             assert_eq!(
@@ -852,8 +772,6 @@ fn vs16_row_stays_in_sync_on_one_and_two_column_terminals() {
     }
 }
 
-/// Issue #441: ASCII and CJK rows keep their pre-#441 bytes (only the #489
-/// single reset differs from those goldens).
 #[test]
 fn ascii_and_cjk_rows_keep_golden_bytes() {
     let area = Rect::new(0, 0, 10, 2);
@@ -876,8 +794,6 @@ fn ascii_and_cjk_rows_keep_golden_bytes() {
     );
 }
 
-/// #449 conservative width mode repositions after every width-uncertain
-/// cluster, including plain non-BMP emoji.
 #[test]
 fn conservative_width_policy_repositions_after_emoji() {
     let area = Rect::new(0, 0, 8, 1);

@@ -1,4 +1,3 @@
-//! Project read-only launcher data and route explicitly activated pointers.
 use super::*;
 use crate::{
     github_queue::{CiStatus, GithubQueue, QueueKind, QueuePr, QueueState},

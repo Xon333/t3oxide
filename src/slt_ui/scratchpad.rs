@@ -1,5 +1,3 @@
-//! Compact scratchpad editor and its expanded local backlog.
-
 use crate::scratchpad::{EntryKind, Intent, Pointer, Session, parse};
 use crate::state::{MAX_DRAFT_BYTES, MAX_EDITOR_LINES, State};
 use crate::theme::{surface_button, surface_button_width};
@@ -75,7 +73,6 @@ impl Surface {
         self.session.flush(state)
     }
 
-    /// Apply local editor and capture intents. Return pointers for controller routing.
     pub fn handle_local(&mut self, intent: Intent, state: &State) -> Result<Option<Intent>> {
         match intent {
             Intent::DraftChanged(text) => {
@@ -107,7 +104,6 @@ impl Surface {
     }
 }
 
-/// Render the two-row scratchpad at the foot of the dashboard.
 pub(crate) fn draw_mini(ctx: &mut Context, surface: &mut Surface, width: u32) -> Vec<Intent> {
     let mut intents = Vec::new();
     ctx.container().w(width).h(MINI_HEIGHT).col(|ctx| {
@@ -137,7 +133,6 @@ pub(crate) fn draw_mini(ctx: &mut Context, surface: &mut Surface, width: u32) ->
     intents
 }
 
-/// Render the full editor and local notes in a float or expanded dashboard.
 pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<Intent> {
     let was_expanded = surface.expanded;
     let mut intents = Vec::new();
@@ -148,7 +143,6 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
     let inset = u32::from(width >= 24);
     let inner_width = width.saturating_sub(2 * (inset + u32::from(framed)));
     let inner_height = height.saturating_sub(2 * u32::from(framed));
-    // Rex can forward Cmd+B as a Kitty keyboard shortcut. Consume it before the editor.
     let backlog_key = ctx
         .key_presses_when(!ctx.is_disabled())
         .find_map(|(i, key)| {
@@ -274,7 +268,6 @@ pub(crate) fn draw_dedicated(ctx: &mut Context, surface: &mut Surface) -> Vec<In
             && inner_width >= 36
             && remaining > BACKDROP.len() as u32
         {
-            // Use only idle body rows, with a blank row below the status.
             ctx.container().w(inner_width).pt(1).pr(2).col(|ctx| {
                 for line in BACKDROP {
                     ctx.text(line)

@@ -1,4 +1,3 @@
-//! Existing environment profiles, shared unchanged with the host adapter.
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -101,7 +100,6 @@ impl Environment {
         Ok(())
     }
 
-    /// No local shell. The only shell syntax is one correctly quoted SSH command.
     pub fn command(&self) -> Command {
         if let Some(alias) = &self.ssh_destination {
             let mut command = Command::new("/usr/bin/ssh");

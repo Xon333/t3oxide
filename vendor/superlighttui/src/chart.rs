@@ -1,9 +1,3 @@
-//! Data visualization: line charts, scatter plots, bar charts, and histograms.
-//!
-//! Build a chart with [`ChartBuilder`], then pass it to
-//! [`Context::chart`](crate::Context::chart). Histograms use
-//! [`Context::histogram`](crate::Context::histogram) directly.
-
 use crate::style::{Color, Style};
 
 mod axis;
@@ -39,75 +33,75 @@ const PALETTE: [Color; 8] = [
     Color::Indexed(208),
 ];
 
-/// Colored character range `(start, end, color)`.
+#[doc = " Colored character range `(start, end, color)`."]
 pub type ColorSpan = (usize, usize, Color);
 
-/// Rendered chart line with color ranges.
+#[doc = " Rendered chart line with color ranges."]
 pub type RenderedLine = (String, Vec<ColorSpan>);
 
-/// Marker type for data points.
+#[doc = " Marker type for data points."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Marker {
-    /// Braille marker (2x4 sub-cell dots).
+    #[doc = " Braille marker (2x4 sub-cell dots)."]
     Braille,
-    /// Dot marker.
+    #[doc = " Dot marker."]
     Dot,
-    /// Full block marker.
+    #[doc = " Full block marker."]
     Block,
-    /// Half block marker.
+    #[doc = " Half block marker."]
     HalfBlock,
-    /// Cross marker.
+    #[doc = " Cross marker."]
     Cross,
-    /// Circle marker.
+    #[doc = " Circle marker."]
     Circle,
 }
 
-/// Graph rendering style.
+#[doc = " Graph rendering style."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GraphType {
-    /// Connected points.
+    #[doc = " Connected points."]
     Line,
-    /// Connected points with filled area to baseline.
+    #[doc = " Connected points with filled area to baseline."]
     Area,
-    /// Unconnected points.
+    #[doc = " Unconnected points."]
     Scatter,
-    /// Vertical bars in equal-width ordinal slots, from the zero baseline.
-    /// X values do not position bars; see [`ChartBuilder::bar`].
+    #[doc = " Vertical bars in equal-width ordinal slots, from the zero baseline."]
+    #[doc = " X values do not position bars; see [`ChartBuilder::bar`]."]
     Bar,
 }
 
-/// Legend placement.
+#[doc = " Legend placement."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LegendPosition {
-    /// Top-left corner.
+    #[doc = " Top-left corner."]
     TopLeft,
-    /// Top-right corner.
+    #[doc = " Top-right corner."]
     TopRight,
-    /// Bottom-left corner.
+    #[doc = " Bottom-left corner."]
     BottomLeft,
-    /// Bottom-right corner.
+    #[doc = " Bottom-right corner."]
     BottomRight,
-    /// Disable legend.
+    #[doc = " Disable legend."]
     None,
 }
 
-/// Axis configuration.
+#[doc = " Axis configuration."]
 #[derive(Debug, Clone)]
 pub struct Axis {
-    /// Optional axis title.
+    #[doc = " Optional axis title."]
     pub title: Option<String>,
-    /// Manual axis bounds `(min, max)`. Uses auto-scaling when `None`.
+    #[doc = " Manual axis bounds `(min, max)`. Uses auto-scaling when `None`."]
     pub bounds: Option<(f64, f64)>,
-    /// Optional manual tick labels.
+    #[doc = " Optional manual tick labels."]
     pub labels: Option<Vec<String>>,
-    /// Optional manual tick positions.
+    #[doc = " Optional manual tick positions."]
     pub ticks: Option<Vec<f64>>,
-    /// Optional axis title style override.
+    #[doc = " Optional axis title style override."]
     pub title_style: Option<Style>,
-    /// Axis text and tick style.
+    #[doc = " Axis text and tick style."]
     pub style: Style,
 }
 
@@ -124,91 +118,90 @@ impl Default for Axis {
     }
 }
 
-/// Dataset for one chart series.
+#[doc = " Dataset for one chart series."]
 #[derive(Debug, Clone)]
 pub struct Dataset {
-    /// Dataset label shown in legend.
+    #[doc = " Dataset label shown in legend."]
     pub name: String,
-    /// Data points as `(x, y)` pairs.
+    #[doc = " Data points as `(x, y)` pairs."]
     pub data: Vec<(f64, f64)>,
-    /// Series color.
+    #[doc = " Series color."]
     pub color: Color,
-    /// Marker used for points.
+    #[doc = " Marker used for points."]
     pub marker: Marker,
-    /// Rendering mode for this dataset.
+    #[doc = " Rendering mode for this dataset."]
     pub graph_type: GraphType,
-    /// Upward segment color override.
+    #[doc = " Upward segment color override."]
     pub up_color: Option<Color>,
-    /// Downward (or flat) segment color override.
+    #[doc = " Downward (or flat) segment color override."]
     pub down_color: Option<Color>,
 }
 
-/// OHLC candle datum.
+#[doc = " OHLC candle datum."]
 #[derive(Debug, Clone, Copy)]
 pub struct Candle {
-    /// Open price.
+    #[doc = " Open price."]
     pub open: f64,
-    /// High price.
+    #[doc = " High price."]
     pub high: f64,
-    /// Low price.
+    #[doc = " Low price."]
     pub low: f64,
-    /// Close price.
+    #[doc = " Close price."]
     pub close: f64,
 }
 
-/// Chart configuration.
+#[doc = " Chart configuration."]
 #[derive(Debug, Clone)]
 pub struct ChartConfig {
-    /// Optional chart title.
+    #[doc = " Optional chart title."]
     pub title: Option<String>,
-    /// Optional chart title style override.
+    #[doc = " Optional chart title style override."]
     pub title_style: Option<Style>,
-    /// X axis configuration.
+    #[doc = " X axis configuration."]
     pub x_axis: Axis,
-    /// Y axis configuration.
+    #[doc = " Y axis configuration."]
     pub y_axis: Axis,
-    /// Chart datasets.
+    #[doc = " Chart datasets."]
     pub datasets: Vec<Dataset>,
-    /// Legend position.
+    #[doc = " Legend position."]
     pub legend: LegendPosition,
-    /// Whether to render grid lines.
+    #[doc = " Whether to render grid lines."]
     pub grid: bool,
-    /// Optional grid line style override.
+    #[doc = " Optional grid line style override."]
     pub grid_style: Option<Style>,
-    /// Horizontal reference lines as `(y, style)`.
+    #[doc = " Horizontal reference lines as `(y, style)`."]
     pub hlines: Vec<(f64, Style)>,
-    /// Vertical reference lines as `(x, style)`.
+    #[doc = " Vertical reference lines as `(x, style)`."]
     pub vlines: Vec<(f64, Style)>,
-    /// Whether to render the outer frame.
+    #[doc = " Whether to render the outer frame."]
     pub frame_visible: bool,
-    /// Whether to render x-axis line/labels/title rows.
+    #[doc = " Whether to render x-axis line/labels/title rows."]
     pub x_axis_visible: bool,
-    /// Whether to render y-axis labels/divider column.
+    #[doc = " Whether to render y-axis labels/divider column."]
     pub y_axis_visible: bool,
-    /// Total chart width in terminal cells.
+    #[doc = " Total chart width in terminal cells."]
     pub width: u32,
-    /// Total chart height in terminal cells.
+    #[doc = " Total chart height in terminal cells."]
     pub height: u32,
 }
 
-/// One row of styled chart output.
 #[derive(Debug, Clone)]
 pub(crate) struct ChartRow {
-    /// Styled text segments for this row.
+    #[doc = " Styled text segments for this row."]
     pub segments: Vec<(String, Style)>,
 }
 
-/// Histogram configuration builder.
+#[doc = " Histogram configuration builder."]
 #[derive(Debug, Clone)]
 #[must_use = "configure histogram before rendering"]
 pub struct HistogramBuilder {
-    /// Optional explicit bin count.
+    #[doc = " Optional explicit bin count."]
     pub bins: Option<usize>,
-    /// Histogram bar color.
+    #[doc = " Histogram bar color."]
     pub color: Color,
-    /// Optional x-axis title.
+    #[doc = " Optional x-axis title."]
     pub x_title: Option<String>,
-    /// Optional y-axis title.
+    #[doc = " Optional y-axis title."]
     pub y_title: Option<String>,
 }
 
@@ -224,32 +217,32 @@ impl Default for HistogramBuilder {
 }
 
 impl HistogramBuilder {
-    /// Set explicit histogram bin count.
+    #[doc = " Set explicit histogram bin count."]
     pub fn bins(&mut self, bins: usize) -> &mut Self {
         self.bins = Some(bins.max(1));
         self
     }
 
-    /// Set histogram bar color.
+    #[doc = " Set histogram bar color."]
     pub fn color(&mut self, color: Color) -> &mut Self {
         self.color = color;
         self
     }
 
-    /// Set x-axis title.
+    #[doc = " Set x-axis title."]
     pub fn xlabel(&mut self, title: &str) -> &mut Self {
         self.x_title = Some(title.to_string());
         self
     }
 
-    /// Set y-axis title.
+    #[doc = " Set y-axis title."]
     pub fn ylabel(&mut self, title: &str) -> &mut Self {
         self.y_title = Some(title.to_string());
         self
     }
 }
 
-/// Builder entry for one dataset in [`ChartBuilder`].
+#[doc = " Builder entry for one dataset in [`ChartBuilder`]."]
 #[derive(Debug, Clone)]
 pub struct DatasetEntry {
     dataset: Dataset,
@@ -257,26 +250,26 @@ pub struct DatasetEntry {
 }
 
 impl DatasetEntry {
-    /// Set dataset label for legend.
+    #[doc = " Set dataset label for legend."]
     pub fn label(&mut self, name: &str) -> &mut Self {
         self.dataset.name = name.to_string();
         self
     }
 
-    /// Set dataset color.
+    #[doc = " Set dataset color."]
     pub fn color(&mut self, color: Color) -> &mut Self {
         self.dataset.color = color;
         self.color_overridden = true;
         self
     }
 
-    /// Set marker style.
+    #[doc = " Set marker style."]
     pub fn marker(&mut self, marker: Marker) -> &mut Self {
         self.dataset.marker = marker;
         self
     }
 
-    /// Color line/area segments by direction.
+    #[doc = " Color line/area segments by direction."]
     pub fn color_by_direction(&mut self, up: Color, down: Color) -> &mut Self {
         self.dataset.up_color = Some(up);
         self.dataset.down_color = Some(down);
@@ -284,7 +277,7 @@ impl DatasetEntry {
     }
 }
 
-/// Immediate-mode builder for charts.
+#[doc = " Immediate-mode builder for charts."]
 #[derive(Debug, Clone)]
 #[must_use = "configure chart before rendering"]
 pub struct ChartBuilder {
@@ -293,7 +286,7 @@ pub struct ChartBuilder {
 }
 
 impl ChartBuilder {
-    /// Create a chart builder with widget dimensions.
+    #[doc = " Create a chart builder with widget dimensions."]
     pub fn new(width: u32, height: u32, x_style: Style, y_style: Style) -> Self {
         Self {
             config: ChartConfig {
@@ -323,39 +316,39 @@ impl ChartBuilder {
         }
     }
 
-    /// Set chart title.
+    #[doc = " Set chart title."]
     pub fn title(&mut self, title: &str) -> &mut Self {
         self.config.title = Some(title.to_string());
         self
     }
 
-    /// Set x-axis title.
+    #[doc = " Set x-axis title."]
     pub fn xlabel(&mut self, label: &str) -> &mut Self {
         self.config.x_axis.title = Some(label.to_string());
         self
     }
 
-    /// Set y-axis title.
+    #[doc = " Set y-axis title."]
     pub fn ylabel(&mut self, label: &str) -> &mut Self {
         self.config.y_axis.title = Some(label.to_string());
         self
     }
 
-    /// Set manual x-axis bounds.
+    #[doc = " Set manual x-axis bounds."]
     pub fn xlim(&mut self, min: f64, max: f64) -> &mut Self {
         self.config.x_axis.bounds =
             (min.is_finite() && max.is_finite()).then(|| normalize_bounds(min, max));
         self
     }
 
-    /// Set manual y-axis bounds.
+    #[doc = " Set manual y-axis bounds."]
     pub fn ylim(&mut self, min: f64, max: f64) -> &mut Self {
         self.config.y_axis.bounds =
             (min.is_finite() && max.is_finite()).then(|| normalize_bounds(min, max));
         self
     }
 
-    /// Set manual x-axis tick positions.
+    #[doc = " Set manual x-axis tick positions."]
     pub fn xticks(&mut self, values: &[f64]) -> &mut Self {
         self.config.x_axis.ticks = Some(
             values
@@ -367,7 +360,7 @@ impl ChartBuilder {
         self
     }
 
-    /// Set manual y-axis tick positions.
+    #[doc = " Set manual y-axis tick positions."]
     pub fn yticks(&mut self, values: &[f64]) -> &mut Self {
         self.config.y_axis.ticks = Some(
             values
@@ -379,7 +372,7 @@ impl ChartBuilder {
         self
     }
 
-    /// Set manual x-axis ticks and labels.
+    #[doc = " Set manual x-axis ticks and labels."]
     pub fn xtick_labels(&mut self, values: &[f64], labels: &[&str]) -> &mut Self {
         let pairs: Vec<(f64, String)> = values
             .iter()
@@ -393,7 +386,7 @@ impl ChartBuilder {
         self
     }
 
-    /// Set manual y-axis ticks and labels.
+    #[doc = " Set manual y-axis ticks and labels."]
     pub fn ytick_labels(&mut self, values: &[f64], labels: &[&str]) -> &mut Self {
         let pairs: Vec<(f64, String)> = values
             .iter()
@@ -407,31 +400,31 @@ impl ChartBuilder {
         self
     }
 
-    /// Set chart title style.
+    #[doc = " Set chart title style."]
     pub fn title_style(&mut self, style: Style) -> &mut Self {
         self.config.title_style = Some(style);
         self
     }
 
-    /// Set grid line style.
+    #[doc = " Set grid line style."]
     pub fn grid_style(&mut self, style: Style) -> &mut Self {
         self.config.grid_style = Some(style);
         self
     }
 
-    /// Set x-axis style.
+    #[doc = " Set x-axis style."]
     pub fn x_axis_style(&mut self, style: Style) -> &mut Self {
         self.config.x_axis.style = style;
         self
     }
 
-    /// Set y-axis style.
+    #[doc = " Set y-axis style."]
     pub fn y_axis_style(&mut self, style: Style) -> &mut Self {
         self.config.y_axis.style = style;
         self
     }
 
-    /// Add a horizontal reference line.
+    #[doc = " Add a horizontal reference line."]
     pub fn axhline(&mut self, y: f64, style: Style) -> &mut Self {
         if y.is_finite() {
             self.config.hlines.push((y, style));
@@ -439,7 +432,7 @@ impl ChartBuilder {
         self
     }
 
-    /// Add a vertical reference line.
+    #[doc = " Add a vertical reference line."]
     pub fn axvline(&mut self, x: f64, style: Style) -> &mut Self {
         if x.is_finite() {
             self.config.vlines.push((x, style));
@@ -447,67 +440,57 @@ impl ChartBuilder {
         self
     }
 
-    /// Enable or disable grid lines.
+    #[doc = " Enable or disable grid lines."]
     pub fn grid(&mut self, on: bool) -> &mut Self {
         self.config.grid = on;
         self
     }
 
-    /// Enable or disable chart frame.
+    #[doc = " Enable or disable chart frame."]
     pub fn frame(&mut self, on: bool) -> &mut Self {
         self.config.frame_visible = on;
         self
     }
 
-    /// Enable or disable x-axis line/labels/title rows.
+    #[doc = " Enable or disable x-axis line/labels/title rows."]
     pub fn x_axis_visible(&mut self, on: bool) -> &mut Self {
         self.config.x_axis_visible = on;
         self
     }
 
-    /// Enable or disable y-axis labels and divider.
+    #[doc = " Enable or disable y-axis labels and divider."]
     pub fn y_axis_visible(&mut self, on: bool) -> &mut Self {
         self.config.y_axis_visible = on;
         self
     }
 
-    /// Set legend position.
+    #[doc = " Set legend position."]
     pub fn legend(&mut self, position: LegendPosition) -> &mut Self {
         self.config.legend = position;
         self
     }
 
-    /// Add a line dataset.
+    #[doc = " Add a line dataset."]
     pub fn line(&mut self, data: &[(f64, f64)]) -> &mut DatasetEntry {
         self.push_dataset(data, GraphType::Line, Marker::Braille)
     }
 
-    /// Add an area dataset.
+    #[doc = " Add an area dataset."]
     pub fn area(&mut self, data: &[(f64, f64)]) -> &mut DatasetEntry {
         self.push_dataset(data, GraphType::Area, Marker::Braille)
     }
 
-    /// Add a scatter dataset.
+    #[doc = " Add a scatter dataset."]
     pub fn scatter(&mut self, data: &[(f64, f64)]) -> &mut DatasetEntry {
         self.push_dataset(data, GraphType::Scatter, Marker::Braille)
     }
 
-    /// Add a bar dataset in input order, using equal-width ordinal slots.
-    ///
-    /// Each finite `(x, y)` pair contributes one slot. The x value participates
-    /// in automatic axis bounds but does not determine placement or spacing:
-    /// `[(0.0, 2.0), (1.0, 3.0), (100.0, 4.0)]` has three equal slots.
-    /// Reordering these pairs reorders the bars; changing only their x values
-    /// does not. Multiple bar datasets overlay their slots, not group them.
-    ///
-    /// Exact zero (including negative zero) draws no bar. Nonzero values draw
-    /// through the zero baseline inclusively, retaining one cell when rounded
-    /// onto that baseline or rendered in a one-row plot.
+    #[doc = " Add a bar dataset in input order, using equal-width ordinal slots."]
     pub fn bar(&mut self, data: &[(f64, f64)]) -> &mut DatasetEntry {
         self.push_dataset(data, GraphType::Bar, Marker::Block)
     }
 
-    /// Build the final chart config.
+    #[doc = " Build the final chart config."]
     pub fn build(mut self) -> ChartConfig {
         for (index, mut entry) in self.entries.drain(..).enumerate() {
             if !entry.color_overridden {
@@ -546,19 +529,19 @@ impl ChartBuilder {
     }
 }
 
-/// Renderer that emits text rows with per-character color ranges.
+#[doc = " Renderer that emits text rows with per-character color ranges."]
 #[derive(Debug, Clone)]
 pub struct ChartRenderer {
     config: ChartConfig,
 }
 
 impl ChartRenderer {
-    /// Create a renderer from a chart config.
+    #[doc = " Create a renderer from a chart config."]
     pub fn new(config: ChartConfig) -> Self {
         Self { config }
     }
 
-    /// Render chart as lines plus color spans `(start, end, color)`.
+    #[doc = " Render chart as lines plus color spans `(start, end, color)`."]
     pub fn render(&self) -> Vec<RenderedLine> {
         let rows = render_chart(&self.config);
         rows.into_iter()

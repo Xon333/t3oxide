@@ -1,12 +1,3 @@
-//! `Context` widget methods, grouped by widget family.
-//!
-//! Every family file here pairs with the state file of the same name in
-//! [`crate::widgets`]: `context/widgets/selection.rs` renders the types in
-//! `widgets/selection.rs`, `context/widgets/collections.rs` renders the types
-//! in `widgets/collections.rs`, and so on. Families without persistent state
-//! (`media`, `viz`, `events`) have no state file. See
-//! `docs/internals/architecture.md` for the full family table.
-
 use super::*;
 
 fn has_global_shortcut_modifier(modifiers: KeyModifiers) -> bool {

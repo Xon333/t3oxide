@@ -1,13 +1,3 @@
-//! Code editor widget ([`Context::code_editor`], issue #466): a
-//! [`TextareaState`] editor with a line-number gutter, syntax highlighting,
-//! current-line and bracket-match highlights and horizontal scrolling.
-//!
-//! Editing reuses the `textarea` input loop (`Context::textarea_input`);
-//! the editor adds its own keys (Tab / Shift+Tab indentation, Enter
-//! auto-indent, PageUp / PageDown) through the loop's key hook. Rendering
-//! is virtualized: only visible rows are emitted and only the highlight
-//! chunks that intersect them are (re-)highlighted.
-
 use super::textarea::{TextareaInput, TextareaInputHooks, visual_cursor};
 use super::*;
 use crate::event::KeyEvent;
@@ -15,45 +5,12 @@ use crate::widgets::{
     CodeEditorState, EditorLayout, cluster_cells, display_cols, grapheme_byte, is_printable_ascii,
 };
 
-/// Rows scrolled per mouse-wheel notch.
 const WHEEL_ROWS: usize = 3;
-/// Cells the gutter adds around the line number: `" │ "`.
 const GUTTER_PAD: u32 = 3;
-/// Lines scanned in each direction when looking for a matching bracket.
 const BRACKET_SCAN_LINES: usize = 1_000;
 
 impl Context {
-    /// Begin rendering an editable, syntax-highlighted code field.
-    ///
-    /// Edits `state`'s [`TextareaState`] with the same keys, selection,
-    /// clipboard and undo / redo as [`textarea`](Self::textarea), plus:
-    /// `Tab` inserts indentation (or indents every line of a multi-line
-    /// selection), `Shift+Tab` dedents, `Enter` keeps the current
-    /// indentation (one more level after `{`, `(` or `[`), and `PageUp` /
-    /// `PageDown` move by a page. Chain [`CodeEditor::line_numbers`],
-    /// [`CodeEditor::h`], [`CodeEditor::wrap`] and friends, then
-    /// [`CodeEditor::show`] for the [`Response`] (`changed` is set when the
-    /// text changed this frame). The builder renders on drop too.
-    ///
-    /// Highlighting uses [`CodeEditorState::lang`] and needs the matching
-    /// `syntax-*` feature; otherwise the text renders plain and editing is
-    /// unchanged. Long lines scroll horizontally unless
-    /// [`CodeEditor::wrap`] is on.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::CodeEditorState;
-    ///
-    /// let mut editor = CodeEditorState::new("fn main() {}\n").lang("rust");
-    /// slt::run(|ui| {
-    ///     let r = ui.code_editor(&mut editor).h(20).show();
-    ///     if r.changed {
-    ///         let _source = editor.value();
-    ///     }
-    /// })?;
-    /// # Ok::<(), std::io::Error>(())
-    /// ```
+    #[doc = " Begin rendering an editable, syntax-highlighted code field."]
     pub fn code_editor<'a>(&'a mut self, state: &'a mut CodeEditorState) -> CodeEditor<'a> {
         CodeEditor {
             ctx: Some(self),
@@ -86,8 +43,8 @@ impl Default for CodeEditorOpts {
     }
 }
 
-/// Code editor builder returned by [`Context::code_editor`]. Renders on
-/// `Drop`; call [`Self::show`] to render and get the [`Response`].
+#[doc = " Code editor builder returned by [`Context::code_editor`]. Renders on"]
+#[doc = " `Drop`; call [`Self::show`] to render and get the [`Response`]."]
 pub struct CodeEditor<'a> {
     ctx: Option<&'a mut Context>,
     state: &'a mut CodeEditorState,
@@ -99,49 +56,49 @@ pub struct CodeEditor<'a> {
     reason = "the widget call already recorded the element (or renders on drop); modifiers edit it in place, so a statement-terminated chain is the intended use"
 )]
 impl CodeEditor<'_> {
-    /// Fixed width in cells, gutter included. Defaults to the parent's
-    /// available width.
+    #[doc = " Fixed width in cells, gutter included. Defaults to the parent's"]
+    #[doc = " available width."]
     pub fn w(mut self, width: u32) -> Self {
         self.opts.width = Some(width);
         self
     }
 
-    /// Viewport height in rows. Defaults to the parent's available height.
+    #[doc = " Viewport height in rows. Defaults to the parent's available height."]
     pub fn h(mut self, height: u32) -> Self {
         self.opts.height = Some(height);
         self
     }
 
-    /// Show or hide the line-number gutter (shown by default). The gutter
-    /// is as wide as the line count's digit count plus 3 cells.
+    #[doc = " Show or hide the line-number gutter (shown by default). The gutter"]
+    #[doc = " is as wide as the line count's digit count plus 3 cells."]
     pub fn line_numbers(mut self, show: bool) -> Self {
         self.opts.line_numbers = show;
         self
     }
 
-    /// Soft-wrap long lines at the text width instead of scrolling
-    /// horizontally (off by default). Wrapping lays out the whole document
-    /// each frame, so very long files are cheaper without it.
+    #[doc = " Soft-wrap long lines at the text width instead of scrolling"]
+    #[doc = " horizontally (off by default). Wrapping lays out the whole document"]
+    #[doc = " each frame, so very long files are cheaper without it."]
     pub fn wrap(mut self, on: bool) -> Self {
         self.opts.wrap = on;
         self
     }
 
-    /// Tint the cursor line while focused (on by default).
+    #[doc = " Tint the cursor line while focused (on by default)."]
     pub fn current_line(mut self, on: bool) -> Self {
         self.opts.current_line = on;
         self
     }
 
-    /// Highlight the bracket matching the one at (or just before) the
-    /// cursor while focused (on by default). Brackets inside strings and
-    /// comments are counted too.
+    #[doc = " Highlight the bracket matching the one at (or just before) the"]
+    #[doc = " cursor while focused (on by default). Brackets inside strings and"]
+    #[doc = " comments are counted too."]
     pub fn bracket_match(mut self, on: bool) -> Self {
         self.opts.bracket_match = on;
         self
     }
 
-    /// Render now and return the [`Response`].
+    #[doc = " Render now and return the [`Response`]."]
     pub fn show(mut self) -> Response {
         match self.ctx.take() {
             Some(ctx) => render_code_editor(ctx, self.state, self.opts),
@@ -158,7 +115,6 @@ impl Drop for CodeEditor<'_> {
     }
 }
 
-/// Gutter width in cells for a document of `lines` lines.
 fn gutter_width(lines: usize, line_numbers: bool) -> u32 {
     if !line_numbers {
         return 0;
@@ -167,7 +123,6 @@ fn gutter_width(lines: usize, line_numbers: bool) -> u32 {
     digits + GUTTER_PAD
 }
 
-/// Soft-wrap layout with tab stops measured from each segment's start.
 fn editor_visual_lines(lines: &[String], width: u32, tab_width: usize) -> Vec<TextareaVLine> {
     let width = width.max(1) as usize;
     let mut out = Vec::with_capacity(lines.len());
@@ -200,7 +155,6 @@ fn editor_visual_lines(lines: &[String], width: u32, tab_width: usize) -> Vec<Te
     out
 }
 
-/// Text position under a mouse cell, using the previous frame's layout.
 fn editor_pos_at(
     state: &TextareaState,
     vlines: Option<&[TextareaVLine]>,
@@ -244,7 +198,6 @@ fn editor_pos_at(
     (row, start + col)
 }
 
-/// `PageUp` / `PageDown` (with `Shift` to extend the selection).
 fn page_key(state: &mut TextareaState, key: &KeyEvent, page: usize) -> bool {
     let up = match key.code {
         KeyCode::PageUp => true,
@@ -285,8 +238,6 @@ fn bracket_pair(byte: u8) -> Option<(u8, u8, bool)> {
     }
 }
 
-/// The bracket at the cursor (or just before it) and its match, as
-/// `(row, grapheme column)` pairs.
 fn matching_bracket(lines: &[String], (row, col): (usize, usize)) -> Option<[(usize, usize); 2]> {
     let line = lines.get(row)?;
     let at = grapheme_byte(line, col);
@@ -336,7 +287,6 @@ fn matching_bracket(lines: &[String], (row, col): (usize, usize)) -> Option<[(us
     Some([to_col((row, byte)), to_col(found)])
 }
 
-/// Styles resolved once per frame.
 struct EditorPalette {
     text: Style,
     gutter: Style,
@@ -347,14 +297,11 @@ struct EditorPalette {
     current_bg: Option<Color>,
 }
 
-/// One visual row's segments, split around the cursor cell so the cursor
-/// can carry the caret position.
 #[derive(Default)]
 struct RowSegments {
     before: Vec<(String, Style)>,
     cursor: Option<(String, Style)>,
     after: Vec<(String, Style)>,
-    /// Text cells emitted so far (gutter excluded).
     cells: usize,
 }
 
@@ -375,7 +322,6 @@ impl RowSegments {
     }
 }
 
-/// What one visual row shows.
 struct RowSpec<'a> {
     line: &'a str,
     spans: Option<&'a [(String, Style)]>,
@@ -422,8 +368,6 @@ fn build_row(spec: &RowSpec<'_>, geo: RowGeometry, palette: &EditorPalette, out:
     let seg_byte = grapheme_byte(spec.line, spec.start);
     let mut cells = 0usize;
     let mut buf = String::new();
-    // Each byte of an ASCII line is its own cluster (a line never holds
-    // `\r\n`), which skips grapheme segmentation on the common path.
     let segment = &spec.line[seg_byte..];
     let clusters: Box<dyn Iterator<Item = (usize, &str)>> = if segment.is_ascii() {
         Box::new((0..segment.len()).map(|i| (i, &segment[i..=i])))
@@ -520,8 +464,6 @@ fn begin_box(ctx: &mut Context, direction: Direction, constraints: Constraints) 
         }));
 }
 
-/// Emit one row. The cursor row puts the cursor cell in its own text
-/// element carrying the caret offset (IME / caret geometry).
 fn push_row(ctx: &mut Context, mut row: RowSegments) {
     let Some((cursor_text, cursor_style)) = row.cursor.take() else {
         if row.before.is_empty() {
@@ -564,7 +506,6 @@ fn render_code_editor(
     };
     let focused = ctx.register_text_entry_focusable(kind, state.textarea.focus_key());
     let focus_slot = ctx.rollback.last_focusable_id;
-    // Issue #469: in accessible mode the editor degrades to a textarea prompt.
     let mut a11y = ctx.a11y_begin(focused);
     let a11y_changed = match crate::runtime::A11yBegin::take_text(a11y.as_mut()) {
         Some(Some(text)) if text != state.textarea.lines.join("\n") => {
@@ -580,8 +521,6 @@ fn render_code_editor(
     let text_width = |lines: usize| width.saturating_sub(gutter_width(lines, opts.line_numbers));
     let pre_text_w = text_width(state.textarea.lines.len()).max(1);
     state.textarea.wrap_width = opts.wrap.then_some(pre_text_w);
-    // `begin_widget_interaction` below takes the next interaction slot; its
-    // previous-frame rect locates the rows for mouse input.
     let box_rect = ctx
         .prev_hit_map
         .get(ctx.rollback.interaction_count)
@@ -626,8 +565,6 @@ fn render_code_editor(
     };
     let total = vlines.as_ref().map_or(line_count, Vec::len);
 
-    // Follow the cursor when it moved or the text changed; otherwise keep
-    // the viewport so the wheel can scroll away from the cursor.
     let follow =
         state.last_cursor != Some(cursor) || pre_lines.is_some() || layout.wrap != opts.wrap;
     let (_interaction_id, mut response) = ctx.begin_widget_interaction(focused);
@@ -751,8 +688,6 @@ fn render_code_editor(
             start,
             count,
             selection: row_selection,
-            // `visual_cursor` already picked the row (upstream affinity puts
-            // a cursor at a wrap point at the end of the earlier segment).
             cursor: on_cursor.then_some(cursor.1),
             brackets: bracket_cols,
             current: focused && row == cursor.0,

@@ -88,7 +88,7 @@ fn answer_drafts_survive_cancel_restart_and_changed_source_without_rebinding() {
         .unwrap()
         .clone();
     original.save_draft(&state, &answers).unwrap();
-    drop(state); // Closing/cancelling the form never invokes a native answer.
+    drop(state);
     let state = State::open(&path).unwrap();
     assert_eq!(original.load_draft(&state).unwrap(), Some(answers.clone()));
     let mut changed = request();

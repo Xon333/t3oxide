@@ -1,5 +1,3 @@
-//! Session, fullscreen and inline terminal lifecycle tests.
-
 use super::*;
 
 #[test]
@@ -472,8 +470,6 @@ fn session_exit_disables_focus_mouse_and_kitty_keyboard() {
     )
     .unwrap();
     let output = String::from_utf8(out).unwrap();
-    // Crossterm manages mouse/focus through the Windows console API rather
-    // than writing those escape sequences to the supplied writer.
     #[cfg(not(windows))]
     assert!(output.contains("\u{1b}[?1004l"), "disables focus reporting");
     #[cfg(not(windows))]
@@ -492,8 +488,6 @@ fn panic_cleanup_uses_full_session_exit_path() {
     assert!(output.contains("\u{1b}[<1u"), "pops Kitty keyboard flags");
     assert!(output.contains("\u{1b}[?1049l"), "leaves alt screen");
 }
-
-// ── Unix suspend/resume sequence tests (issue #263) ──────────────────
 
 #[cfg(unix)]
 #[test]
@@ -528,7 +522,6 @@ fn suspend_sequence_disables_mouse_and_kitty_when_enabled() {
     let snapshot = test_snapshot(TerminalSessionMode::Fullscreen, true, true);
     let mut out = Vec::new();
     write_suspend_sequence(&mut out, &snapshot).unwrap();
-    // DisableMouseCapture emits the SGR-mouse disable (?1006l) among others.
     let output = String::from_utf8(out).unwrap();
     assert!(output.contains("\u{1b}[?1006l"), "disables SGR mouse mode");
 }
@@ -538,7 +531,6 @@ fn suspend_sequence_disables_mouse_and_kitty_when_enabled() {
 fn resume_sequence_fullscreen_round_trips_enter_and_flags_redraw() {
     let snapshot = test_snapshot(TerminalSessionMode::Fullscreen, false, false);
 
-    // The resume path re-enters the same byte state as the initial enter.
     let guard = TerminalSessionGuard {
         mode: snapshot.mode,
         mouse_mode: snapshot.mouse_mode,
@@ -556,8 +548,6 @@ fn resume_sequence_fullscreen_round_trips_enter_and_flags_redraw() {
     assert!(enter.contains("\u{1b}[?25l"));
     assert!(enter.contains("\u{1b}[?2004h"));
 
-    // Drive the same writer path through an in-process sink and assert the
-    // redraw flag flips without touching real stdout.
     NEEDS_FULL_REDRAW.store(false, std::sync::atomic::Ordering::SeqCst);
     let mut resume_bytes = Vec::new();
     resume_from_shell_with_writer(&mut resume_bytes, &snapshot).unwrap();
@@ -598,9 +588,6 @@ fn kitty_flags_report_all_keys_sets_flag() {
     assert!(flags.contains(KeyboardEnhancementFlags::REPORT_ALL_KEYS_AS_ESCAPE_CODES));
 }
 
-// ── Mouse reporting modes (issue #444) ────────────────────────────────
-
-/// Every DEC mouse mode SLT could emit, enabled (`h`) or disabled (`l`).
 #[cfg(not(windows))]
 fn mouse_sequences(output: &str, suffix: char) -> Vec<u16> {
     let mut found = Vec::new();
@@ -683,8 +670,6 @@ fn panic_and_suspend_restore_disable_the_active_mouse_mode_only() {
     ] {
         let mut snapshot = test_snapshot(TerminalSessionMode::Fullscreen, false, false);
         snapshot.mouse_mode = mode;
-        // The panic hook and the SIGTSTP handler both restore through the
-        // snapshot-driven exit writer.
         let mut out = Vec::new();
         write_suspend_sequence(&mut out, &snapshot).unwrap();
         let output = String::from_utf8(out).unwrap();

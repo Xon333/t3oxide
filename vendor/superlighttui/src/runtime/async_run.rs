@@ -1,5 +1,3 @@
-//! Async run loop (`run_async*`), message channel and render-loop handle.
-
 use super::*;
 
 use std::io;
@@ -10,14 +8,14 @@ use std::time::Duration;
 use crate::clock::Instant;
 use crate::{Color, ColorDepth, Context, Event, Terminal, event};
 
-/// Error returned when an asynchronous run loop is joined.
+#[doc = " Error returned when an asynchronous run loop is joined."]
 #[cfg(all(feature = "crossterm", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "crossterm", feature = "async"))))]
 #[derive(Debug)]
 pub enum AsyncRunError {
-    /// The render loop returned an I/O error.
+    #[doc = " The render loop returned an I/O error."]
     Io(io::Error),
-    /// Tokio reported task cancellation or a panic from the render loop.
+    #[doc = " Tokio reported task cancellation or a panic from the render loop."]
     Join(tokio::task::JoinError),
 }
 
@@ -75,7 +73,7 @@ impl Wake for AsyncWake {
     }
 }
 
-/// Bounded async message sender that wakes its associated render loop.
+#[doc = " Bounded async message sender that wakes its associated render loop."]
 #[cfg(all(feature = "crossterm", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "crossterm", feature = "async"))))]
 pub struct AsyncSender<M> {
@@ -102,43 +100,43 @@ impl<M> Drop for AsyncSender<M> {
 
 #[cfg(all(feature = "crossterm", feature = "async"))]
 impl<M> AsyncSender<M> {
-    /// Send one message, waiting for bounded-channel capacity.
+    #[doc = " Send one message, waiting for bounded-channel capacity."]
     pub async fn send(&self, message: M) -> Result<(), tokio::sync::mpsc::error::SendError<M>> {
         self.inner.send(message).await?;
         self.wake.notify();
         Ok(())
     }
 
-    /// Try to send one message without waiting for capacity.
+    #[doc = " Try to send one message without waiting for capacity."]
     pub fn try_send(&self, message: M) -> Result<(), tokio::sync::mpsc::error::TrySendError<M>> {
         self.inner.try_send(message)?;
         self.wake.notify();
         Ok(())
     }
 
-    /// Send one message from synchronous code, blocking for capacity.
+    #[doc = " Send one message from synchronous code, blocking for capacity."]
     pub fn blocking_send(&self, message: M) -> Result<(), tokio::sync::mpsc::error::SendError<M>> {
         self.inner.blocking_send(message)?;
         self.wake.notify();
         Ok(())
     }
 
-    /// Returns `true` when the render-loop receiver has closed.
+    #[doc = " Returns `true` when the render-loop receiver has closed."]
     pub fn is_closed(&self) -> bool {
         self.inner.is_closed()
     }
 
-    /// Wait until the render-loop receiver closes.
+    #[doc = " Wait until the render-loop receiver closes."]
     pub async fn closed(&self) {
         self.inner.closed().await;
     }
 
-    /// Return the channel's remaining capacity.
+    #[doc = " Return the channel's remaining capacity."]
     pub fn capacity(&self) -> usize {
         self.inner.capacity()
     }
 
-    /// Return the channel's configured maximum capacity.
+    #[doc = " Return the channel's configured maximum capacity."]
     pub fn max_capacity(&self) -> usize {
         self.inner.max_capacity()
     }
@@ -153,12 +151,7 @@ impl<M> std::ops::Deref for AsyncSender<M> {
     }
 }
 
-/// Owned lifetime handle for an asynchronous SLT render loop.
-///
-/// The handle dereferences to [`AsyncSender`], preserving the common
-/// `handle.send(message).await` call shape. Dropping it requests cancellation;
-/// call [`join`](Self::join) to observe normal completion, I/O failures, or a
-/// render-task panic.
+#[doc = " Owned lifetime handle for an asynchronous SLT render loop."]
 #[cfg(all(feature = "crossterm", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "crossterm", feature = "async"))))]
 #[must_use = "dropping the handle cancels the render loop; join it to observe completion"]
@@ -172,12 +165,12 @@ pub struct AsyncRunHandle<M> {
 
 #[cfg(all(feature = "crossterm", feature = "async"))]
 impl<M> AsyncRunHandle<M> {
-    /// Clone the wake-aware sender while retaining ownership of the run loop.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if an internal invariant is broken: the sender is held until `join`, `cancel_and_join` or `detach`
-    /// consumes the handle.
+    #[doc = " Clone the wake-aware sender while retaining ownership of the run loop."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics only if an internal invariant is broken: the sender is held until `join`, `cancel_and_join` or `detach`"]
+    #[doc = " consumes the handle."]
     pub fn sender(&self) -> AsyncSender<M> {
         self.sender
             .as_ref()
@@ -185,28 +178,25 @@ impl<M> AsyncRunHandle<M> {
             .clone()
     }
 
-    /// Request cooperative cancellation of the render loop.
+    #[doc = " Request cooperative cancellation of the render loop."]
     pub fn cancel(&self) {
         self.cancel
             .store(true, std::sync::atomic::Ordering::Release);
         self.wake.notify();
     }
 
-    /// Returns `true` when the Tokio render task has completed.
+    #[doc = " Returns `true` when the Tokio render task has completed."]
     pub fn is_finished(&self) -> bool {
         self.join
             .as_ref()
             .is_none_or(tokio::task::JoinHandle::is_finished)
     }
 
-    /// Wait for render-loop completion and preserve both I/O and join errors.
-    ///
-    /// Joining drops this handle's sender first. Sender clones must also be
-    /// dropped, or the UI must quit, before a disconnect-driven loop can end.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if an internal invariant is broken: the join handle is consumed exactly once, by this call.
+    #[doc = " Wait for render-loop completion and preserve both I/O and join errors."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics only if an internal invariant is broken: the join handle is consumed exactly once, by this call."]
     pub async fn join(mut self) -> Result<(), AsyncRunError> {
         self.sender.take();
         let join = self
@@ -218,11 +208,11 @@ impl<M> AsyncRunHandle<M> {
             .map_err(AsyncRunError::Io)
     }
 
-    /// Request cancellation and wait for deterministic teardown.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if an internal invariant is broken: the join handle is consumed exactly once, by this call.
+    #[doc = " Request cancellation and wait for deterministic teardown."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics only if an internal invariant is broken: the join handle is consumed exactly once, by this call."]
     pub async fn cancel_and_join(mut self) -> Result<(), AsyncRunError> {
         self.cancel();
         self.sender.take();
@@ -235,14 +225,11 @@ impl<M> AsyncRunHandle<M> {
             .map_err(AsyncRunError::Io)
     }
 
-    /// Detach the render task and return only a wake-aware sender.
-    ///
-    /// This compatibility path intentionally makes completion errors
-    /// unobservable. Prefer retaining and joining the owned handle.
-    ///
-    /// # Panics
-    ///
-    /// Panics only if an internal invariant is broken: the sender is held until this call consumes the handle.
+    #[doc = " Detach the render task and return only a wake-aware sender."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = ""]
+    #[doc = " Panics only if an internal invariant is broken: the sender is held until this call consumes the handle."]
     pub fn detach(mut self) -> AsyncSender<M> {
         self.cancel_on_drop = false;
         self.join.take();
@@ -285,31 +272,7 @@ impl<M: Send + 'static> std::future::IntoFuture for AsyncRunHandle<M> {
     }
 }
 
-/// Run the TUI loop asynchronously with default configuration.
-///
-/// Requires the `async` feature. Spawns the render loop in a blocking thread
-/// and returns an owned [`AsyncRunHandle`]. The handle sends messages directly,
-/// can be cloned into an [`AsyncSender`], supports cooperative cancellation,
-/// and exposes render-loop I/O or panic failures when joined.
-///
-/// Returns [`io::ErrorKind::NotConnected`] when stdin or stdout is not a
-/// terminal. Use [`frame`](crate::frame) with a custom backend for headless rendering.
-///
-/// # Example
-///
-/// ```no_run
-/// # #[cfg(feature = "async")]
-/// # async fn example() -> std::io::Result<()> {
-/// let run = slt::run_async::<String>(|ui, messages| {
-///     for msg in messages.drain(..) {
-///         ui.text(msg);
-///     }
-/// })?;
-/// run.send("hello from async".to_string()).await.ok();
-/// run.cancel_and_join().await.map_err(std::io::Error::other)?;
-/// # Ok(())
-/// # }
-/// ```
+#[doc = " Run the TUI loop asynchronously with default configuration."]
 #[cfg(all(feature = "crossterm", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "crossterm", feature = "async"))))]
 pub fn run_async<M: Send + 'static>(
@@ -318,12 +281,7 @@ pub fn run_async<M: Send + 'static>(
     run_async_with(RunConfig::default(), f)
 }
 
-/// Run the TUI loop asynchronously with custom configuration.
-///
-/// Requires the `async` feature. Like [`run_async`], but accepts a
-/// [`RunConfig`] to control tick rate, mouse support, and theming.
-///
-/// Returns an owned [`AsyncRunHandle`] for sending, cancellation, and joining.
+#[doc = " Run the TUI loop asynchronously with custom configuration."]
 #[cfg(all(feature = "crossterm", feature = "async"))]
 #[cfg_attr(docsrs, doc(cfg(all(feature = "crossterm", feature = "async"))))]
 pub fn run_async_with<M: Send + 'static>(
@@ -337,10 +295,6 @@ pub fn run_async_with<M: Send + 'static>(
     let wake = std::sync::Arc::new(AsyncWake::default());
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-    // Issue #234: clone the runtime handle into the render loop so
-    // `Context::spawn` has a runtime to launch tasks onto. The render loop runs
-    // on `spawn_blocking` (no ambient runtime), so the handle must be passed
-    // explicitly rather than recovered via `Handle::try_current()` inside.
     let loop_handle = handle.clone();
     let loop_wake = std::sync::Arc::clone(&wake);
     let loop_cancel = std::sync::Arc::clone(&cancel);
@@ -416,7 +370,6 @@ fn run_async_loop_inner<M: Send + 'static>(
     if config.theme.bg != Color::Reset {
         term.theme_bg = Some(config.theme.bg);
     }
-    // Issue #263: install the unix Ctrl+Z / `fg` suspend handler for the loop.
     #[cfg(unix)]
     let _suspend_guard = if config.handle_suspend {
         Some(install_suspend_handler(term.session_snapshot())?)
@@ -426,17 +379,12 @@ fn run_async_loop_inner<M: Send + 'static>(
     let mut events: Vec<Event> = Vec::new();
     let mut messages: Vec<M> = Vec::new();
     let mut state = FrameState::default();
-    // Issue #234: inject the ambient runtime so `Context::spawn` works inside
-    // the frame closure. Set once before the loop; round-tripped through
-    // `Context` from here on (see `run_frame_kernel`).
     state.async_tasks.set_runtime(runtime);
     let task_waker = Waker::from(Arc::clone(&wake));
     state.async_tasks.set_waker(task_waker.clone());
     let mut task_context = std::task::Context::from_waker(&task_waker);
     let mut received = None;
     let mut input_disconnected = false;
-    // Issue #490: a message, task completion or sender wake seen while
-    // waiting; an idle-skipping loop renders a frame for it.
     let mut woken = false;
 
     'app: loop {
@@ -444,7 +392,6 @@ fn run_async_loop_inner<M: Send + 'static>(
             break;
         }
         let frame_start = Instant::now();
-        // Issue #263: after a SIGCONT resume, repaint the whole frame.
         #[cfg(unix)]
         let resumed = drain_resume_redraw(&mut || term.handle_resize())?;
         #[cfg(not(unix))]
@@ -466,8 +413,6 @@ fn run_async_loop_inner<M: Send + 'static>(
             {
                 break;
             }
-            // Issue #490: with `idle_redraw(false)`, skip frames nothing can
-            // change. Undelivered messages always render.
             let signals = LoopSignals {
                 input: !events.is_empty(),
                 resumed,
@@ -487,10 +432,7 @@ fn run_async_loop_inner<M: Send + 'static>(
                 )? {
                     break;
                 }
-                // #490: an unchanged frame lets an idle-skipping loop go quiet.
                 record_frame_change(&mut state, &config, term.last_flush_changed());
-                // Issue #233: full-screen async mode has no scrollback channel —
-                // warn and drop any pending static_log lines.
                 discard_static_log(&mut state, "run_async()");
                 events = std::mem::take(&mut state.events_buf);
                 if input_disconnected && state.pending_input.is_empty() {
@@ -515,8 +457,6 @@ fn run_async_loop_inner<M: Send + 'static>(
             }
             let (width, height) = term.size();
             let visible = width > 0 && height > 0;
-            // Register for channel data and final sender closure, including
-            // calls made through AsyncSender's raw Tokio sender API.
             if received.is_none() && !input_disconnected {
                 match rx.poll_recv(&mut task_context) {
                     Poll::Ready(Some(message)) => received = Some(message),

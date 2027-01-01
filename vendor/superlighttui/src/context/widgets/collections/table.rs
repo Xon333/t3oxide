@@ -1,10 +1,5 @@
-//! The `table` widget (sorting, filtering, multi-select, column widths,
-//! zebra rows) and the `paginator`.
-
 use super::*;
 
-/// Maximum page count rendered as dots before [`Context::paginator`] falls back
-/// to the compact `{page}/{total}` counter to avoid overflowing the line.
 const PAGINATOR_MAX_DOTS: usize = 12;
 
 fn table_page_bounds(state: &TableState) -> (usize, usize) {
@@ -31,72 +26,23 @@ fn move_table_selection(selected: &mut usize, start: usize, end: usize, key: &Ke
     }
 }
 
-/// Rows above an unpaged table body that never scroll: the header and the
-/// `─┼─` rule.
 const TABLE_CHROME_ROWS: u32 = 2;
 
-/// Per-column cell renderer for [`Context::table_with`]: maps
-/// `(row_view_index, col_index, raw_cell)` to styled content.
 type TableCellRenderer = Box<dyn Fn(usize, usize, &str) -> (String, Style)>;
 
 impl Context {
-    /// Render a data table with sortable columns and row selection.
-    ///
-    /// Handles Up/Down selection when focused. Column widths are computed
-    /// automatically from header and cell content. The selected row is
-    /// highlighted with the theme's selection colors.
-    ///
-    /// Without pagination (`page_size == 0`) the table scrolls itself: it is
-    /// at most as tall as the content height its parent leaves below it, the
-    /// header and rule stay pinned, only the body rows that fit are built, and
-    /// the body follows the focused row. Paged tables draw the whole page.
+    #[doc = " Render a data table with sortable columns and row selection."]
     pub fn table(&mut self, state: &mut TableState) -> Response {
         let colors = self.widget_theme.table;
         self.table_colored(state, &colors)
     }
 
-    /// Render a data table with custom widget colors.
+    #[doc = " Render a data table with custom widget colors."]
     pub fn table_colored(&mut self, state: &mut TableState, colors: &WidgetColors) -> Response {
         self.table_inner(state, colors, None)
     }
 
-    /// Render a data table with a per-column cell renderer.
-    ///
-    /// `cell` maps `(row_view_index, col_index, raw_cell)` to a
-    /// `(content, Style)` pair, letting any column carry its own foreground /
-    /// background / modifiers (a colored badge, a status label, an icon, …).
-    /// Columns whose closure returns the unchanged raw string with a default
-    /// [`Style`] fall back to the plain string-grid behavior. The closure is
-    /// `'static` (it is invoked during deferred row rendering) and is called
-    /// once per visible cell per frame.
-    ///
-    /// Sorting, filtering, pagination, width constraints, and multi-row
-    /// selection all behave exactly as in [`table`](Context::table); only the
-    /// per-cell content/style differs.
-    ///
-    /// Available since v0.21.0.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::{Color, Style, widgets::TableState};
-    ///
-    /// let mut table = TableState::new(
-    ///     vec!["Service", "Status"],
-    ///     vec![vec!["api", "OK"], vec!["db", "DOWN"]],
-    /// );
-    /// slt::run(|ui: &mut slt::Context| {
-    ///     ui.table_with(&mut table, |_row, col, raw| {
-    ///         if col == 1 {
-    ///             let color = if raw == "OK" { Color::Green } else { Color::Red };
-    ///             (raw.to_string(), Style::new().fg(color).bold())
-    ///         } else {
-    ///             (raw.to_string(), Style::default())
-    ///         }
-    ///     });
-    /// })?;
-    /// # Ok::<_, std::io::Error>(())
-    /// ```
+    #[doc = " Render a data table with a per-column cell renderer."]
     pub fn table_with(
         &mut self,
         state: &mut TableState,
@@ -183,8 +129,6 @@ impl Context {
                     continue;
                 }
 
-                // Body rows map through the window drawn last frame: the
-                // page start when paged, the scroll offset otherwise (#487).
                 let (page_start, page_end) = table_page_bounds(state);
                 let row_start = if state.page_size == 0 {
                     state.viewport_offset.min(page_end)
@@ -237,9 +181,6 @@ impl Context {
         } else {
             *state.view_cursor_mut() = state.view_cursor().clamp(page_start, page_end - 1);
         }
-        // Unpaged tables scroll their body under the pinned header and rule:
-        // only the rows that fit are formatted, and the window follows the
-        // focused row (#487). Paged tables keep drawing the whole page.
         let (body_start, body_len) = if state.page_size == 0 {
             let rows =
                 self.collection_viewport_rows(interaction_id, total_visible, TABLE_CHROME_ROWS);
@@ -315,20 +256,16 @@ impl Context {
                 *state.view_cursor_mut() = state.view_cursor().clamp(page_start, page_end - 1);
             }
             match key.code {
-                // Shift+Up/Down: extend a contiguous range from the anchor.
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::Down | KeyCode::Char('j') if shift => {
                     let anchor = *state.selection_anchor.get_or_insert(state.view_cursor());
                     move_table_selection(state.view_cursor_mut(), page_start, page_end, &key.code);
                     state.select_range(anchor, state.view_cursor());
                     consumed_indices.push(i);
                 }
-                // Plain Up/Down (or k/j): move the cursor only (back-compat).
                 KeyCode::Up | KeyCode::Char('k') | KeyCode::Down | KeyCode::Char('j') => {
                     move_table_selection(state.view_cursor_mut(), page_start, page_end, &key.code);
                     consumed_indices.push(i);
                 }
-                // Ctrl+Space: toggle the focused row without clearing the set.
-                // Space: toggle the focused row (additive toggle).
                 KeyCode::Char(' ') if ctrl => {
                     state.toggle_row(state.view_cursor());
                     consumed_indices.push(i);
@@ -361,8 +298,6 @@ impl Context {
 
     fn render_table_header(&mut self, state: &TableState, colors: &WidgetColors) {
         let header_line = match state.sort_column {
-            // Only the sorted column needs an owned label (` ▲` / ` ▼`); the
-            // rest are borrowed straight from the state.
             Some(sorted) if sorted < state.headers().len() => {
                 let arrow = if state.sort_ascending { " ▲" } else { " ▼" };
                 let mut sorted_label = String::with_capacity(state.headers()[sorted].len() + 4);
@@ -418,18 +353,12 @@ impl Context {
         cell: Option<TableCellRenderer>,
     ) {
         for view_idx in start..start + len {
-            // Stripe parity is anchored to the page (or view) start so stripes
-            // stay attached to their rows while an unpaged body scrolls.
             let idx = view_idx - zebra_origin;
             let data_idx = state.visible_indices()[view_idx];
             let Some(row) = state.row(data_idx) else {
                 continue;
             };
 
-            // Base style for the whole row, applied to every cell unless the
-            // per-column renderer overrides it. Priority: focused cursor row >
-            // multi-selected row > zebra > plain. When `multi_selected` is empty
-            // (the default), only the cursor row and zebra striping apply.
             let base = if view_idx == state.view_cursor() {
                 let mut style = Style::new()
                     .bg(colors.accent.unwrap_or(self.theme.selected_bg))
@@ -439,8 +368,6 @@ impl Context {
                 }
                 style
             } else if state.is_row_selected(view_idx) {
-                // Dimmer selection background to distinguish set members from
-                // the brighter focused-cursor row.
                 Style::new()
                     .bg(colors.accent.unwrap_or(self.theme.selected_bg))
                     .fg(colors.fg.unwrap_or(self.theme.selected_fg))
@@ -477,10 +404,6 @@ impl Context {
                         }
                         let raw = row.get(col).map(String::as_str).unwrap_or("");
                         let (content, cell_style) = render(view_idx, col, raw);
-                        // Overlay the per-cell style onto the row base: the cell
-                        // fg / bg win when set, modifiers are unioned. This keeps
-                        // the row selection background unless the cell overrides
-                        // it, while letting a column carry its own colored text.
                         let mut merged = base;
                         if cell_style.fg.is_some() {
                             merged.fg = cell_style.fg;
@@ -501,53 +424,13 @@ impl Context {
         }
     }
 
-    /// Render a standalone paginator, decoupled from any list or table.
-    ///
-    /// Consumes Left/`h`/PageUp (previous page) and Right/`l`/PageDown (next
-    /// page) when focused, and consumes those key events when handled. Clicking
-    /// a dot (in [`PaginatorStyle::Dots`]) jumps to that page; clicking the
-    /// left/right half of the counter (in [`PaginatorStyle::Arabic`]) goes to
-    /// the previous/next page. [`Response::changed`] is `true` iff the page
-    /// changed this frame.
-    ///
-    /// Pass a `&mut PaginatorState` each frame and use
-    /// [`PaginatorState::page_bounds`] to slice your own data.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::PaginatorState;
-    ///
-    /// let mut state = PaginatorState::new(42, 10);
-    /// # slt::run(move |ui: &mut slt::Context| {
-    /// ui.paginator(&mut state);
-    /// # });
-    /// ```
+    #[doc = " Render a standalone paginator, decoupled from any list or table."]
     pub fn paginator(&mut self, state: &mut PaginatorState) -> Response {
-        // Reuse the tabs WidgetColors slot until a dedicated paginator slot lands.
         let colors = self.widget_theme.tabs;
         self.paginator_colored(state, &colors)
     }
 
-    /// Render a standalone paginator with custom widget colors.
-    ///
-    /// Behaves exactly like [`Context::paginator`] but draws with the provided
-    /// [`WidgetColors`] instead of the theme defaults.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::{Color, PaginatorState, WidgetColors};
-    ///
-    /// let mut state = PaginatorState::new(20, 5);
-    /// let colors = WidgetColors {
-    ///     accent: Some(Color::Cyan),
-    ///     ..WidgetColors::default()
-    /// };
-    /// # slt::run(move |ui: &mut slt::Context| {
-    /// ui.paginator_colored(&mut state, &colors);
-    /// # });
-    /// ```
+    #[doc = " Render a standalone paginator with custom widget colors."]
     pub fn paginator_colored(
         &mut self,
         state: &mut PaginatorState,
@@ -578,7 +461,6 @@ impl Context {
         }
 
         let total_pages = state.total_pages();
-        // Dots style overflows past 12 pages, so fall back to the compact counter.
         let use_dots =
             matches!(state.style, PaginatorStyle::Dots) && total_pages <= PAGINATOR_MAX_DOTS;
 
@@ -590,14 +472,12 @@ impl Context {
                 }
                 let rel_x = mouse.x.saturating_sub(rect.x);
                 if use_dots {
-                    // Dots render with no inter-glyph gap, so dot `n` is at column `n`.
                     let target = rel_x as usize;
                     if target < total_pages {
                         state.set_page(target);
                         consumed.push(i);
                     }
                 } else {
-                    // Counter: left half -> prev, right half -> next.
                     let label = format!("{}/{}", state.page + 1, total_pages);
                     let width = crate::width::unicode_width(label.as_str()) as u32;
                     if rel_x < width {

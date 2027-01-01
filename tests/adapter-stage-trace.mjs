@@ -1,6 +1,3 @@
-// Opt-in integration measurement entry. Imports the selected real adapter and
-// wraps existing method boundaries without changing native requests or timers.
-// Only fixed stage names, counts and monotonic milliseconds are retained.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -11,8 +8,6 @@ export async function observeAdapter(sourceRoot, traceDirectory) {
     if (stages.length < 512) stages.push({stage,atMs:performance.now()-origin,...extra});
   };
   mark('wrapper-entry');
-  // PID is only a temporary filename discriminator. It is not copied into the
-  // report; each result is assigned an opaque local helper ordinal by the test.
   process.on('exit', () => writeFileSync(join(traceDirectory, `${process.pid}.json`), JSON.stringify({
     schema:1,boundary:'Node wrapper-local monotonic clock; do not subtract from Go timestamps',stages,
   })));

@@ -1,5 +1,3 @@
-//! Unit tests for [`Context`] hooks, focus, interaction slots and rollback.
-
 use super::*;
 use crate::EventBuilder;
 use crate::test_utils::TestBackend;
@@ -83,12 +81,9 @@ fn use_memo_type_mismatch_includes_index_and_expected_type() {
 
 #[test]
 fn use_memo_handle_releases_borrow() {
-    // The handle composes with an intervening `ui.*` mutation — the exact
-    // pattern that failed to compile when `use_memo` returned `&T`.
     let mut tb = TestBackend::new(20, 3);
     tb.render(|ui| {
         let m = ui.use_memo(&21i32, |d| d * 2);
-        // Intervening mutation: would conflict with a live `&T` borrow.
         ui.text("memo:");
         let v = m.copied(ui);
         ui.text(format!("{v}"));
@@ -105,7 +100,6 @@ fn use_memo_recomputes_only_on_dep_change() {
     let calls = Arc::new(AtomicUsize::new(0));
     let mut tb = TestBackend::new(20, 3);
 
-    // Frame 1: dep = 2 — first compute.
     let c1 = calls.clone();
     tb.render(move |ui| {
         let dep = ui.use_state(|| 2i32);
@@ -118,7 +112,6 @@ fn use_memo_recomputes_only_on_dep_change() {
     });
     assert_eq!(calls.load(Ordering::SeqCst), 1, "first frame computes once");
 
-    // Frame 2: same dep — no recompute (cache hit).
     let c2 = calls.clone();
     tb.render(move |ui| {
         let dep = ui.use_state(|| 2i32);
@@ -135,11 +128,10 @@ fn use_memo_recomputes_only_on_dep_change() {
         "stable deps must not recompute"
     );
 
-    // Frame 3: changed dep — recompute.
     let c3 = calls.clone();
     tb.render(move |ui| {
         let dep = ui.use_state(|| 2i32);
-        *dep.get_mut(ui) = 5; // change the dependency
+        *dep.get_mut(ui) = 5;
         let d = *dep.get(ui);
         let m = ui.use_memo(&d, |x| {
             c3.fetch_add(1, Ordering::SeqCst);
@@ -205,8 +197,6 @@ fn use_memo_copied_matches_get() {
 #[test]
 fn interaction_allocator_keeps_dense_slots_and_explicit_markers() {
     let mut state = FrameState::default();
-    // #439: presses are kept as events and resolved lazily against the hit
-    // map, so a test may install `prev_hit_map` after construction.
     let mut ctx = Context::new(
         vec![Event::mouse_click(4, 0)],
         20,
@@ -439,15 +429,11 @@ fn screen_helper_renders_only_current_screen() {
     assert!(!rendered.contains("Home Screen"));
 }
 
-// === Issue #279: navigate from inside a `ui.screen` closure ===
-
 #[test]
 fn push_screen_inside_closure_navigates_without_blending_frames() {
     let mut backend = TestBackend::new(24, 3);
     let mut screens = ScreenState::new("home");
 
-    // `ui.push_screen` records a deferred nav that is applied once the active
-    // closure returns — so it does not double-borrow `screens` (issue #279).
     backend.render(|ui| {
         ui.screen("home", &mut screens, |ui| {
             ui.text("Home Screen");
@@ -557,7 +543,6 @@ fn reset_screen_inside_closure_returns_to_root() {
 
 #[test]
 fn screen_nav_no_op_without_request() {
-    // A screen closure that records no navigation leaves the stack untouched.
     let mut backend = TestBackend::new(24, 3);
     let mut screens = ScreenState::new("home");
 
@@ -630,8 +615,6 @@ fn screen_state_cleanup_preserves_stacked_screens() {
     });
 }
 
-// === Issue #54: mouse_drag / mouse_up convenience methods ===
-
 #[test]
 fn mouse_drag_returns_drag_position() {
     let events = vec![Event::mouse_drag(5, 3)];
@@ -668,7 +651,7 @@ fn mouse_down_button_detects_right_click() {
 
     assert_eq!(ctx.mouse_down_button(MouseButton::Right), Some((3, 4)));
     assert_eq!(ctx.mouse_down_button(MouseButton::Left), None);
-    assert_eq!(ctx.mouse_down(), None); // mouse_down is Left-only
+    assert_eq!(ctx.mouse_down(), None);
 }
 
 #[test]
@@ -680,8 +663,6 @@ fn mouse_drag_respects_consumed_flag() {
 
     assert_eq!(ctx.mouse_drag(), None);
 }
-
-// === Issue #56: events() / raw_events() ===
 
 #[test]
 fn events_filters_consumed() {
@@ -709,11 +690,8 @@ fn events_blocked_by_modal_guard() {
     ctx.rollback.overlay_depth = 0;
 
     assert_eq!(ctx.events().count(), 0);
-    // raw_events bypasses modal guard
     assert_eq!(ctx.raw_events().count(), 1);
 }
-
-// === Issue #52: draw_interactive ===
 
 #[test]
 fn draw_interactive_emits_interaction_marker_and_raw_draw() {
@@ -735,7 +713,6 @@ fn draw_interactive_emits_interaction_marker_and_raw_draw() {
 
     assert!(resp.clicked);
 
-    // Should have emitted an InteractionMarker before RawDraw
     let has_marker = ctx
         .commands
         .iter()
@@ -765,8 +742,6 @@ fn draw_does_not_emit_interaction_marker() {
     );
 }
 
-// === Issue #55: grid_with ===
-
 #[test]
 fn grid_with_fixed_columns_emit_constraints() {
     use crate::widgets::GridColumn;
@@ -783,7 +758,6 @@ fn grid_with_fixed_columns_emit_constraints() {
         },
     );
 
-    // Verify that fixed column got min_w == max_w == 10 and grow: 0
     let fixed_container = ctx.commands.iter().find(|c| {
         matches!(c, Command::BeginContainer(args)
             if args.constraints.min_width() == Some(10)
@@ -795,7 +769,6 @@ fn grid_with_fixed_columns_emit_constraints() {
         "Fixed(10) column should produce min_w=max_w=10, grow=0"
     );
 
-    // Verify that Grow(2) column exists
     let grow_container = ctx.commands.iter().find(|c| {
         matches!(c, Command::BeginContainer(args)
             if args.grow == 2
@@ -810,8 +783,6 @@ fn grid_with_fixed_columns_emit_constraints() {
 
 #[test]
 fn scrollable_preserves_group_name_for_hover_registration() {
-    // Regression for #141: group_name was dropped before BeginScrollable was
-    // pushed, so is_group_hovered() always returned false on scrollable groups.
     use crate::test_utils::TestBackend;
     use crate::widgets::ScrollState;
 
@@ -824,7 +795,6 @@ fn scrollable_preserves_group_name_for_hover_registration() {
                 ui.text("hover text");
             });
         let _ = resp;
-        // Confirm the BeginScrollable command carries the group_name.
         let cmd = ui.commands.iter().find(|c| {
             matches!(c, crate::layout::Command::BeginScrollable(a) if a.group_name.as_deref() == Some("card"))
         });
@@ -837,8 +807,6 @@ fn scrollable_preserves_group_name_for_hover_registration() {
 
 #[test]
 fn scrollable_propagates_bg_color_align_justify_gap() {
-    // Regression for #142: bg_color/align/justify/gap were silently dropped
-    // because BeginScrollableArgs lacked those fields.
     use crate::style::{Align, Color, Justify};
     use crate::test_utils::TestBackend;
     use crate::widgets::ScrollState;
@@ -854,7 +822,6 @@ fn scrollable_propagates_bg_color_align_justify_gap() {
             .col(|ui| {
                 ui.text("line");
             });
-        // Confirm the BeginScrollable command carries the expected values.
         let cmd = ui.commands.iter().find(|c| {
             matches!(
                 c,
@@ -874,42 +841,29 @@ fn scrollable_propagates_bg_color_align_justify_gap() {
 
 #[test]
 fn group_uses_arc_str_and_single_allocation_path() {
-    // Regression for #139 / #145: `group_stack` is `Vec<Arc<str>>` and
-    // `Context::group()` no longer double-allocates the name.
     use crate::test_utils::TestBackend;
 
     TestBackend::new(20, 5).render(|ui| {
         let _ = ui.group("ring").col(|ui| {
-            // The current group must be observable as `Arc<str>` on the
-            // rollback stack while the closure runs.
             assert_eq!(
                 ui.rollback.group_stack.last().map(|a| a.as_ref()),
                 Some("ring")
             );
             ui.text("inside");
         });
-        // Stack must unwind cleanly after the group ends.
         assert!(ui.rollback.group_stack.is_empty());
     });
 }
 
 #[test]
 fn is_group_hovered_uses_o1_hashset_lookup() {
-    // Regression for the cache half of #136 / #139: `is_group_hovered` must
-    // consult the precomputed `hovered_groups` HashSet rather than scan
-    // `prev_group_rects` linearly. We assert behavior, not the algorithm:
-    // populate the HashSet manually and confirm the lookup honors it without
-    // requiring matching rects.
     let mut state = FrameState::default();
     let mut ctx = Context::new(Vec::new(), 20, 5, &mut state, Theme::dark());
 
-    // Without a mouse position the lookup must short-circuit to `false`,
-    // even if the HashSet is non-empty.
     ctx.hovered_groups
         .insert(std::sync::Arc::<str>::from("widget"));
     assert!(!ctx.is_group_hovered("widget"));
 
-    // With a mouse position, lookup must consult the HashSet.
     ctx.mouse_pos = Some((1, 1));
     assert!(ctx.is_group_hovered("widget"));
     assert!(!ctx.is_group_hovered("other"));
@@ -917,9 +871,6 @@ fn is_group_hovered_uses_o1_hashset_lookup() {
 
 #[test]
 fn screen_hook_map_avoids_repeat_allocation_on_cache_hit() {
-    // Regression for #134 (Option B): the second and later frames for the
-    // same screen must reuse the existing `String` key. We verify the slot
-    // is populated and updated in place across frames.
     use crate::test_utils::TestBackend;
     use crate::widgets::ScreenState;
 
@@ -930,7 +881,6 @@ fn screen_hook_map_avoids_repeat_allocation_on_cache_hit() {
         ui.screen("a", &mut screens, |ui| {
             let _ = ui.use_state(|| 0i32);
         });
-        // First frame inserted a key.
         assert!(
             ui.screen_hook_map
                 .get(&screens.id())
@@ -942,7 +892,6 @@ fn screen_hook_map_avoids_repeat_allocation_on_cache_hit() {
         ui.screen("a", &mut screens, |ui| {
             let _ = ui.use_state(|| 0i32);
         });
-        // Second frame must reuse the same slot, not double up.
         assert_eq!(ui.screen_state_count(), 1);
     });
 }
@@ -1002,9 +951,6 @@ fn inactive_screen_allocates_its_hook_segment_on_first_activation() {
 
 #[test]
 fn render_notifications_preserves_queue_after_render() {
-    // Regression for the non-empty path of #138: `render_notifications`
-    // moves the queue out for rendering, then restores it so subsequent
-    // frames continue to display un-expired entries.
     use crate::test_utils::TestBackend;
 
     let mut backend = TestBackend::new(40, 10);
@@ -1012,12 +958,9 @@ fn render_notifications_preserves_queue_after_render() {
         ui.notify("saved", crate::widgets::ToastLevel::Success);
         assert_eq!(ui.rollback.notification_queue.len(), 1);
         ui.render_notifications();
-        // Queue must still hold the entry after rendering.
         assert_eq!(ui.rollback.notification_queue.len(), 1);
     });
 }
-
-// ── key_chord (issue #262) ───────────────────────────────────────────
 
 #[test]
 fn key_chord_matches_across_frames() {
@@ -1063,9 +1006,9 @@ fn key_chord_resets_on_mismatch() {
 
     tb.sequence()
         .key(KeyCode::Char('g'), |ui| bump(&fired, ui))
-        .key(KeyCode::Char('x'), |ui| bump(&fired, ui)) // cancels the pending `gg`
+        .key(KeyCode::Char('x'), |ui| bump(&fired, ui))
         .key(KeyCode::Char('g'), |ui| bump(&fired, ui))
-        .key(KeyCode::Char('g'), |ui| bump(&fired, ui)) // re-armed: this completes
+        .key(KeyCode::Char('g'), |ui| bump(&fired, ui))
         .run();
 
     assert_eq!(
@@ -1077,7 +1020,6 @@ fn key_chord_resets_on_mismatch() {
 
 #[test]
 fn key_chord_overlap_rearm() {
-    // `g g g` should complete on the second `g` via longest-suffix overlap.
     use crate::test_utils::TestBackend;
     use std::cell::Cell;
 
@@ -1093,7 +1035,7 @@ fn key_chord_overlap_rearm() {
 
     tb.sequence()
         .key(KeyCode::Char('g'), |ui| bump(&fired, ui))
-        .key(KeyCode::Char('g'), |ui| bump(&fired, ui)) // completes here
+        .key(KeyCode::Char('g'), |ui| bump(&fired, ui))
         .run();
 
     assert_eq!(fired.get(), 1);
@@ -1101,18 +1043,14 @@ fn key_chord_overlap_rearm() {
 
 #[test]
 fn key_chord_timeout_expires() {
-    // Drive `Context::new` directly so we can advance the tick clock, which
-    // `TestBackend` does not bump between `render` calls.
     let mut state = FrameState::default();
 
-    // Frame at tick 0: type `g`, arming the chord.
     state.diagnostics.tick = 0;
     let mut ctx = Context::new(vec![Event::key_char('g')], 40, 4, &mut state, Theme::dark());
     assert!(!ctx.key_chord("gg"));
     state.chord_states = std::mem::take(&mut ctx.chord);
     assert_eq!(state.chord_states.pending, "g");
 
-    // Frame well past the default timeout, with no key: prefix must expire.
     state.diagnostics.tick = crate::DEFAULT_CHORD_TIMEOUT_TICKS + 5;
     let mut ctx = Context::new(Vec::new(), 40, 4, &mut state, Theme::dark());
     assert!(!ctx.key_chord("gg"));
@@ -1122,7 +1060,6 @@ fn key_chord_timeout_expires() {
         "stale prefix must be cleared after timeout"
     );
 
-    // A fresh `g` after expiry only arms again; it must not complete.
     let mut ctx = Context::new(vec![Event::key_char('g')], 40, 4, &mut state, Theme::dark());
     assert!(!ctx.key_chord("gg"), "post-timeout `g` must not complete");
 }
@@ -1143,8 +1080,6 @@ fn key_chord_consumes_final_key() {
         })
         .key(KeyCode::Char('g'), |ui| {
             completed.set(ui.key_chord("gg"));
-            // The completing `g` was consumed, so a sibling `key('g')` check
-            // in the same frame must see nothing.
             leftover.set(ui.key('g'));
             ui.text("hi");
         })
@@ -1159,7 +1094,6 @@ fn key_chord_leader_notation() {
     use crate::test_utils::TestBackend;
     use std::cell::Cell;
 
-    // `<space>` token form.
     let mut tb = TestBackend::new(40, 4);
     let fired = Cell::new(false);
     tb.sequence()
@@ -1178,7 +1112,6 @@ fn key_chord_leader_notation() {
         .run();
     assert!(fired.get(), "`<space>ff` matches space then f f");
 
-    // Literal-space form must behave identically.
     let mut tb = TestBackend::new(40, 4);
     let fired_literal = Cell::new(false);
     tb.sequence()
@@ -1227,8 +1160,6 @@ fn key_chord_empty_returns_false() {
 
 #[test]
 fn key_chord_modal_guard() {
-    // With a modal active last frame and no overlay layered on top, a fully
-    // typed chord must not fire.
     let mut state = FrameState::default();
     state.focus.prev_modal_active = true;
     let events = vec![Event::key_char('g'), Event::key_char('g')];

@@ -1,18 +1,6 @@
-//! `Button<'_>`: the scoped builder returned by [`Context::button`] (#460).
-//!
-//! The button is recorded when the builder is created, exactly like the
-//! scoped [`Text`](crate::Text) builder (#457): focus, hit-testing and
-//! activation run at creation, so the [`Response`] is final before the first
-//! chained call. `.variant(..)` and `.colors(..)` only change the look, so
-//! they restyle the already-recorded commands in place. The builder holds the
-//! exclusive `&mut Context` borrow, so nothing can be recorded between the
-//! button and its options: a chain renders exactly where it is written.
-
 use super::*;
 
-/// Look of one button: what the recorded container and label carry.
 struct ButtonLook {
-    /// `"[ label ]"` when `true`, `" label "` otherwise.
     bracketed: bool,
     label_style: Style,
     bg_color: Option<Color>,
@@ -21,13 +9,6 @@ struct ButtonLook {
     centered: bool,
 }
 
-/// Compute the look for `variant` (or the plain button when `None`).
-///
-/// `colors` overrides the theme per role: `fg` is the label color, `bg` the
-/// fill (`Primary` / `Danger`) or the background (plain, `Default`,
-/// `Outline`), `accent` the hover/focus color and `border` the `Outline`
-/// border. Unset fields fall back to the theme, which reproduces the 0.25
-/// `button` / `button_with` looks exactly.
 fn button_look(
     theme: &Theme,
     variant: Option<ButtonVariant>,
@@ -123,12 +104,10 @@ fn button_look(
                 ..look(false, plain(colors.fg.unwrap_or(theme.text)), surface_bg)
             }
         }
-        // `Default` and any future variant.
         _ => look(true, plain(colors.fg.unwrap_or(theme.text)), surface_bg),
     }
 }
 
-/// Write `label` framed as `"[ label ]"` or `" label "` into `out`.
 fn frame_label(out: &mut String, label: &str, bracketed: bool) {
     out.clear();
     if bracketed {
@@ -142,19 +121,16 @@ fn frame_label(out: &mut String, label: &str, bracketed: bool) {
     }
 }
 
-/// Re-frame an already framed label in place (no allocation when shrinking).
 fn reframe(content: &mut String, bracketed: bool) {
     let was_bracketed = content.starts_with('[');
     if was_bracketed == bracketed {
         return;
     }
     if bracketed {
-        // " label " -> "[ label ]"
         content.replace_range(..1, "[ ");
         let end = content.len() - 1;
         content.replace_range(end.., " ]");
     } else {
-        // "[ label ]" -> " label "
         content.replace_range(..2, " ");
         let end = content.len() - 2;
         content.replace_range(end.., " ");
@@ -162,58 +138,27 @@ fn reframe(content: &mut String, bracketed: bool) {
 }
 
 impl Context {
-    /// Render a clickable button. Activation fires via Enter, Space, or mouse click.
-    ///
-    /// Returns a [`Button`] builder. The button is recorded immediately and
-    /// its [`Response`] is final, so read fields straight off the call
-    /// (`ui.button("Save").clicked`), chain `.on_click(ui, ..)` /
-    /// `.on_hover(ui, ..)`, or set the look with
-    /// [`variant`](Button::variant) and [`colors`](Button::colors), which
-    /// compose. [`show`](Button::show) returns the `Response` by value.
-    ///
-    /// The plain button is styled with the theme's accent color when focused
-    /// or hovered. Mouse clicks work with the default mouse mode; hover
-    /// styling needs [`MouseMode::Hover`](crate::MouseMode::Hover); keyboard
-    /// activation works without it.
-    ///
-    /// ```
-    /// # use slt::*;
-    /// # TestBackend::new(40, 4).render(|ui| {
-    /// if ui.button("Save").clicked { /* save */ }
-    ///
-    /// let danger = WidgetColors::new().bg(Color::Rgb(170, 20, 40));
-    /// let r = ui
-    ///     .button("Delete")
-    ///     .variant(ButtonVariant::Danger)
-    ///     .colors(&danger)
-    ///     .show();
-    /// if r.clicked { /* delete */ }
-    /// # });
-    /// ```
+    #[doc = " Render a clickable button. Activation fires via Enter, Space, or mouse click."]
     pub fn button(&mut self, label: impl Into<String>) -> Button<'_> {
         let colors = self.widget_theme.button;
-        // Non-generic body (#491): one copy instead of one per label type.
         self.button_begin(label.into(), colors, None)
     }
 
-    /// Render a clickable button with custom widget colors.
+    #[doc = " Render a clickable button with custom widget colors."]
     #[deprecated(since = "0.26.0", note = "use `ui.button(label).colors(&colors)`")]
     #[must_use = "a button's only output is its Response: check `.clicked` or chain `.on_click(ui, ..)`"]
     pub fn button_colored(&mut self, label: impl Into<String>, colors: &WidgetColors) -> Response {
         self.button_begin(label.into(), *colors, None).show()
     }
 
-    /// Render a styled button variant.
-    ///
-    /// Use [`ButtonVariant::Primary`] for call-to-action, [`ButtonVariant::Danger`]
-    /// for destructive actions, or [`ButtonVariant::Outline`] for secondary actions.
+    #[doc = " Render a styled button variant."]
     #[deprecated(since = "0.26.0", note = "use `ui.button(label).variant(variant)`")]
     #[must_use = "a button's only output is its Response: check `.clicked` or chain `.on_click(ui, ..)`"]
     pub fn button_with(&mut self, label: impl Into<String>, variant: ButtonVariant) -> Response {
         self.button(label).variant(variant).show()
     }
 
-    /// Draw a transparent action with an optional muted shortcut. Both share one hit target.
+    #[doc = " Draw a transparent action with an optional muted shortcut. Both share one hit target."]
     pub fn inline_button(&mut self, shortcut: &str, label: &str, color: Color) -> Response {
         let caption = if shortcut.is_empty() {
             label.to_owned()
@@ -307,40 +252,11 @@ impl Context {
     }
 }
 
-/// Scoped builder for one button, returned by [`Context::button`].
-///
-/// The button is already recorded and its [`Response`] is final when the
-/// builder is created; `.variant(..)` and `.colors(..)` restyle it in place
-/// and compose. The builder dereferences to its `Response`, so existing
-/// `ui.button("x").clicked` and `ui.button("x").on_click(ui, ..)` code keeps
-/// working; [`show`](Self::show) returns the `Response` by value.
-///
-/// ```
-/// # use slt::*;
-/// # TestBackend::new(40, 6).render(|ui| {
-/// // builder form: renders where written, response read off the chain
-/// if ui.button("Save").variant(ButtonVariant::Primary).clicked { /* save */ }
-/// // `.show()` form: keep the response
-/// let colors = WidgetColors::new().fg(Color::White).bg(Color::Blue);
-/// let r: Response = ui.button("Open").colors(&colors).show();
-/// # let _ = r;
-/// # });
-/// ```
-///
-/// Ignoring the builder warns, because a button's `clicked` flag is its only
-/// output:
-///
-/// ```compile_fail
-/// #![deny(unused_must_use)]
-/// # slt::TestBackend::new(20, 3).render(|ui| {
-/// ui.button("Save").variant(slt::ButtonVariant::Primary);
-/// # });
-/// ```
+#[doc = " Scoped builder for one button, returned by [`Context::button`]."]
 #[must_use = "a button's only output is its Response: check `.clicked`, chain `.on_click(ui, ..)` or call `.show()`"]
 pub struct Button<'a> {
     ctx: &'a mut Context,
     response: Response,
-    /// Index of the button's `BeginContainer`; the label follows it.
     begin: usize,
     variant: Option<ButtonVariant>,
     colors: WidgetColors,
@@ -348,11 +264,8 @@ pub struct Button<'a> {
 }
 
 impl Button<'_> {
-    /// Use a [`ButtonVariant`] look: `Primary` (filled call to action),
-    /// `Danger` (filled, destructive), `Outline` (bordered) or `Default`.
-    ///
-    /// Without a variant the button keeps the plain `[ label ]` look of
-    /// [`Context::button`].
+    #[doc = " Use a [`ButtonVariant`] look: `Primary` (filled call to action),"]
+    #[doc = " `Danger` (filled, destructive), `Outline` (bordered) or `Default`."]
     #[inline]
     pub fn variant(mut self, variant: ButtonVariant) -> Self {
         self.variant = Some(variant);
@@ -360,13 +273,7 @@ impl Button<'_> {
         self
     }
 
-    /// Override the theme colors for this button.
-    ///
-    /// Replaces the [`RunConfig::widget_theme`](crate::RunConfig::widget_theme)
-    /// button colors. `fg` colors the label, `bg` the fill of `Primary` /
-    /// `Danger` (the background otherwise), `accent` the hover/focus color and
-    /// `border` the `Outline` border. Combines with [`variant`](Self::variant)
-    /// in either order.
+    #[doc = " Override the theme colors for this button."]
     #[inline]
     pub fn colors(mut self, colors: &WidgetColors) -> Self {
         self.colors = *colors;
@@ -374,7 +281,7 @@ impl Button<'_> {
         self
     }
 
-    /// Return the button's [`Response`].
+    #[doc = " Return the button's [`Response`]."]
     #[inline]
     pub fn show(self) -> Response {
         self.response

@@ -1,28 +1,18 @@
-//! Axis-aligned rectangle type used throughout SLT for layout regions,
-//! clipping bounds, and hit-test areas.
-
-/// An axis-aligned rectangle with `u32` coordinates.
-///
-/// Uses `u32` rather than `u16` to avoid overflow bugs that affect other TUI
-/// libraries on large terminals. All coordinates are in terminal columns and
-/// rows, with `(0, 0)` at the top-left.
-///
-/// Note: [`Rect::right`] and [`Rect::bottom`] return **exclusive** bounds
-/// (one past the last column/row), consistent with Rust range conventions.
+#[doc = " An axis-aligned rectangle with `u32` coordinates."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct Rect {
-    /// Left edge column, inclusive.
+    #[doc = " Left edge column, inclusive."]
     pub x: u32,
-    /// Top edge row, inclusive.
+    #[doc = " Top edge row, inclusive."]
     pub y: u32,
-    /// Width in terminal columns.
+    #[doc = " Width in terminal columns."]
     pub width: u32,
-    /// Height in terminal rows.
+    #[doc = " Height in terminal rows."]
     pub height: u32,
 }
 
 impl Rect {
-    /// Create a new rectangle from position and size.
+    #[doc = " Create a new rectangle from position and size."]
     #[inline]
     pub const fn new(x: u32, y: u32, width: u32, height: u32) -> Self {
         Self {
@@ -33,71 +23,55 @@ impl Rect {
         }
     }
 
-    /// Total area in cells (`width * height`).
+    #[doc = " Total area in cells (`width * height`)."]
     #[inline]
     pub const fn area(&self) -> u32 {
         self.width.saturating_mul(self.height)
     }
 
-    /// Total area in cells without narrowing to `u32`.
+    #[doc = " Total area in cells without narrowing to `u32`."]
     #[inline]
     pub const fn area_u64(&self) -> u64 {
         self.width as u64 * self.height as u64
     }
 
-    /// Exclusive right edge (`x + width`).
-    ///
-    /// This is one column past the last column in the rectangle.
+    #[doc = " Exclusive right edge (`x + width`)."]
     #[inline]
     pub const fn right(&self) -> u32 {
         self.x.saturating_add(self.width)
     }
 
-    /// Checked exclusive right edge, or `None` when it is not representable.
+    #[doc = " Checked exclusive right edge, or `None` when it is not representable."]
     #[inline]
     pub const fn checked_right(&self) -> Option<u32> {
         self.x.checked_add(self.width)
     }
 
-    /// Exclusive bottom edge (`y + height`).
-    ///
-    /// This is one row past the last row in the rectangle.
+    #[doc = " Exclusive bottom edge (`y + height`)."]
     #[inline]
     pub const fn bottom(&self) -> u32 {
         self.y.saturating_add(self.height)
     }
 
-    /// Checked exclusive bottom edge, or `None` when it is not representable.
+    #[doc = " Checked exclusive bottom edge, or `None` when it is not representable."]
     #[inline]
     pub const fn checked_bottom(&self) -> Option<u32> {
         self.y.checked_add(self.height)
     }
 
-    /// Return whether both exclusive edges are representable as `u32`.
+    #[doc = " Return whether both exclusive edges are representable as `u32`."]
     #[inline]
     pub const fn has_valid_edges(&self) -> bool {
         self.checked_right().is_some() && self.checked_bottom().is_some()
     }
 
-    /// Returns `true` if the rectangle has zero area (width or height is zero).
+    #[doc = " Returns `true` if the rectangle has zero area (width or height is zero)."]
     #[inline]
     pub const fn is_empty(&self) -> bool {
         self.width == 0 || self.height == 0
     }
 
-    /// Returns a smaller Rect centered within self.
-    ///
-    /// If the inner dimensions exceed self's dimensions, they are clamped to self's size.
-    /// The returned rectangle is positioned such that it is centered both horizontally
-    /// and vertically within self.
-    ///
-    /// # Example
-    /// ```
-    /// use slt::Rect;
-    /// let outer = Rect::new(0, 0, 10, 10);
-    /// let inner = outer.centered(4, 4);
-    /// assert_eq!(inner, Rect::new(3, 3, 4, 4));
-    /// ```
+    #[doc = " Returns a smaller Rect centered within self."]
     #[inline]
     #[must_use]
     pub fn centered(&self, inner_w: u32, inner_h: u32) -> Rect {
@@ -113,19 +87,7 @@ impl Rect {
         }
     }
 
-    /// Returns the smallest Rect containing both self and other.
-    ///
-    /// The union encompasses all cells in both rectangles. If either rectangle is empty,
-    /// the result may have unexpected dimensions; use `is_empty()` to check.
-    ///
-    /// # Example
-    /// ```
-    /// use slt::Rect;
-    /// let r1 = Rect::new(0, 0, 5, 5);
-    /// let r2 = Rect::new(3, 3, 5, 5);
-    /// let union = r1.union(r2);
-    /// assert_eq!(union, Rect::new(0, 0, 8, 8));
-    /// ```
+    #[doc = " Returns the smallest Rect containing both self and other."]
     #[inline]
     #[must_use]
     pub fn union(&self, other: Rect) -> Rect {
@@ -141,19 +103,7 @@ impl Rect {
         }
     }
 
-    /// Returns the overlapping region between self and other, or None if they don't overlap.
-    ///
-    /// Two rectangles overlap if they share at least one cell. Adjacent rectangles
-    /// (touching at an edge but not overlapping) return None.
-    ///
-    /// # Example
-    /// ```
-    /// use slt::Rect;
-    /// let r1 = Rect::new(0, 0, 5, 5);
-    /// let r2 = Rect::new(3, 3, 5, 5);
-    /// let overlap = r1.intersection(r2);
-    /// assert_eq!(overlap, Some(Rect::new(3, 3, 2, 2)));
-    /// ```
+    #[doc = " Returns the overlapping region between self and other, or None if they don't overlap."]
     #[inline]
     pub fn intersection(&self, other: Rect) -> Option<Rect> {
         let x = self.x.max(other.x);
@@ -173,52 +123,19 @@ impl Rect {
         }
     }
 
-    /// Returns true if the point (x, y) is inside the rectangle.
-    ///
-    /// A point is considered inside if it is within the inclusive left/top bounds
-    /// and exclusive right/bottom bounds (consistent with Rust range conventions).
-    ///
-    /// # Example
-    /// ```
-    /// use slt::Rect;
-    /// let r = Rect::new(5, 5, 10, 10);
-    /// assert!(r.contains(5, 5));   // top-left corner
-    /// assert!(r.contains(14, 14)); // inside
-    /// assert!(!r.contains(15, 15)); // outside (exclusive right/bottom)
-    /// ```
+    #[doc = " Returns true if the point (x, y) is inside the rectangle."]
     #[inline]
     pub fn contains(&self, x: u32, y: u32) -> bool {
         x >= self.x && x < self.right() && y >= self.y && y < self.bottom()
     }
 
-    /// Returns an iterator over row y-coordinates in this rectangle.
-    ///
-    /// Yields values from `self.y` to `self.bottom() - 1` (inclusive).
-    ///
-    /// # Example
-    /// ```
-    /// use slt::Rect;
-    /// let r = Rect::new(0, 2, 5, 3);
-    /// let rows: Vec<u32> = r.rows().collect();
-    /// assert_eq!(rows, vec![2, 3, 4]);
-    /// ```
+    #[doc = " Returns an iterator over row y-coordinates in this rectangle."]
     #[inline]
     pub fn rows(&self) -> impl Iterator<Item = u32> + use<> {
         self.y..self.bottom()
     }
 
-    /// Returns an iterator over all (x, y) positions in this rectangle, row by row.
-    ///
-    /// Iterates from top-left to bottom-right, filling each row left-to-right before
-    /// moving to the next row. Total count is `width * height`.
-    ///
-    /// # Example
-    /// ```
-    /// use slt::Rect;
-    /// let r = Rect::new(0, 0, 2, 2);
-    /// let positions: Vec<(u32, u32)> = r.positions().collect();
-    /// assert_eq!(positions, vec![(0, 0), (1, 0), (0, 1), (1, 1)]);
-    /// ```
+    #[doc = " Returns an iterator over all (x, y) positions in this rectangle, row by row."]
     #[inline]
     pub fn positions(&self) -> impl Iterator<Item = (u32, u32)> + use<> {
         let x_start = self.x;
@@ -229,27 +146,7 @@ impl Rect {
         (y_start..y_end).flat_map(move |y| (x_start..x_end).map(move |x| (x, y)))
     }
 
-    /// Position `self` centered both horizontally and vertically inside `parent`.
-    ///
-    /// Returns a [`Rect`] with the same `width`/`height` as `self`, but with
-    /// `x`/`y` adjusted so the result is centered within `parent`. If `self`
-    /// is wider or taller than `parent` on either axis, the corresponding
-    /// dimension is clamped to `parent`'s extent on that axis (matching
-    /// [`Rect::centered`]'s clamp policy). Self's existing `x`/`y` are
-    /// ignored — only its dimensions matter.
-    ///
-    /// This is the inverse of [`Rect::centered`]: `centered` answers "give
-    /// me an inner rect of size W×H centered in me," whereas `center_in`
-    /// answers "position me centered inside parent."
-    ///
-    /// # Example
-    /// ```
-    /// use slt::Rect;
-    /// let dialog = Rect::new(0, 0, 40, 10);
-    /// let screen = Rect::new(0, 0, 120, 40);
-    /// let r = dialog.center_in(screen);
-    /// assert_eq!(r, Rect::new(40, 15, 40, 10));
-    /// ```
+    #[doc = " Position `self` centered both horizontally and vertically inside `parent`."]
     #[inline]
     #[must_use]
     pub const fn center_in(self, parent: Rect) -> Rect {
@@ -273,19 +170,7 @@ impl Rect {
         }
     }
 
-    /// Position `self` centered horizontally inside `parent`; preserve `self.y` and `self.height`.
-    ///
-    /// If `self.width` exceeds `parent.width`, the returned rect's width is
-    /// clamped to `parent.width` (matching [`Rect::centered`]).
-    ///
-    /// # Example
-    /// ```
-    /// use slt::Rect;
-    /// let banner = Rect::new(0, 5, 30, 3);
-    /// let screen = Rect::new(0, 0, 120, 40);
-    /// let r = banner.center_horizontally_in(screen);
-    /// assert_eq!(r, Rect::new(45, 5, 30, 3));
-    /// ```
+    #[doc = " Position `self` centered horizontally inside `parent`; preserve `self.y` and `self.height`."]
     #[inline]
     #[must_use]
     pub const fn center_horizontally_in(self, parent: Rect) -> Rect {
@@ -303,19 +188,7 @@ impl Rect {
         }
     }
 
-    /// Position `self` centered vertically inside `parent`; preserve `self.x` and `self.width`.
-    ///
-    /// If `self.height` exceeds `parent.height`, the returned rect's height
-    /// is clamped to `parent.height` (matching [`Rect::centered`]).
-    ///
-    /// # Example
-    /// ```
-    /// use slt::Rect;
-    /// let sidebar = Rect::new(2, 0, 20, 10);
-    /// let screen = Rect::new(0, 0, 120, 40);
-    /// let r = sidebar.center_vertically_in(screen);
-    /// assert_eq!(r, Rect::new(2, 15, 20, 10));
-    /// ```
+    #[doc = " Position `self` centered vertically inside `parent`; preserve `self.x` and `self.width`."]
     #[inline]
     #[must_use]
     pub const fn center_vertically_in(self, parent: Rect) -> Rect {
@@ -440,9 +313,9 @@ mod tests {
     #[test]
     fn test_contains_on_edge() {
         let r = Rect::new(5, 5, 10, 10);
-        assert!(r.contains(5, 5)); // top-left inclusive
-        assert!(!r.contains(15, 5)); // right exclusive
-        assert!(!r.contains(5, 15)); // bottom exclusive
+        assert!(r.contains(5, 5));
+        assert!(!r.contains(15, 5));
+        assert!(!r.contains(5, 15));
     }
 
     #[test]
@@ -496,10 +369,8 @@ mod tests {
 
     #[test]
     fn rect_area_no_overflow() {
-        // u32::MAX * u32::MAX would wrap to 0 without saturating_mul
         let r = Rect::new(0, 0, u32::MAX, u32::MAX);
         assert_eq!(r.area(), u32::MAX);
-        // Concrete case from issue #166: 65536 * 65536 wraps to 0 without fix
         let r2 = Rect::new(0, 0, 65536, 65536);
         assert_eq!(r2.area(), u32::MAX);
         assert_eq!(r2.area_u64(), 4_294_967_296);
@@ -552,7 +423,6 @@ mod tests {
 
     #[test]
     fn test_center_in_self_bigger_clamps() {
-        // self larger than parent on both axes -> clamp to parent extent.
         let oversize = Rect::new(0, 0, 200, 80);
         let screen = Rect::new(0, 0, 120, 40);
         assert_eq!(oversize.center_in(screen), Rect::new(0, 0, 120, 40));
@@ -560,16 +430,13 @@ mod tests {
 
     #[test]
     fn test_center_in_offset_parent() {
-        // Parent at (10, 5) with size 100 x 30; centering 40 x 10 ->
-        // x = 10 + (100 - 40) / 2 = 40, y = 5 + (30 - 10) / 2 = 15
-        let dialog = Rect::new(999, 999, 40, 10); // self.x/self.y ignored
+        let dialog = Rect::new(999, 999, 40, 10);
         let parent = Rect::new(10, 5, 100, 30);
         assert_eq!(dialog.center_in(parent), Rect::new(40, 15, 40, 10));
     }
 
     #[test]
     fn test_center_in_self_position_ignored() {
-        // self.x/self.y must NOT influence the result — only dimensions.
         let a = Rect::new(0, 0, 10, 4).center_in(Rect::new(0, 0, 20, 10));
         let b = Rect::new(99, 99, 10, 4).center_in(Rect::new(0, 0, 20, 10));
         assert_eq!(a, b);
@@ -589,7 +456,6 @@ mod tests {
     fn test_center_horizontally_in_clamps_width() {
         let wide = Rect::new(0, 4, 200, 3);
         let screen = Rect::new(0, 0, 120, 40);
-        // width clamped, x = 0 (saturating_sub(120, 120) = 0)
         assert_eq!(wide.center_horizontally_in(screen), Rect::new(0, 4, 120, 3));
     }
 

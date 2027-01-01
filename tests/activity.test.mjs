@@ -179,8 +179,6 @@ test('optional activity never makes a previously fitting transcript and exact re
     server.current.items[0].text+='x';server.flushView();
     assert.ok(Buffer.byteLength(JSON.stringify(packets.at(-1)))+1<=LIMIT.frame);
     assert.equal(packets.at(-1).data.revision,original+1);
-    // A valid previous 48 KiB page can carry long inherited identities. Their
-    // removal keys plus the new 374 KiB view no longer fit as a delta.
     const largeRows=Array.from({length:3},(_,i)=>{
       const source='s'.repeat(3900),id=String(i)+'i'.repeat(3899);
       return {key:source+'/'+id,sourceThreadId:source,itemId:id,messageId:null,kind:'assistant_message',

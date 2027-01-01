@@ -1,8 +1,3 @@
-//! Text-input family state — text input, validators, form fields and
-//! forms, textarea, and number input.
-//!
-//! Rendered by `context/widgets/text_input.rs`.
-
 use super::*;
 
 use crate::width::UnicodeSegmentation as _;
@@ -12,15 +7,12 @@ pub use code_editor::*;
 mod history;
 use history::{TextInputHistory, TextInputMeta, TextareaHistory, TextareaMeta};
 
-/// Locate the first complete grapheme boundary at or after an insertion edge.
 pub(crate) fn grapheme_cursor_after(text: &str, byte: usize) -> usize {
     text.grapheme_indices(true)
         .take_while(|(start, _)| *start < byte)
         .count()
 }
 
-/// Prepare an insertion without mutating text or undo state. The caret has
-/// downstream affinity when inserted text joins the following grapheme.
 pub(crate) fn prepare_text_insert(
     value: &str,
     byte: usize,
@@ -42,27 +34,6 @@ pub(crate) fn prepare_text_insert(
         return Some((result, byte + text.len()));
     }
     let max = max_length?;
-    // The longest prefix of `text`, cut at one of its own grapheme
-    // boundaries, whose *resulting* string fits `max` (issue #496).
-    //
-    // Inserted clusters can merge into the grapheme before the cursor (ZWJ
-    // emoji sequences, conjoining jamo, combining marks, CR+LF), and the cut
-    // end can merge into the grapheme after it, so the answer is not a fixed
-    // number of clusters past the remaining budget. Two facts keep the
-    // search exact and cheap:
-    //
-    // * `prefix(e) = graphemes(before + text[..e])` never decreases with `e`:
-    //   UAX #29 boundaries depend only on what precedes them (plus the next
-    //   scalar), so appending text never removes a boundary inside the
-    //   already-segmented part.
-    // * `prefix(e) <= total(e) <= prefix(e) + after_count`, and gluing `after`
-    //   on removes at most two boundaries (the junction, plus one inside
-    //   `after` when GB11 / GB9c look back across it; RI pairing keeps the
-    //   count). So no end with `prefix(e) > max + 2 - after_count` can fit,
-    //   and every end with `prefix(e) + after_count <= max` fits.
-    //
-    // Binary search the first bound, then walk down exactly; only the few
-    // ends between the two bounds need a full count.
     const MAX_JUNCTION_LOSS: usize = 2;
     let before = &value[..byte];
     let after = &value[byte..];
@@ -79,7 +50,6 @@ pub(crate) fn prepare_text_insert(
         joined.graphemes(true).count()
     };
     let ceiling = (max + MAX_JUNCTION_LOSS).checked_sub(after_count)?;
-    // `ends[..upper]` are the ends whose prefix count is within `ceiling`.
     let upper = ends.partition_point(|&end| prefix_count(end) <= ceiling);
     for &end in ends[..upper].iter().rev() {
         let candidate = build(&text[..end]);
@@ -123,8 +93,6 @@ mod insertion_regressions {
         .prop_map(|chars| chars.into_iter().collect())
     }
 
-    /// Exhaustive reference: the longest prefix of `inserted` (cut at one of
-    /// its own grapheme boundaries) whose *resulting* string fits `max`.
     fn reference(
         value: &str,
         cursor: usize,
@@ -157,10 +125,6 @@ mod insertion_regressions {
         );
     }
 
-    /// Issue #496: proptest shrink. The inserted ZWJ and emoji both merge
-    /// into the emoji before the cursor, and a truncated prefix ending in a
-    /// leading jamo joins the vowel jamo after the cursor, so the fitting
-    /// prefix lies further out than a fixed `budget + 2` cluster window.
     #[test]
     fn issue_496_zwj_and_jamo_joins_across_the_cursor() {
         check("aकककa👩ᅡ🇰कaᄀaᄀ", 6, "\u{200d}👩\raᆨकaaaᅡकaaᄀa", 24);
@@ -168,23 +132,18 @@ mod insertion_regressions {
 
     #[test]
     fn leading_jamo_at_cursor_joins_inserted_vowel() {
-        // value "ᄀ|x": inserting V after L forms one syllable.
         check("ᄀx", 1, "ᅡbcd", 3);
         check("ᄀx", 1, "ᅡᆨbcd", 3);
     }
 
     #[test]
     fn vowel_and_trailing_jamo_join_across_the_cursor() {
-        // "가" (L+V) before the cursor, T inserted: still one syllable.
         check("\u{1100}\u{1161}x", 1, "\u{11a8}yz", 2);
-        // V before the cursor, T + more inserted, limit hit right away.
         check("\u{1100}\u{1161}\u{1100}", 1, "\u{11a8}\u{1161}q", 3);
     }
 
     #[test]
     fn limit_hit_mid_syllable() {
-        // The cut must fall on a boundary of the inserted text while the
-        // resulting syllable count stays within the limit.
         check("ab", 1, "\u{1100}\u{1161}\u{11a8}\u{1100}\u{1161}", 3);
         check("ab", 1, "\u{1100}\u{1161}\u{11a8}\u{1100}\u{1161}", 4);
         check("a\u{1100}", 2, "\u{1161}\u{11a8}\u{1100}\u{1161}x", 2);
@@ -217,13 +176,8 @@ mod insertion_regressions {
     }
 }
 
-/// Issue #465: mouse-selection bookkeeping shared by `text_input` and
-/// `textarea` (press-drag state and a click counter for double / triple
-/// clicks).
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct PointerSelect {
-    /// A left-button press inside the widget started a drag selection that
-    /// has not been released yet.
     pub(crate) dragging: bool,
     clicks: u8,
     last_at: Option<crate::clock::Instant>,
@@ -231,8 +185,6 @@ pub(crate) struct PointerSelect {
 }
 
 impl PointerSelect {
-    /// Count a left press at `pos`: 1 for a single click, 2 for a double and
-    /// 3 for a triple click (same cell, each within the double-click window).
     pub(crate) fn register_click(&mut self, now: crate::clock::Instant, pos: (u32, u32)) -> u8 {
         let repeat = self.last_pos == Some(pos)
             && self
@@ -245,30 +197,16 @@ impl PointerSelect {
     }
 }
 
-/// Issue #465: selection, undo history and pointer state of a
-/// [`TextInputState`]. Private so the invariants stay inside the widget.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TextInputEditing {
-    /// Selection anchor (grapheme index). The selection spans
-    /// `anchor..cursor`, normalized.
     pub(crate) anchor: Option<usize>,
-    /// Undo / redo steps as delta records (#415).
     history: TextInputHistory,
-    /// The last edit was a typed character, so the next one joins its undo
-    /// step.
     pub(crate) last_typing: bool,
     pub(crate) pointer: PointerSelect,
-    /// `Ctrl+A` does *not* select all (opt-out flag; select-all is the
-    /// default).
     pub(crate) ctrl_a_disabled: bool,
-    /// Previous frame's rendered layout: `(cell, grapheme index)` for every
-    /// visible grapheme plus a trailing end entry, relative to the first text
-    /// cell. Used to map mouse positions to cursor positions.
     pub(crate) visual: Vec<(u32, usize)>,
 }
 
-/// Normalized grapheme range between an anchor and a cursor, or `None` when
-/// they coincide.
 pub(crate) fn normalized_range(anchor: usize, cursor: usize) -> Option<std::ops::Range<usize>> {
     match anchor.cmp(&cursor) {
         std::cmp::Ordering::Less => Some(anchor..cursor),
@@ -277,17 +215,12 @@ pub(crate) fn normalized_range(anchor: usize, cursor: usize) -> Option<std::ops:
     }
 }
 
-/// Byte offset of grapheme index `index` in `text` (the length when past the
-/// end).
 pub(crate) fn grapheme_byte(text: &str, index: usize) -> usize {
     text.grapheme_indices(true)
         .nth(index)
         .map_or(text.len(), |(byte, _)| byte)
 }
 
-/// Whether a grapheme counts as part of a word for word-wise movement and
-/// double-click selection: its base scalar is alphanumeric (so CJK
-/// ideographs and accented letters are word characters).
 pub(crate) fn cluster_is_word(cluster: &str) -> bool {
     cluster
         .chars()
@@ -295,8 +228,6 @@ pub(crate) fn cluster_is_word(cluster: &str) -> bool {
         .is_some_and(|c| c.is_alphanumeric() || c == '_')
 }
 
-/// Grapheme range of the word (or run of non-word, non-space graphemes, or
-/// run of spaces) containing grapheme `index`.
 pub(crate) fn word_range_at(text: &str, index: usize) -> std::ops::Range<usize> {
     let clusters: Vec<&str> = text.graphemes(true).collect();
     if clusters.is_empty() {
@@ -324,66 +255,29 @@ pub(crate) fn word_range_at(text: &str, index: usize) -> std::ops::Range<usize> 
     start..end
 }
 
-/// State for a single-line text input widget.
-///
-/// Pass a mutable reference to `Context::text_input` each frame. The widget
-/// handles all keyboard events when focused.
-///
-/// # Selection, clipboard and undo
-///
-/// While focused, `Shift` + `Left` / `Right` / `Home` / `End` (and
-/// `Shift+Ctrl`/`Shift+Alt` + arrows for whole words) extend a selection,
-/// `Ctrl+A` selects everything (opt out with
-/// [`ctrl_a_select_all(false)`](Self::ctrl_a_select_all)), and with mouse
-/// capture a press-drag selects a range, a double-click a word and a
-/// triple-click everything. Typing or pasting replaces the selection as one
-/// undo step, Backspace / Delete remove it, `Ctrl+C` copies it and `Ctrl+X`
-/// cuts it through [`Context::copy_to_clipboard`](crate::Context::copy_to_clipboard)
-/// (OSC 52). `Ctrl+Z` undoes and `Ctrl+Y` / `Ctrl+Shift+Z` redoes. Masked
-/// inputs never put their plaintext on the clipboard: `Ctrl+C` / `Ctrl+X`
-/// do not copy (cut still deletes). `Ctrl+C` without a selection is left to
-/// the app; note that the default `RunConfig` quits on `Ctrl+C` before the
-/// frame runs, so copying needs `RunConfig::handle_ctrl_c(false)`.
-///
-/// # Example
-///
-/// ```no_run
-/// use slt::widgets::TextInputState;
-///
-/// // Create state once, outside the frame closure, so typed text persists.
-/// let mut input = TextInputState::with_placeholder("Type here...");
-/// slt::run(|ui: &mut slt::Context| {
-///     ui.text_input(&mut input);
-///     // input.value holds the current text
-/// })?;
-/// # Ok::<_, std::io::Error>(())
-/// ```
+#[doc = " State for a single-line text input widget."]
 pub struct TextInputState {
-    /// The current input text.
+    #[doc = " The current input text."]
     pub value: String,
-    /// Cursor position as a grapheme-cluster index into `value`.
+    #[doc = " Cursor position as a grapheme-cluster index into `value`."]
     pub cursor: usize,
-    /// Placeholder text shown when `value` is empty.
+    #[doc = " Placeholder text shown when `value` is empty."]
     pub placeholder: String,
-    /// Maximum grapheme-cluster count. Input is rejected beyond this limit.
+    #[doc = " Maximum grapheme-cluster count. Input is rejected beyond this limit."]
     pub max_length: Option<usize>,
-    /// The most recent validation error message, if any.
+    #[doc = " The most recent validation error message, if any."]
     pub validation_error: Option<String>,
-    /// When `true`, input is displayed as `•` characters (for passwords).
+    #[doc = " When `true`, input is displayed as `•` characters (for passwords)."]
     pub masked: bool,
-    /// Autocomplete candidates shown below the input.
+    #[doc = " Autocomplete candidates shown below the input."]
     pub suggestions: Vec<String>,
-    /// Highlighted index within the currently shown suggestions.
+    #[doc = " Highlighted index within the currently shown suggestions."]
     pub suggestion_index: usize,
-    /// Whether the suggestions popup should be rendered.
+    #[doc = " Whether the suggestions popup should be rendered."]
     pub show_suggestions: bool,
-    /// Multiple validators that produce their own error messages.
     validators: Vec<TextInputValidator>,
-    /// All current validation errors from all validators.
     validation_errors: Vec<String>,
-    /// Issue #454: process-unique focus identity (fresh on `Clone`).
     focus_key: u64,
-    /// Issue #465: selection, undo history and pointer state.
     pub(crate) editing: TextInputEditing,
 }
 
@@ -408,18 +302,6 @@ impl std::fmt::Debug for TextInputState {
 }
 
 impl Clone for TextInputState {
-    /// # Clone behavior
-    ///
-    /// `validators` registered via [`TextInputState::add_validator`] are **not**
-    /// cloned because closures are not `Clone`. `validation_errors` is preserved
-    /// in the clone, but it becomes stale — calling
-    /// [`TextInputState::run_validators`] on the clone will clear errors without
-    /// re-running any validation.
-    ///
-    /// Re-register validators on the clone before calling `run_validators()`.
-    ///
-    /// The clone gets its own [`focus_key`](TextInputState::focus_key), so
-    /// rendering both copies yields two independent focus slots.
     fn clone(&self) -> Self {
         Self {
             value: self.value.clone(),
@@ -443,7 +325,7 @@ impl Clone for TextInputState {
 }
 
 impl TextInputState {
-    /// Create an empty text input state.
+    #[doc = " Create an empty text input state."]
     pub fn new() -> Self {
         Self {
             value: String::new(),
@@ -462,18 +344,12 @@ impl TextInputState {
         }
     }
 
-    /// Stable focus identity of this input (issue #454).
-    ///
-    /// [`Context::text_input`](crate::Context::text_input) registers its focus
-    /// slot under this key, so focus stays on this input when other
-    /// focusables are inserted or removed before it. Each state (including a
-    /// [`Clone`]) has its own key. Compare with
-    /// [`Context::focused_key`](crate::Context::focused_key).
+    #[doc = " Stable focus identity of this input (issue #454)."]
     pub fn focus_key(&self) -> u64 {
         self.focus_key
     }
 
-    /// Create a text input with placeholder text shown when the value is empty.
+    #[doc = " Create a text input with placeholder text shown when the value is empty."]
     pub fn with_placeholder(p: impl Into<String>) -> Self {
         Self {
             placeholder: p.into(),
@@ -481,69 +357,28 @@ impl TextInputState {
         }
     }
 
-    /// Set the maximum allowed grapheme-cluster count.
+    #[doc = " Set the maximum allowed grapheme-cluster count."]
     #[must_use]
     pub fn max_length(mut self, len: usize) -> Self {
         self.max_length = Some(len);
         self
     }
 
-    /// Create an empty masked input for passwords: shorthand for
-    /// `TextInputState::new().masked(true)`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::{TestBackend, widgets::TextInputState};
-    ///
-    /// let mut pw = TextInputState::password();
-    /// pw.set_value("hunter2");
-    /// let mut tb = TestBackend::new(20, 3);
-    /// tb.render(|ui| {
-    ///     let _ = ui.text_input(&mut pw);
-    /// });
-    /// tb.assert_contains("•••••••");
-    /// tb.assert_not_contains("hunter2");
-    /// ```
+    #[doc = " Create an empty masked input for passwords: shorthand for"]
+    #[doc = " `TextInputState::new().masked(true)`."]
     pub fn password() -> Self {
         Self::new().masked(true)
     }
 
-    /// Builder: display the value as `•` glyphs (`true`) or as plain text.
-    ///
-    /// Sets the public [`masked`](TextInputState::masked) field.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TextInputState;
-    ///
-    /// let pin = TextInputState::with_placeholder("PIN").masked(true);
-    /// assert!(pin.masked);
-    /// ```
+    #[doc = " Builder: display the value as `•` glyphs (`true`) or as plain text."]
     #[must_use]
     pub fn masked(mut self, on: bool) -> Self {
         self.masked = on;
         self
     }
 
-    /// Clear the input: empties the value, moves the cursor to the start and
-    /// resets validation errors and the suggestion popup.
-    ///
-    /// Registered validators and the placeholder are kept. Use it after a
-    /// submit, e.g. in a chat or todo input.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TextInputState;
-    ///
-    /// let mut todo = TextInputState::new();
-    /// todo.set_value("buy milk");
-    /// todo.clear();
-    /// assert_eq!(todo.value, "");
-    /// assert_eq!(todo.cursor, 0);
-    /// ```
+    #[doc = " Clear the input: empties the value, moves the cursor to the start and"]
+    #[doc = " resets validation errors and the suggestion popup."]
     pub fn clear(&mut self) {
         self.value.clear();
         self.cursor = 0;
@@ -554,25 +389,7 @@ impl TextInputState {
         self.show_suggestions = false;
     }
 
-    /// Replace the value and move the cursor to its end.
-    ///
-    /// The text is truncated to [`max_length`](TextInputState::max_length)
-    /// grapheme clusters when a limit is set. Line breaks are not allowed in
-    /// a single-line input: `\r` and `\n` are replaced with spaces.
-    /// Validation state is left untouched; call
-    /// [`run_validators`](Self::run_validators) if the new value should be
-    /// re-checked.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TextInputState;
-    ///
-    /// let mut code = TextInputState::new().max_length(4);
-    /// code.set_value("123456");
-    /// assert_eq!(code.value, "1234");
-    /// assert_eq!(code.cursor, 4);
-    /// ```
+    #[doc = " Replace the value and move the cursor to its end."]
     pub fn set_value(&mut self, value: impl Into<String>) {
         let mut value: String = value.into();
         if value.contains(['\r', '\n']) {
@@ -588,40 +405,24 @@ impl TextInputState {
         self.reset_editing();
     }
 
-    /// Programmatic replacement starts a fresh editing session: no selection
-    /// and no undo history (matching `TextareaState::set_value`).
     fn reset_editing(&mut self) {
         self.editing.anchor = None;
         self.editing.history.clear();
         self.editing.last_typing = false;
     }
 
-    // ── selection (issue #465) ─────────────────────────────────────────
-
-    /// The selected range as grapheme-cluster indices into
-    /// [`value`](Self::value), normalized so `start <= end`. `None` when
-    /// nothing is selected.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TextInputState;
-    ///
-    /// let mut s = TextInputState::new();
-    /// s.set_value("hello world");
-    /// s.set_selection(6, 11);
-    /// assert_eq!(s.selection(), Some(6..11));
-    /// assert_eq!(s.selected_text(), Some("world"));
-    /// ```
+    #[doc = " The selected range as grapheme-cluster indices into"]
+    #[doc = " [`value`](Self::value), normalized so `start <= end`. `None` when"]
+    #[doc = " nothing is selected."]
     pub fn selection(&self) -> Option<std::ops::Range<usize>> {
         let len = self.value.graphemes(true).count();
         let anchor = self.editing.anchor?.min(len);
         normalized_range(anchor, self.cursor.min(len))
     }
 
-    /// The selected text, or `None` when nothing is selected. For a
-    /// [`masked`](Self::masked) input this is still the plaintext; the widget
-    /// itself never copies it to the clipboard.
+    #[doc = " The selected text, or `None` when nothing is selected. For a"]
+    #[doc = " [`masked`](Self::masked) input this is still the plaintext; the widget"]
+    #[doc = " itself never copies it to the clipboard."]
     pub fn selected_text(&self) -> Option<&str> {
         let range = self.selection()?;
         let start = grapheme_byte(&self.value, range.start);
@@ -629,16 +430,16 @@ impl TextInputState {
         Some(&self.value[start..end])
     }
 
-    /// Select the whole value (cursor at the end).
+    #[doc = " Select the whole value (cursor at the end)."]
     pub fn select_all(&mut self) {
         let len = self.value.graphemes(true).count();
         self.editing.anchor = Some(0);
         self.cursor = len;
     }
 
-    /// Select from `anchor` to `cursor` (grapheme indices, clamped to the
-    /// value). The cursor ends at `cursor`; `anchor == cursor` clears the
-    /// selection.
+    #[doc = " Select from `anchor` to `cursor` (grapheme indices, clamped to the"]
+    #[doc = " value). The cursor ends at `cursor`; `anchor == cursor` clears the"]
+    #[doc = " selection."]
     pub fn set_selection(&mut self, anchor: usize, cursor: usize) {
         let len = self.value.graphemes(true).count();
         let (anchor, cursor) = (anchor.min(len), cursor.min(len));
@@ -646,13 +447,13 @@ impl TextInputState {
         self.cursor = cursor;
     }
 
-    /// Drop the selection, keeping the cursor where it is.
+    #[doc = " Drop the selection, keeping the cursor where it is."]
     pub fn clear_selection(&mut self) {
         self.editing.anchor = None;
     }
 
-    /// Builder: whether `Ctrl+A` selects all text while focused (default
-    /// `true`). Set `false` to leave `Ctrl+A` to app shortcuts.
+    #[doc = " Builder: whether `Ctrl+A` selects all text while focused (default"]
+    #[doc = " `true`). Set `false` to leave `Ctrl+A` to app shortcuts."]
     #[must_use]
     pub fn ctrl_a_select_all(mut self, on: bool) -> Self {
         self.editing.ctrl_a_disabled = !on;
@@ -662,8 +463,6 @@ impl TextInputState {
     pub(crate) fn ctrl_a_selects_all(&self) -> bool {
         !self.editing.ctrl_a_disabled
     }
-
-    // ── editing primitives used by `Context::text_input` ───────────────
 
     fn history_meta(&self) -> TextInputMeta {
         TextInputMeta {
@@ -678,11 +477,6 @@ impl TextInputState {
         self.editing.last_typing = false;
     }
 
-    /// Record the current state as an undo step (dropping the redo branch).
-    ///
-    /// Issue #415: steps are stored as edit records against one shared copy
-    /// of the value, capped at `DEFAULT_TEXTAREA_HISTORY_MAX` steps and
-    /// `DEFAULT_HISTORY_MAX_BYTES` of records.
     pub(crate) fn push_undo(&mut self) {
         let meta = self.history_meta();
         self.editing.history.push(
@@ -693,7 +487,6 @@ impl TextInputState {
         );
     }
 
-    /// Undo the last edit. Returns `true` when something changed.
     pub(crate) fn undo(&mut self) -> bool {
         let live = self.history_meta();
         let Some(meta) = self.editing.history.undo(&mut self.value, live) else {
@@ -703,7 +496,6 @@ impl TextInputState {
         true
     }
 
-    /// Redo the last undone edit. Returns `true` when something changed.
     pub(crate) fn redo(&mut self) -> bool {
         let live = self.history_meta();
         let Some(meta) = self.editing.history.redo(&mut self.value, live) else {
@@ -713,8 +505,6 @@ impl TextInputState {
         true
     }
 
-    /// Move the cursor to `target`, extending the selection when `extend`,
-    /// otherwise dropping it.
     pub(crate) fn move_cursor(&mut self, target: usize, extend: bool) {
         if extend {
             self.editing.anchor.get_or_insert(self.cursor);
@@ -725,12 +515,8 @@ impl TextInputState {
         self.editing.last_typing = false;
     }
 
-    /// Delete the selection as one undo step. Returns `false` (and does
-    /// nothing) when nothing is selected.
     pub(crate) fn delete_selection(&mut self) -> bool {
         let Some(range) = self.selection() else {
-            // An empty `anchor == cursor` selection must not turn into a
-            // real one once the delete moves the cursor.
             self.editing.anchor = None;
             return false;
         };
@@ -744,14 +530,10 @@ impl TextInputState {
         true
     }
 
-    /// Insert `text` at the cursor, replacing the selection (one undo step
-    /// for delete + insert). Consecutive typed characters (`typing`) share
-    /// an undo step. Returns `true` when the value changed.
     pub(crate) fn insert_text(&mut self, text: &str) -> bool {
         self.insert_text_as(text, false)
     }
 
-    /// Typed-character form of [`insert_text`](Self::insert_text).
     pub(crate) fn type_text(&mut self, text: &str) -> bool {
         self.insert_text_as(text, true)
     }
@@ -778,8 +560,6 @@ impl TextInputState {
             self.editing.last_typing = typing;
             return true;
         }
-        // An empty `anchor == cursor` selection (a plain click, or a drag or
-        // Shift+arrow back to its start) must not grow over the inserted text.
         self.editing.anchor = None;
         let byte = grapheme_byte(&self.value, self.cursor);
         let Some((value, caret)) = prepare_text_insert(&self.value, byte, text, self.max_length)
@@ -795,7 +575,6 @@ impl TextInputState {
         true
     }
 
-    /// Backspace: delete the selection, or the grapheme before the cursor.
     pub(crate) fn delete_backward(&mut self) -> bool {
         if self.delete_selection() {
             return true;
@@ -812,7 +591,6 @@ impl TextInputState {
         true
     }
 
-    /// Delete: delete the selection, or the grapheme after the cursor.
     pub(crate) fn delete_forward(&mut self) -> bool {
         if self.delete_selection() {
             return true;
@@ -829,34 +607,14 @@ impl TextInputState {
         true
     }
 
-    /// Run `validator` against the current value once, now, and store the
-    /// result in [`validation_error`](TextInputState::validation_error)
-    /// (`None` on success).
-    ///
-    /// For validators that should run again on demand, register them with
-    /// [`add_validator`](Self::add_validator) and call
-    /// [`run_validators`](Self::run_validators). Inside a form, attach them
-    /// with [`FormField::validate`], which `form_field` runs automatically.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TextInputState;
-    ///
-    /// let mut email = TextInputState::new();
-    /// email.set_value("nobody");
-    /// email.validate_now(|v| if v.contains('@') { Ok(()) } else { Err("invalid".into()) });
-    /// assert_eq!(email.validation_error.as_deref(), Some("invalid"));
-    /// ```
+    #[doc = " Run `validator` against the current value once, now, and store the"]
+    #[doc = " result in [`validation_error`](TextInputState::validation_error)"]
+    #[doc = " (`None` on success)."]
     pub fn validate_now(&mut self, validator: impl Fn(&str) -> Result<(), String>) {
         self.validation_error = validator(&self.value).err();
     }
 
-    /// Deprecated name of [`validate_now`](Self::validate_now).
-    ///
-    /// On [`FormField`], `validate` *attaches* a validator that runs later;
-    /// here it ran immediately, so code copied between the two silently
-    /// changed meaning. The immediate form is now spelled `validate_now`.
+    #[doc = " Deprecated name of [`validate_now`](Self::validate_now)."]
     #[deprecated(
         since = "0.26.0",
         note = "renamed to `validate_now`; `FormField::validate` attaches a validator instead of running it"
@@ -865,29 +623,12 @@ impl TextInputState {
         self.validate_now(validator);
     }
 
-    /// Add a validator function that produces its own error message.
-    ///
-    /// Multiple validators can be added. Call [`run_validators`](Self::run_validators)
-    /// to execute all validators and collect their errors.
-    ///
-    /// # Note on cloning
-    ///
-    /// Validators are **not** preserved across [`Clone`] because closures are
-    /// not `Clone`. Re-register after cloning the state.
+    #[doc = " Add a validator function that produces its own error message."]
     pub fn add_validator(&mut self, f: impl Fn(&str) -> Result<(), String> + 'static) {
         self.validators.push(Box::new(f));
     }
 
-    /// Run all registered validators and collect their error messages.
-    ///
-    /// Updates `validation_errors` with all errors from all validators.
-    /// Also updates `validation_error` to the first error for backward compatibility.
-    ///
-    /// # Note on cloning
-    ///
-    /// Validators do not survive [`Clone`]. Calling this on a cloned state with
-    /// no re-registered validators clears `validation_errors` without re-running
-    /// any check. Re-register validators on the clone first.
+    #[doc = " Run all registered validators and collect their error messages."]
     pub fn run_validators(&mut self) {
         self.validation_errors.clear();
         for validator in &self.validators {
@@ -898,19 +639,19 @@ impl TextInputState {
         self.validation_error = self.validation_errors.first().cloned();
     }
 
-    /// Get all current validation errors from all validators.
+    #[doc = " Get all current validation errors from all validators."]
     pub fn errors(&self) -> &[String] {
         &self.validation_errors
     }
 
-    /// Set autocomplete suggestions and reset popup state.
+    #[doc = " Set autocomplete suggestions and reset popup state."]
     pub fn set_suggestions(&mut self, suggestions: Vec<String>) {
         self.suggestions = suggestions;
         self.suggestion_index = 0;
         self.show_suggestions = !self.suggestions.is_empty();
     }
 
-    /// Return suggestions that start with the current input (case-insensitive).
+    #[doc = " Return suggestions that start with the current input (case-insensitive)."]
     pub fn matched_suggestions(&self) -> Vec<&str> {
         if self.value.is_empty() {
             return Vec::new();
@@ -930,41 +671,17 @@ impl Default for TextInputState {
     }
 }
 
-/// A boxed, state-capturing field validator.
-///
-/// Unlike the deprecated [`FormValidator`] function pointer, a `Validator`
-/// wraps a closure, so it can capture surrounding state — a compiled matcher,
-/// a min/max pulled from config, or a sibling field's value. Built-in
-/// constructors live in the [`validators`] module.
-///
-/// You rarely construct one directly: [`FormField::validate`] accepts a closure
-/// and boxes it for you. Use [`Validator::new`] when you need to build a
-/// `Validator` value yourself.
-///
-/// # Example
-///
-/// ```no_run
-/// # use slt::widgets::Validator;
-/// let min = 3usize; // captured state — impossible with a fn pointer
-/// let v = Validator::new(move |s: &str| {
-///     if s.len() >= min { Ok(()) } else { Err(format!("min {min} chars")) }
-/// });
-/// assert!(v.run("hello").is_ok());
-/// assert!(v.run("hi").is_err());
-/// ```
+#[doc = " A boxed, state-capturing field validator."]
 pub struct Validator(TextInputValidator);
 
 impl Validator {
-    /// Wrap a closure as a [`Validator`].
-    ///
-    /// The closure may capture state (it is `Box<dyn Fn>`, not a function
-    /// pointer).
+    #[doc = " Wrap a closure as a [`Validator`]."]
     pub fn new(f: impl Fn(&str) -> Result<(), String> + 'static) -> Self {
         Self(Box::new(f))
     }
 
-    /// Run the validator against `value`, returning its `Err` message on
-    /// failure.
+    #[doc = " Run the validator against `value`, returning its `Err` message on"]
+    #[doc = " failure."]
     pub fn run(&self, value: &str) -> Result<(), String> {
         (self.0)(value)
     }
@@ -976,11 +693,7 @@ impl std::fmt::Debug for Validator {
     }
 }
 
-/// One in-flight asynchronous field validation.
-///
-/// Created by [`FormField::validate_async`] and polled each frame by
-/// [`Context::form_field`](crate::Context::form_field) (or directly via
-/// [`FormField::poll_async`]). Gated behind the `async` feature.
+#[doc = " One in-flight asynchronous field validation."]
 #[cfg(feature = "async")]
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
 pub struct AsyncValidation {
@@ -1002,80 +715,41 @@ impl Drop for AsyncValidation {
     }
 }
 
-/// When [`Context::form_field`](crate::Context::form_field) runs a field's
-/// validators.
-///
-/// Defaults to [`OnBlur`](ValidateTrigger::OnBlur), matching the behavior of
-/// `huh` and `bubbles/textinput`.
-///
-/// # Example
-///
-/// ```no_run
-/// # use slt::widgets::{FormField, ValidateTrigger, validators};
-/// let field = FormField::new("Email")
-///     .validate(validators::email())
-///     .on_change(); // validate as the user types
-/// assert_eq!(field.trigger, ValidateTrigger::OnChange);
-/// ```
+#[doc = " When [`Context::form_field`](crate::Context::form_field) runs a field's"]
+#[doc = " validators."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ValidateTrigger {
-    /// Validate on every value change (each keystroke).
+    #[doc = " Validate on every value change (each keystroke)."]
     OnChange,
-    /// Validate when the field loses focus. The default.
+    #[doc = " Validate when the field loses focus. The default."]
     #[default]
     OnBlur,
-    /// Never auto-validate; the app calls
-    /// [`FormState::validate_all`] or [`FormField::run_validators`] manually.
+    #[doc = " Never auto-validate; the app calls"]
+    #[doc = " [`FormState::validate_all`] or [`FormField::run_validators`] manually."]
     Manual,
 }
 
-/// A single form field with a label, an input, and its own validators.
-///
-/// Attach validators with the chainable [`validate`](Self::validate) builder
-/// (multiple allowed); choose when they run with [`on_change`](Self::on_change)
-/// / [`on_blur`](Self::on_blur). [`Context::form_field`](crate::Context::form_field)
-/// runs them automatically per [`trigger`](Self::trigger).
-///
-/// # Example
-///
-/// ```no_run
-/// # use slt::widgets::{FormField, validators};
-/// let field = FormField::new("Email")
-///     .placeholder("you@example.com")
-///     .validate(validators::required("required"))
-///     .validate(validators::email());
-/// # let _ = field;
-/// ```
+#[doc = " A single form field with a label, an input, and its own validators."]
 #[derive(Debug, Default)]
 pub struct FormField {
-    /// Field label shown above the input.
+    #[doc = " Field label shown above the input."]
     pub label: String,
-    /// Text input state for this field.
+    #[doc = " Text input state for this field."]
     pub input: TextInputState,
-    /// Validation error shown below the input when present.
+    #[doc = " Validation error shown below the input when present."]
     pub error: Option<String>,
-    /// When the field's validators run. Defaults to
-    /// [`ValidateTrigger::OnBlur`].
+    #[doc = " When the field's validators run. Defaults to"]
+    #[doc = " [`ValidateTrigger::OnBlur`]."]
     pub trigger: ValidateTrigger,
-    /// Stable lookup key for [`FormState::get`]; defaults to the label.
     key: Option<String>,
-    /// This field's validators. Mutate via [`validate`](Self::validate); run
-    /// via [`run_validators`](Self::run_validators).
     validators: Vec<Validator>,
-    /// Whether the field's input held keyboard focus on the previous frame.
-    ///
-    /// [`Context::form_field`](crate::Context::form_field) tracks this field's
-    /// focused-to-unfocused edge for [`ValidateTrigger::OnBlur`], even when
-    /// surrounding positional focus slots change between frames.
     was_focused: bool,
-    /// One in-flight async validation, if any. Polled each frame by
-    /// [`Context::form_field`](crate::Context::form_field).
     #[cfg(feature = "async")]
     pending: Option<AsyncValidation>,
 }
 
 impl FormField {
-    /// Create a new form field with the given label.
+    #[doc = " Create a new form field with the given label."]
     pub fn new(label: impl Into<String>) -> Self {
         Self {
             label: label.into(),
@@ -1090,129 +764,79 @@ impl FormField {
         }
     }
 
-    /// Set placeholder text for this field's input.
+    #[doc = " Set placeholder text for this field's input."]
     #[must_use]
     pub fn placeholder(mut self, p: impl Into<String>) -> Self {
         self.input.placeholder = p.into();
         self
     }
 
-    /// Builder: mask this field's input as `•` glyphs (passwords, PINs).
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::{TestBackend, widgets::FormField};
-    ///
-    /// let mut field = FormField::new("Password").masked(true);
-    /// field.input.set_value("s3cret");
-    /// let mut tb = TestBackend::new(30, 6);
-    /// tb.render(|ui| {
-    ///     ui.form_field(&mut field);
-    /// });
-    /// tb.assert_contains("••••••");
-    /// tb.assert_not_contains("s3cret");
-    /// ```
+    #[doc = " Builder: mask this field's input as `•` glyphs (passwords, PINs)."]
     #[must_use]
     pub fn masked(mut self, on: bool) -> Self {
         self.input.masked = on;
         self
     }
 
-    /// Builder: shorthand for [`masked(true)`](Self::masked).
+    #[doc = " Builder: shorthand for [`masked(true)`](Self::masked)."]
     #[must_use]
     pub fn password(self) -> Self {
         self.masked(true)
     }
 
-    /// Builder: set the key [`FormState::get`] and
-    /// [`FormState::field_mut`] look this field up by. Defaults to the
-    /// label, so set it when labels are translated or may change.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::{FormField, FormState};
-    ///
-    /// let form = FormState::new().field(FormField::new("Courriel").key("email"));
-    /// assert_eq!(form.get("email"), Some(""));
-    /// ```
+    #[doc = " Builder: set the key [`FormState::get`] and"]
+    #[doc = " [`FormState::field_mut`] look this field up by. Defaults to the"]
+    #[doc = " label, so set it when labels are translated or may change."]
     #[must_use]
     pub fn key(mut self, key: impl Into<String>) -> Self {
         self.key = Some(key.into());
         self
     }
 
-    /// The key this field is looked up by: the one set with
-    /// [`key`](Self::key), or the label.
+    #[doc = " The key this field is looked up by: the one set with"]
+    #[doc = " [`key`](Self::key), or the label."]
     pub fn lookup_key(&self) -> &str {
         self.key.as_deref().unwrap_or(&self.label)
     }
 
-    /// Attach a validator closure (chainable; call multiple times to stack
-    /// validators — the first failure becomes the field error).
-    ///
-    /// The closure may capture state, unlike the deprecated positional
-    /// [`FormValidator`]. Built-ins live in
-    /// [`validators`].
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::widgets::{FormField, validators};
-    /// let field = FormField::new("Name")
-    ///     .validate(validators::required("required"))
-    ///     .validate(validators::max_len(50, "too long"));
-    /// # let _ = field;
-    /// ```
+    #[doc = " Attach a validator closure (chainable; call multiple times to stack"]
+    #[doc = " validators — the first failure becomes the field error)."]
     #[must_use]
     pub fn validate(mut self, f: impl Fn(&str) -> Result<(), String> + 'static) -> Self {
         self.validators.push(Validator::new(f));
         self
     }
 
-    /// Run this field's validators on every change (each keystroke).
+    #[doc = " Run this field's validators on every change (each keystroke)."]
     #[must_use]
     pub fn on_change(mut self) -> Self {
         self.trigger = ValidateTrigger::OnChange;
         self
     }
 
-    /// Run this field's validators when it loses focus (the default).
+    #[doc = " Run this field's validators when it loses focus (the default)."]
     #[must_use]
     pub fn on_blur(mut self) -> Self {
         self.trigger = ValidateTrigger::OnBlur;
         self
     }
 
-    /// Disable automatic validation; the app must call
-    /// [`run_validators`](Self::run_validators) or
-    /// [`FormState::validate_all`] explicitly.
+    #[doc = " Disable automatic validation; the app must call"]
+    #[doc = " [`run_validators`](Self::run_validators) or"]
+    #[doc = " [`FormState::validate_all`] explicitly."]
     #[must_use]
     pub fn manual(mut self) -> Self {
         self.trigger = ValidateTrigger::Manual;
         self
     }
 
-    /// Number of validators attached to this field.
+    #[doc = " Number of validators attached to this field."]
     pub fn validator_count(&self) -> usize {
         self.validators.len()
     }
 
-    /// Run this field's validators now, setting [`error`](Self::error) to the
-    /// first failure (or clearing it on success).
-    ///
-    /// Returns `true` when the field is valid.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::widgets::{FormField, validators};
-    /// let mut field = FormField::new("Name").validate(validators::required("required"));
-    /// assert!(!field.run_validators()); // empty -> error
-    /// field.input.value = "Jane".into();
-    /// assert!(field.run_validators()); // non-empty -> ok
-    /// ```
+    #[doc = " Run this field's validators now, setting [`error`](Self::error) to the"]
+    #[doc = " first failure (or clearing it on success)."]
     pub fn run_validators(&mut self) -> bool {
         self.error = self
             .validators
@@ -1221,40 +845,14 @@ impl FormField {
         self.error.is_none()
     }
 
-    /// Update the tracked focus edge and report whether the field *just* lost
-    /// focus this frame (a focused → unfocused transition).
-    ///
-    /// Called by [`Context::form_field`](crate::Context::form_field) each frame
-    /// with the input's current focus state. Kept crate-internal: blur
-    /// detection is an implementation detail of the form-field trigger plumbing.
     pub(crate) fn observe_focus(&mut self, focused: bool) -> bool {
         let lost = self.was_focused && !focused;
         self.was_focused = focused;
         lost
     }
 
-    /// Spawn an asynchronous validation of the current value, replacing any
-    /// previously pending check.
-    ///
-    /// The future runs on the ambient tokio runtime; its `Result` is surfaced
-    /// as [`error`](Self::error) once [`poll_async`](Self::poll_async) (called
-    /// each frame by [`Context::form_field`](crate::Context::form_field)) sees
-    /// it complete.
-    ///
-    /// Requires the `async` feature.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # #[cfg(feature = "async")]
-    /// # async fn ex(field: &mut slt::widgets::FormField) {
-    /// let value = field.input.value.clone();
-    /// field.validate_async(async move {
-    ///     // e.g. hit a "username taken?" endpoint
-    ///     if value == "taken" { Err("already taken".into()) } else { Ok(()) }
-    /// });
-    /// # }
-    /// ```
+    #[doc = " Spawn an asynchronous validation of the current value, replacing any"]
+    #[doc = " previously pending check."]
     #[cfg(feature = "async")]
     #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
     pub fn validate_async<F>(&mut self, future: F)
@@ -1269,22 +867,14 @@ impl FormField {
         self.pending = Some(AsyncValidation { rx, join });
     }
 
-    /// Whether an async validation is currently in flight.
-    ///
-    /// Requires the `async` feature.
+    #[doc = " Whether an async validation is currently in flight."]
     #[cfg(feature = "async")]
     #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
     pub fn is_validating(&self) -> bool {
         self.pending.is_some()
     }
 
-    /// Poll the in-flight async validation (if any) without blocking.
-    ///
-    /// When the future has resolved, its result is written to
-    /// [`error`](Self::error) and the pending slot is cleared. Returns `true`
-    /// when a result was just applied this call.
-    ///
-    /// Requires the `async` feature.
+    #[doc = " Poll the in-flight async validation (if any) without blocking."]
     #[cfg(feature = "async")]
     #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
     pub fn poll_async(&mut self) -> bool {
@@ -1300,8 +890,6 @@ impl FormField {
             }
             Err(TryRecvError::Empty) => false,
             Err(TryRecvError::Closed) => {
-                // Sender dropped without sending — treat as resolved (no error
-                // to surface) and clear the stuck pending slot.
                 self.pending = None;
                 true
             }
@@ -1309,18 +897,18 @@ impl FormField {
     }
 }
 
-/// State for a form with multiple fields.
+#[doc = " State for a form with multiple fields."]
 #[derive(Debug)]
 pub struct FormState {
-    /// Ordered list of form fields.
+    #[doc = " Ordered list of form fields."]
     pub fields: Vec<FormField>,
-    /// Whether the form has been successfully submitted.
+    #[doc = " Whether the form has been successfully submitted."]
     pub submitted: bool,
     cross_field_errors: std::collections::HashMap<usize, String>,
 }
 
 impl FormState {
-    /// Create an empty form state.
+    #[doc = " Create an empty form state."]
     pub fn new() -> Self {
         Self {
             fields: Vec::new(),
@@ -1329,42 +917,19 @@ impl FormState {
         }
     }
 
-    /// Add a field and return the updated form for chaining.
+    #[doc = " Add a field and return the updated form for chaining."]
     #[must_use]
     pub fn field(mut self, field: FormField) -> Self {
         self.fields.push(field);
         self
     }
 
-    /// Whether the form is currently valid — no field holds an error.
-    ///
-    /// Reflects the last run of each field's validators (auto-triggered by
-    /// [`Context::form_field`](crate::Context::form_field) or run explicitly via
-    /// [`validate_all`](Self::validate_all)). It does not re-run validation.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::widgets::{FormField, FormState, validators};
-    /// let mut form = FormState::new().field(FormField::new("Name").validate(validators::required("required")));
-    /// assert!(form.is_valid()); // no validation run yet
-    /// form.validate_all();
-    /// assert!(!form.is_valid()); // empty Name failed
-    /// ```
+    #[doc = " Whether the form is currently valid — no field holds an error."]
     pub fn is_valid(&self) -> bool {
         self.fields.iter().all(|f| f.error.is_none())
     }
 
-    /// Collect every current field error as `(field_index, message)` pairs.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::widgets::{FormField, FormState, validators};
-    /// let mut form = FormState::new().field(FormField::new("Name").validate(validators::required("required")));
-    /// form.validate_all();
-    /// assert_eq!(form.errors(), vec![(0, "required")]);
-    /// ```
+    #[doc = " Collect every current field error as `(field_index, message)` pairs."]
     pub fn errors(&self) -> Vec<(usize, &str)> {
         self.fields
             .iter()
@@ -1373,21 +938,7 @@ impl FormState {
             .collect()
     }
 
-    /// Run every field's own validators, returning `true` when all pass.
-    ///
-    /// This replaced the positional `validate(&[FormValidator])` (removed in
-    /// 0.26) — validators are co-located with their
-    /// fields, so there is no index slice to misalign.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::widgets::{FormField, FormState, validators};
-    /// let mut form = FormState::new()
-    ///     .field(FormField::new("Email").validate(validators::email()));
-    /// let ok = form.validate_all();
-    /// # let _ = ok;
-    /// ```
+    #[doc = " Run every field's own validators, returning `true` when all pass."]
     pub fn validate_all(&mut self) -> bool {
         let mut ok = true;
         for field in &mut self.fields {
@@ -1396,29 +947,7 @@ impl FormState {
         ok
     }
 
-    /// Apply cross-field validation rules.
-    ///
-    /// The closure receives the whole form and returns `(field_index, message)`
-    /// pairs; each pair sets that field's [`error`](FormField::error). Returns
-    /// `true` when the closure reports no errors. Useful for rules like
-    /// "confirm password must match password".
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # use slt::widgets::{FormField, FormState};
-    /// let mut form = FormState::new()
-    ///     .field(FormField::new("Password"))
-    ///     .field(FormField::new("Confirm"));
-    /// let ok = form.validate_with(|f| {
-    ///     if f.value(0) != f.value(1) {
-    ///         vec![(1, "passwords must match".to_string())]
-    ///     } else {
-    ///         vec![]
-    ///     }
-    /// });
-    /// # let _ = ok;
-    /// ```
+    #[doc = " Apply cross-field validation rules."]
     pub fn validate_with(&mut self, f: impl Fn(&FormState) -> Vec<(usize, String)>) -> bool {
         for (index, message) in self.cross_field_errors.drain() {
             if let Some(field) = self.fields.get_mut(index)
@@ -1438,10 +967,7 @@ impl FormState {
         extra.is_empty()
     }
 
-    /// Get field value by index.
-    ///
-    /// Positional: reordering fields changes which value is read. Prefer
-    /// [`get`](Self::get).
+    #[doc = " Get field value by index."]
     pub fn value(&self, index: usize) -> &str {
         self.fields
             .get(index)
@@ -1449,39 +975,20 @@ impl FormState {
             .unwrap_or("")
     }
 
-    /// Get a field's value by its [`key`](FormField::key); fields without an
-    /// explicit key are matched by label. Returns `None` when no field
-    /// matches.
-    ///
-    /// Unlike [`value`](Self::value), this keeps reading the right field when
-    /// fields are reordered.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::{FormField, FormState};
-    ///
-    /// let mut form = FormState::new()
-    ///     .field(FormField::new("Name"))
-    ///     .field(FormField::new("Email").key("email"));
-    /// form.field_mut("email").unwrap().input.set_value("a@b.c");
-    /// assert_eq!(form.get("email"), Some("a@b.c"));
-    /// assert_eq!(form.get("Name"), Some(""));
-    /// assert_eq!(form.get("phone"), None);
-    /// ```
+    #[doc = " Get a field's value by its [`key`](FormField::key); fields without an"]
+    #[doc = " explicit key are matched by label. Returns `None` when no field"]
+    #[doc = " matches."]
     pub fn get(&self, key: &str) -> Option<&str> {
         self.field_index(key)
             .map(|index| self.fields[index].input.value.as_str())
     }
 
-    /// Get a field mutably by its [`key`](FormField::key); fields without an
-    /// explicit key are matched by label.
+    #[doc = " Get a field mutably by its [`key`](FormField::key); fields without an"]
+    #[doc = " explicit key are matched by label."]
     pub fn field_mut(&mut self, key: &str) -> Option<&mut FormField> {
         self.field_index(key).map(|index| &mut self.fields[index])
     }
 
-    /// Explicit keys win over labels, so a field whose label equals another
-    /// field's key never shadows it.
     fn field_index(&self, key: &str) -> Option<usize> {
         self.fields
             .iter()
@@ -1548,9 +1055,6 @@ mod async_validation_tests {
     }
 }
 
-/// Default maximum number of undo steps kept in [`TextareaState`] history.
-/// Used by [`TextareaState::new`] and the `Default` impl. Override
-/// per-instance via [`TextareaState::history_max`].
 pub(crate) const DEFAULT_TEXTAREA_HISTORY_MAX: usize = 100;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1562,18 +1066,10 @@ pub(crate) struct TextareaNavigation {
     pub(crate) desired_cells: usize,
 }
 
-/// Issue #415: the soft-wrap layout of a [`TextareaState`], kept across
-/// frames so an unchanged wrapped document is not re-wrapped every frame.
-///
-/// Validity is checked against a contiguous copy of the rows the layout was
-/// built from (one byte comparison per frame), because `lines` is public and
-/// may change without the widget seeing an edit.
 #[derive(Default)]
 pub(crate) struct TextareaWrapCache {
     width: u32,
-    /// The rows the layout was built from, concatenated.
     text: String,
-    /// End offset of each row in `text`.
     ends: Vec<usize>,
     vlines: Vec<crate::context::TextareaVLine>,
     built: bool,
@@ -1590,7 +1086,6 @@ impl std::fmt::Debug for TextareaWrapCache {
 }
 
 impl TextareaWrapCache {
-    /// Whether the cached layout was built from exactly `lines` at `width`.
     fn matches(&self, lines: &[String], width: u32) -> bool {
         if !self.built || self.width != width || self.ends.len() != lines.len() {
             return false;
@@ -1604,8 +1099,6 @@ impl TextareaWrapCache {
         })
     }
 
-    /// The soft-wrap layout of `lines` at `width`, rebuilt only when either
-    /// changed since the previous call.
     pub(crate) fn visual_lines(
         &mut self,
         lines: &[String],
@@ -1626,100 +1119,35 @@ impl TextareaWrapCache {
     }
 }
 
-/// State for a multi-line text area widget.
-///
-/// Pass a mutable reference to `Context::textarea` each frame along with the
-/// number of visible rows. The widget handles all keyboard events when focused.
-///
-/// # Undo / redo
-///
-/// `Ctrl+Z` undoes the most recent edit and `Ctrl+Y` redoes it. The widget
-/// records an undo step before every destructive mutation (char insert,
-/// delete, Enter, Backspace, paste). Rapid character typing coalesces into a
-/// single undoable batch — only the first char of a typing burst records a
-/// step. Rejected or empty pastes do not record history or discard redo. An
-/// event batch is not an undo transaction: accepted edits retain their normal
-/// undo grouping even when their net content change is zero.
-///
-/// Steps are stored as edit records (the changed rows before and after),
-/// not as copies of the document, so retained memory scales with what was
-/// edited: history keeps one copy of the document, taken at the first
-/// recorded edit, plus the records. History is capped at
-/// [`history_max`](Self::history_max) steps (default `100`) and
-/// [`history_max_bytes`](Self::history_max_bytes) of records (default
-/// 8 MiB); the oldest steps are dropped first and the newest step is always
-/// kept. Changing [`lines`](Self::lines) directly between edits is recorded
-/// exactly like an edit made by the widget.
-///
-/// # Selection
-///
-/// `Shift` + arrows / `Home` / `End` (and `Shift+Ctrl`/`Shift+Alt` +
-/// `Left`/`Right` for words) extend a selection, `Ctrl+A` selects all (opt
-/// out with [`ctrl_a_select_all(false)`](Self::ctrl_a_select_all)), and with
-/// mouse capture a press-drag selects a range, a double-click a word and a
-/// triple-click a line. Typing, `Enter` or a paste replaces the selection as
-/// one undo step; Backspace / Delete remove it; `Ctrl+C` copies and `Ctrl+X`
-/// cuts through OSC 52. Positions are `(row, column)` pairs in grapheme
-/// clusters, like [`cursor_row`](Self::cursor_row) /
-/// [`cursor_col`](Self::cursor_col).
-///
-/// # Example
-///
-/// ```no_run
-/// use slt::widgets::TextareaState;
-///
-/// let mut state = TextareaState::new();
-/// slt::run(|ui: &mut slt::Context| {
-///     // Type, then press Ctrl+Z to undo or Ctrl+Y to redo.
-///     ui.textarea(&mut state, 5);
-/// })?;
-/// # Ok::<_, std::io::Error>(())
-/// ```
+#[doc = " State for a multi-line text area widget."]
 #[derive(Debug)]
 pub struct TextareaState {
-    /// The lines of text, one entry per line.
+    #[doc = " The lines of text, one entry per line."]
     pub lines: Vec<String>,
-    /// Row index of the cursor (0-based, logical line).
+    #[doc = " Row index of the cursor (0-based, logical line)."]
     pub cursor_row: usize,
-    /// Column index of the cursor within the current row (grapheme-cluster index).
+    #[doc = " Column index of the cursor within the current row (grapheme-cluster index)."]
     pub cursor_col: usize,
-    /// Maximum grapheme-cluster count, including logical newline separators.
+    #[doc = " Maximum grapheme-cluster count, including logical newline separators."]
     pub max_length: Option<usize>,
-    /// When set, lines longer than this display-column width are soft-wrapped.
+    #[doc = " When set, lines longer than this display-column width are soft-wrapped."]
     pub wrap_width: Option<u32>,
     text_limits: Option<(usize, usize)>,
     limit_rejected: bool,
-    /// First visible visual line (managed internally by `textarea()`).
+    #[doc = " First visible visual line (managed internally by `textarea()`)."]
     pub scroll_offset: usize,
-    /// Undo/redo steps as delta records (#415); the count cap and byte
-    /// budget live inside.
     pub(crate) history: TextareaHistory,
-    /// Whether the previous keypress was a `Char` insert. Used to coalesce
-    /// rapid typing into a single undoable burst — when true, the next `Char`
-    /// keypress does not push a snapshot.
     pub(crate) last_was_char_insert: bool,
     pub(crate) navigation: Option<TextareaNavigation>,
-    /// Issue #454: process-unique focus identity (fresh on `Clone`).
     focus_key: u64,
-    /// Issue #465: selection anchor `(row, col)`; the selection spans
-    /// `anchor..cursor`, normalized.
     pub(crate) anchor: Option<(usize, usize)>,
-    /// Issue #465: press-drag and click-count state.
     pub(crate) pointer: PointerSelect,
-    /// Issue #465: `Ctrl+A` does *not* select all (opt-out flag).
     pub(crate) ctrl_a_disabled: bool,
-    /// Issue #465: visual `(row, col)` where the previous frame drew the
-    /// caret glyph, which shifts the cells after it by one. Used to map
-    /// mouse positions back to text positions.
     pub(crate) caret_glyph: Option<(usize, usize)>,
-    /// Issue #415: soft-wrap layout reused while the document is unchanged.
     pub(crate) wrap_cache: TextareaWrapCache,
 }
 
 impl Clone for TextareaState {
-    /// Clones content, cursor and history. The clone gets its own
-    /// [`focus_key`](TextareaState::focus_key) so both copies can be rendered
-    /// as independent focus slots.
     fn clone(&self) -> Self {
         Self {
             lines: self.lines.clone(),
@@ -1744,7 +1172,7 @@ impl Clone for TextareaState {
 }
 
 impl TextareaState {
-    /// Create an empty text area state with one blank line.
+    #[doc = " Create an empty text area state with one blank line."]
     pub fn new() -> Self {
         Self {
             lines: vec![String::new()],
@@ -1767,18 +1195,18 @@ impl TextareaState {
         }
     }
 
-    /// Stable focus identity of this text area (issue #454). See
-    /// [`TextInputState::focus_key`].
+    #[doc = " Stable focus identity of this text area (issue #454). See"]
+    #[doc = " [`TextInputState::focus_key`]."]
     pub fn focus_key(&self) -> u64 {
         self.focus_key
     }
 
-    /// Return all lines joined with newline characters.
+    #[doc = " Return all lines joined with newline characters."]
     pub fn value(&self) -> String {
         self.lines.join("\n")
     }
 
-    /// Return the grapheme-cluster count, including logical newlines.
+    #[doc = " Return the grapheme-cluster count, including logical newlines."]
     pub fn grapheme_len(&self) -> usize {
         self.lines
             .iter()
@@ -1787,15 +1215,15 @@ impl TextareaState {
             .saturating_add(self.lines.len().saturating_sub(1))
     }
 
-    /// Reject interactive edits that would grow past these UTF-8 byte and logical line limits.
-    /// Existing text loaded with `set_value` can still be edited down to the limit.
+    #[doc = " Reject interactive edits that would grow past these UTF-8 byte and logical line limits."]
+    #[doc = " Existing text loaded with `set_value` can still be edited down to the limit."]
     #[must_use]
     pub fn with_text_limits(mut self, bytes: usize, lines: usize) -> Self {
         self.text_limits = Some((bytes, lines));
         self
     }
 
-    /// Report a limit rejection once so the caller can explain it to the user.
+    #[doc = " Report a limit rejection once so the caller can explain it to the user."]
     pub fn take_limit_rejection(&mut self) -> bool {
         std::mem::take(&mut self.limit_rejected)
     }
@@ -1820,11 +1248,7 @@ impl TextareaState {
         self.text_limits.is_none() || self.permits_replacement(text, &self.value())
     }
 
-    /// Replace the content with the given text, splitting on newlines.
-    ///
-    /// Resets the cursor to the beginning of the first line and clears the
-    /// undo history — programmatic replacement is treated as a fresh state,
-    /// not an undoable edit.
+    #[doc = " Replace the content with the given text, splitting on newlines."]
     pub fn set_value(&mut self, text: impl Into<String>) {
         let value = text.into();
         self.lines = value.split('\n').map(str::to_string).collect();
@@ -1840,9 +1264,6 @@ impl TextareaState {
         self.anchor = None;
     }
 
-    // ── selection (issue #465) ─────────────────────────────────────────
-
-    /// Clamp a `(row, col)` position into the current text.
     fn clamp_pos(&self, (row, col): (usize, usize)) -> (usize, usize) {
         let row = row.min(self.lines.len().saturating_sub(1));
         let len = self
@@ -1852,20 +1273,8 @@ impl TextareaState {
         (row, col.min(len))
     }
 
-    /// The selected range as `(row, col)` grapheme positions, normalized so
-    /// `start <= end`. `None` when nothing is selected.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TextareaState;
-    ///
-    /// let mut s = TextareaState::new();
-    /// s.set_value("one\ntwo");
-    /// s.set_selection((0, 1), (1, 2));
-    /// assert_eq!(s.selection(), Some((0, 1)..(1, 2)));
-    /// assert_eq!(s.selected_text().as_deref(), Some("ne\ntw"));
-    /// ```
+    #[doc = " The selected range as `(row, col)` grapheme positions, normalized so"]
+    #[doc = " `start <= end`. `None` when nothing is selected."]
     pub fn selection(&self) -> Option<std::ops::Range<(usize, usize)>> {
         let anchor = self.clamp_pos(self.anchor?);
         let cursor = self.clamp_pos((self.cursor_row, self.cursor_col));
@@ -1876,8 +1285,8 @@ impl TextareaState {
         }
     }
 
-    /// The selected text with `\n` between lines, or `None` when nothing is
-    /// selected.
+    #[doc = " The selected text with `\\n` between lines, or `None` when nothing is"]
+    #[doc = " selected."]
     pub fn selected_text(&self) -> Option<String> {
         let range = self.selection()?;
         let ((r1, c1), (r2, c2)) = (range.start, range.end);
@@ -1896,7 +1305,7 @@ impl TextareaState {
         Some(out)
     }
 
-    /// Select the whole document (cursor at the end).
+    #[doc = " Select the whole document (cursor at the end)."]
     pub fn select_all(&mut self) {
         self.anchor = Some((0, 0));
         self.cursor_row = self.lines.len().saturating_sub(1);
@@ -1907,9 +1316,9 @@ impl TextareaState {
         self.navigation = None;
     }
 
-    /// Select from `anchor` to `cursor` (`(row, col)` grapheme positions,
-    /// clamped). The cursor ends at `cursor`; `anchor == cursor` clears the
-    /// selection.
+    #[doc = " Select from `anchor` to `cursor` (`(row, col)` grapheme positions,"]
+    #[doc = " clamped). The cursor ends at `cursor`; `anchor == cursor` clears the"]
+    #[doc = " selection."]
     pub fn set_selection(&mut self, anchor: (usize, usize), cursor: (usize, usize)) {
         let (anchor, cursor) = (self.clamp_pos(anchor), self.clamp_pos(cursor));
         self.anchor = (anchor != cursor).then_some(anchor);
@@ -1917,25 +1326,21 @@ impl TextareaState {
         self.navigation = None;
     }
 
-    /// Drop the selection, keeping the cursor where it is.
+    #[doc = " Drop the selection, keeping the cursor where it is."]
     pub fn clear_selection(&mut self) {
         self.anchor = None;
     }
 
-    /// Builder: whether `Ctrl+A` selects all text while focused (default
-    /// `true`).
+    #[doc = " Builder: whether `Ctrl+A` selects all text while focused (default"]
+    #[doc = " `true`)."]
     #[must_use]
     pub fn ctrl_a_select_all(mut self, on: bool) -> Self {
         self.ctrl_a_disabled = !on;
         self
     }
 
-    /// Delete the selection as one undo step. Returns `false` when nothing
-    /// is selected.
     pub(crate) fn delete_selection(&mut self) -> bool {
         let Some(range) = self.selection() else {
-            // An empty `anchor == cursor` selection must not turn into a
-            // real one once the delete moves the cursor.
             self.anchor = None;
             return false;
         };
@@ -1944,8 +1349,6 @@ impl TextareaState {
         true
     }
 
-    /// Remove `range` without recording history and put the cursor at its
-    /// start.
     fn remove_range(&mut self, range: std::ops::Range<(usize, usize)>) {
         let ((r1, c1), (r2, c2)) = (range.start, range.end);
         let b1 = grapheme_byte(&self.lines[r1], c1);
@@ -1961,13 +1364,11 @@ impl TextareaState {
         self.navigation = None;
     }
 
-    /// Replace the selected text as one undoable edit, respecting the editor limits.
+    #[doc = " Replace the selected text as one undoable edit, respecting the editor limits."]
     pub fn replace_selection(&mut self, text: &str) -> bool {
         self.replace_selection_or_insert(text, false)
     }
 
-    /// Insert `text`, replacing the selection. Replacement is one undo step
-    /// (a single snapshot before the delete + insert).
     pub(crate) fn replace_selection_or_insert(&mut self, text: &str, typing: bool) -> bool {
         if self.text_limits.is_some()
             && !self.permits_replacement(text, &self.selected_text().unwrap_or_default())
@@ -1975,14 +1376,11 @@ impl TextareaState {
             return false;
         }
         let Some(range) = self.selection() else {
-            // An empty `anchor == cursor` selection (a plain click, or a drag
-            // back to its start) must not grow over the inserted text.
             self.anchor = None;
             return self.insert_text(text, typing);
         };
         self.push_history();
         self.remove_range(range);
-        // The snapshot above already covers this edit.
         self.last_was_char_insert = true;
         self.insert_text(text, true);
         self.last_was_char_insert = typing;
@@ -2001,8 +1399,6 @@ impl TextareaState {
                     .saturating_sub(line.graphemes(true).count()),
             )
         });
-        // Logical newline separators count independently even if an existing
-        // trailing CR would combine with an inserted LF in Unicode text.
         let max = if line[..byte].ends_with('\r') && text.starts_with('\n') {
             max.map(|max| max.saturating_sub(1))
         } else {
@@ -2034,24 +1430,21 @@ impl TextareaState {
         true
     }
 
-    /// Set the maximum grapheme-cluster count, including logical newlines.
+    #[doc = " Set the maximum grapheme-cluster count, including logical newlines."]
     #[must_use]
     pub fn max_length(mut self, len: usize) -> Self {
         self.max_length = Some(len);
         self
     }
 
-    /// Enable soft word-wrap at the given display-column width.
+    #[doc = " Enable soft word-wrap at the given display-column width."]
     #[must_use]
     pub fn word_wrap(mut self, width: u32) -> Self {
         self.wrap_width = Some(width);
         self
     }
 
-    /// Count visual rows using the same cached, whitespace-preserving layout as the textarea.
-    ///
-    /// Use this after setting `wrap_width` to size an editor without duplicating
-    /// its wrapping or changing the source text and cursor coordinates.
+    #[doc = " Count visual rows using the same cached, whitespace-preserving layout as the textarea."]
     pub fn visual_line_count(&mut self) -> usize {
         match self.wrap_width {
             Some(width) => self
@@ -2063,67 +1456,41 @@ impl TextareaState {
         }
     }
 
-    /// Override the maximum number of undo steps kept (default `100`).
-    ///
-    /// When the history exceeds this cap the oldest step is dropped.
-    /// Setting `0` disables undo recording — the field is read every keypress.
+    #[doc = " Override the maximum number of undo steps kept (default `100`)."]
     #[must_use]
     pub fn history_max(mut self, cap: usize) -> Self {
         self.history.max = cap;
         self
     }
 
-    /// Override the byte budget for retained undo records (default 8 MiB).
-    ///
-    /// Each undo step stores the rows it changed, before and after; when the
-    /// records together exceed `bytes` the oldest steps are dropped. The
-    /// newest step is always kept, however large. The budget does not
-    /// include the one copy of the document that history keeps once an
-    /// edit has been recorded. Use [`history_max`](Self::history_max)`(0)`
-    /// to disable history entirely.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::widgets::TextareaState;
-    ///
-    /// let state = TextareaState::new().history_max_bytes(1 << 20);
-    /// assert_eq!(state.history_bytes_cap(), 1 << 20);
-    /// assert_eq!(state.history_bytes(), 0);
-    /// ```
+    #[doc = " Override the byte budget for retained undo records (default 8 MiB)."]
     #[must_use]
     pub fn history_max_bytes(mut self, bytes: usize) -> Self {
         self.history.max_bytes = bytes;
         self
     }
 
-    /// Number of undo steps currently retained.
-    ///
-    /// Read-only — useful for tests and debugging the history cap. The cap
-    /// itself is set via [`history_max`](Self::history_max).
+    #[doc = " Number of undo steps currently retained."]
     pub fn history_len(&self) -> usize {
         self.history.len()
     }
 
-    /// Maximum number of undo steps retained.
-    ///
-    /// Mirrors [`history_max`](Self::history_max) (the builder setter) but as
-    /// a getter — useful for tests asserting the cap stays bounded.
+    #[doc = " Maximum number of undo steps retained."]
     pub fn history_cap(&self) -> usize {
         self.history.max
     }
 
-    /// Approximate bytes retained by undo records (the changed rows of each
-    /// step plus per-record overhead), excluding the history's one copy of
-    /// the document. Bounded by
-    /// [`history_max_bytes`](Self::history_max_bytes) except for the newest
-    /// step.
+    #[doc = " Approximate bytes retained by undo records (the changed rows of each"]
+    #[doc = " step plus per-record overhead), excluding the history's one copy of"]
+    #[doc = " the document. Bounded by"]
+    #[doc = " [`history_max_bytes`](Self::history_max_bytes) except for the newest"]
+    #[doc = " step."]
     pub fn history_bytes(&self) -> usize {
         self.history.bytes()
     }
 
-    /// Byte budget for undo records, as set by
-    /// [`history_max_bytes`](Self::history_max_bytes).
+    #[doc = " Byte budget for undo records, as set by"]
+    #[doc = " [`history_max_bytes`](Self::history_max_bytes)."]
     pub fn history_bytes_cap(&self) -> usize {
         self.history.max_bytes
     }
@@ -2142,21 +1509,11 @@ impl TextareaState {
         self.navigation = meta.navigation;
     }
 
-    /// Record the current content + cursor as an undo step.
-    ///
-    /// Drops any redo branch, then evicts the oldest steps beyond
-    /// [`history_max`](Self::history_max) or
-    /// [`history_max_bytes`](Self::history_max_bytes). The next `Ctrl+Z`
-    /// returns to the recorded state.
     pub(crate) fn push_history(&mut self) {
         let meta = self.history_meta();
         self.history.push(&self.lines, meta);
     }
 
-    /// Step back to the previous recorded state.
-    ///
-    /// No-op when the history is empty or already at the start. Returns `true`
-    /// when a state was restored.
     pub(crate) fn undo(&mut self) -> bool {
         let live = self.history_meta();
         let Some(meta) = self.history.undo(&mut self.lines, live) else {
@@ -2166,11 +1523,6 @@ impl TextareaState {
         true
     }
 
-    /// Step forward to the next recorded state (or the state before the
-    /// first undo).
-    ///
-    /// No-op when already at the newest state. Returns `true` when a state
-    /// was restored.
     pub(crate) fn redo(&mut self) -> bool {
         let Some(meta) = self.history.redo(&mut self.lines) else {
             return false;
@@ -2230,64 +1582,27 @@ pub(crate) fn normalize_numeric_step(step: f64) -> f64 {
     }
 }
 
-/// State for a numeric stepper field (clamp + step, integer or float).
-///
-/// A numeric stepper renders the value as an editable field with `▾`/`▴`
-/// affordances. When focused it adjusts via Up/Down (or `k`/`j`) and the scroll
-/// wheel, or the user can type a value directly and press `Enter` to commit it.
-/// The committed [`value`](NumberInputState::value) is always clamped into
-/// `[min, max]` (and rounded to a whole number in integer mode).
-///
-/// Create with [`NumberInputState::new`] (float) or
-/// [`NumberInputState::integer`], then pass to
-/// [`Context::number_input`](crate::Context::number_input) each frame.
-///
-/// # Example
-///
-/// ```no_run
-/// # use slt::widgets::NumberInputState;
-/// # slt::run(|ui: &mut slt::Context| {
-/// let mut qty = NumberInputState::integer(3, 0, 10).step(1.0);
-/// let r = ui.number_input(&mut qty);
-/// if r.changed {
-///     // qty.value was adjusted this frame
-/// }
-/// # });
-/// ```
-///
-/// Available since `0.21.0`.
+#[doc = " State for a numeric stepper field (clamp + step, integer or float)."]
 #[derive(Debug, Clone)]
 pub struct NumberInputState {
-    /// Committed numeric value, always within `[min, max]`.
+    #[doc = " Committed numeric value, always within `[min, max]`."]
     pub value: f64,
-    /// Inclusive lower bound.
+    #[doc = " Inclusive lower bound."]
     pub min: f64,
-    /// Inclusive upper bound.
+    #[doc = " Inclusive upper bound."]
     pub max: f64,
-    /// Increment applied per Up/Down/scroll tick.
+    #[doc = " Increment applied per Up/Down/scroll tick."]
     pub step: f64,
-    /// When true, the value is whole-number only and rendered without a decimal point.
+    #[doc = " When true, the value is whole-number only and rendered without a decimal point."]
     pub integer: bool,
-    /// In-progress typed text; `Some` while the user is editing the field.
+    #[doc = " In-progress typed text; `Some` while the user is editing the field."]
     pub editing: Option<String>,
-    /// Last parse failure from `Enter` on an invalid buffer, if any.
+    #[doc = " Last parse failure from `Enter` on an invalid buffer, if any."]
     pub parse_error: Option<String>,
 }
 
 impl NumberInputState {
-    /// Float stepper with the given starting value and inclusive range.
-    ///
-    /// `value` is clamped into `[min, max]` immediately. If `min > max` the two
-    /// bounds are swapped so the range is always well-formed.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # use slt::widgets::NumberInputState;
-    /// let s = NumberInputState::new(1.5, 0.0, 10.0);
-    /// assert_eq!(s.value, 1.5);
-    /// assert!(!s.integer);
-    /// ```
+    #[doc = " Float stepper with the given starting value and inclusive range."]
     pub fn new(value: f64, min: f64, max: f64) -> Self {
         let (min, max) = normalize_numeric_range(min, max);
         Self {
@@ -2301,43 +1616,21 @@ impl NumberInputState {
         }
     }
 
-    /// Integer stepper (rounds value, renders without a decimal point).
-    ///
-    /// Convenience constructor that sets `integer = true` and a default step of
-    /// `1.0`. `value` is clamped into `[min, max]`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # use slt::widgets::NumberInputState;
-    /// let s = NumberInputState::integer(42, 0, 100);
-    /// assert_eq!(s.value, 42.0);
-    /// assert!(s.integer);
-    /// ```
+    #[doc = " Integer stepper (rounds value, renders without a decimal point)."]
     pub fn integer(value: i64, min: i64, max: i64) -> Self {
         let mut s = Self::new(value as f64, min as f64, max as f64);
         s.integer = true;
         s
     }
 
-    /// Set the per-tick increment (consumes self, builder style).
-    ///
-    /// Negative or zero steps are coerced to `0.0` (no adjustment).
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # use slt::widgets::NumberInputState;
-    /// let s = NumberInputState::new(0.0, 0.0, 1.0).step(0.1);
-    /// assert!((s.step - 0.1).abs() < f64::EPSILON);
-    /// ```
+    #[doc = " Set the per-tick increment (consumes self, builder style)."]
     #[must_use]
     pub fn step(mut self, step: f64) -> Self {
         self.step = normalize_numeric_step(step);
         self
     }
 
-    /// Normalize bounds, value, and step after direct public-field mutation.
+    #[doc = " Normalize bounds, value, and step after direct public-field mutation."]
     pub fn normalize(&mut self) {
         (self.min, self.max) = normalize_numeric_range(self.min, self.max);
         self.value = normalize_numeric_value(self.value, self.min, self.max);
@@ -2347,22 +1640,7 @@ impl NumberInputState {
         }
     }
 
-    /// Clamp `value` into `[min, max]` (and round if `integer`).
-    ///
-    /// Used internally after every adjustment and typed commit, and exposed so
-    /// callers that mutate [`value`](NumberInputState::value) directly can
-    /// re-normalize it.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// # use slt::widgets::NumberInputState;
-    /// let mut s = NumberInputState::integer(0, 0, 10);
-    /// s.value = 99.0;
-    /// assert_eq!(s.clamped(), 10.0);
-    /// s.value = 3.7;
-    /// assert_eq!(s.clamped(), 4.0);
-    /// ```
+    #[doc = " Clamp `value` into `[min, max]` (and round if `integer`)."]
     pub fn clamped(&self) -> f64 {
         let (min, max) = normalize_numeric_range(self.min, self.max);
         let v = normalize_numeric_value(self.value, min, max);
@@ -2380,21 +1658,17 @@ impl Default for NumberInputState {
     }
 }
 
-/// Response from [`Context::form_field_response`](crate::Context::form_field_response).
-///
-/// The outer field response covers label, input and validation output; its
-/// focus, edit and submit flags are forwarded from the input. The existing
-/// `Context::form_field` chaining API remains available.
+#[doc = " Response from [`Context::form_field_response`](crate::Context::form_field_response)."]
 #[derive(Debug, Clone, Default)]
 #[must_use = "FormFieldResponse contains focus, validation and layout feedback"]
 pub struct FormFieldResponse {
-    /// Field-level hit rectangle with the input's focus/edit/submit flags.
+    #[doc = " Field-level hit rectangle with the input's focus/edit/submit flags."]
     pub response: Response,
-    /// The input's own interaction response and clipped hit rectangle.
+    #[doc = " The input's own interaction response and clipped hit rectangle."]
     pub input: Response,
-    /// Previous-frame full field border box, before scroll offsets or clipping.
-    /// Uses root/overlay logical coordinates, not local scroll coordinates.
-    /// `None` before measurement, after resize, or for an empty layout area.
+    #[doc = " Previous-frame full field border box, before scroll offsets or clipping."]
+    #[doc = " Uses root/overlay logical coordinates, not local scroll coordinates."]
+    #[doc = " `None` before measurement, after resize, or for an empty layout area."]
     pub layout_rect: Option<crate::Rect>,
 }
 

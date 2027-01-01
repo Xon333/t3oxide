@@ -1,44 +1,12 @@
-//! `ProgressBar<'_>`: the scoped builder returned by [`Context::progress`]
-//! and [`Context::progress_bar`] (#460). Recorded at creation;
-//! [`ProgressBar::color`] restyles it in place.
-
 use super::*;
 
 impl Context {
-    /// Render a progress bar (20 chars wide). `ratio` is clamped to `0.0..=1.0`.
-    ///
-    /// Uses block characters (`█` filled, `░` empty) in the theme's primary
-    /// color. For a custom width use [`Context::progress_bar`]; for an inline
-    /// label use [`Context::gauge`]. Chain [`color`](ProgressBar::color) for
-    /// another fill color. The builder dereferences to the bar's
-    /// [`Response`], so callers can detect hover, attach a tooltip, or build
-    /// click-to-set scrubbers.
-    ///
-    /// ```
-    /// # use slt::*;
-    /// # TestBackend::new(30, 3).render(|ui| {
-    /// ui.progress(0.5);
-    /// ui.progress(0.8).color(Color::Yellow);
-    /// let r = ui.progress(0.3).show();
-    /// # let _ = r;
-    /// # });
-    /// ```
+    #[doc = " Render a progress bar (20 chars wide). `ratio` is clamped to `0.0..=1.0`."]
     pub fn progress(&mut self, ratio: f64) -> ProgressBar<'_> {
         self.progress_bar(ratio, 20)
     }
 
-    /// Render a progress bar with a custom character width.
-    ///
-    /// `ratio` is clamped to `0.0..=1.0`. `width` is the total number of
-    /// characters rendered. Chain [`color`](ProgressBar::color) for another
-    /// fill color.
-    ///
-    /// ```
-    /// # use slt::*;
-    /// # TestBackend::new(40, 2).render(|ui| {
-    /// ui.progress_bar(0.42, 32).color(Color::Green);
-    /// # });
-    /// ```
+    #[doc = " Render a progress bar with a custom character width."]
     pub fn progress_bar(&mut self, ratio: f64, width: u32) -> ProgressBar<'_> {
         let response = self.interaction();
         let clamped = ratio.clamp(0.0, 1.0);
@@ -61,7 +29,7 @@ impl Context {
         }
     }
 
-    /// Render a progress bar with a custom fill color.
+    #[doc = " Render a progress bar with a custom fill color."]
     #[deprecated(
         since = "0.26.0",
         note = "use `ui.progress_bar(ratio, width).color(color)`"
@@ -71,11 +39,8 @@ impl Context {
     }
 }
 
-/// Scoped builder for one progress bar, returned by [`Context::progress`] and
-/// [`Context::progress_bar`].
-///
-/// Already recorded when created; [`color`](Self::color) restyles it in
-/// place. Dereferences to its [`Response`]; [`show`](Self::show) returns it.
+#[doc = " Scoped builder for one progress bar, returned by [`Context::progress`] and"]
+#[doc = " [`Context::progress_bar`]."]
 pub struct ProgressBar<'a> {
     ctx: &'a mut Context,
     response: Response,
@@ -87,7 +52,7 @@ pub struct ProgressBar<'a> {
     reason = "the widget call already recorded the element (or renders on drop); modifiers edit it in place, so a statement-terminated chain is the intended use"
 )]
 impl ProgressBar<'_> {
-    /// Fill color of the bar.
+    #[doc = " Fill color of the bar."]
     #[inline]
     pub fn color(self, color: Color) -> Self {
         if let Some(Command::Text { style, .. }) = self.ctx.commands.get_mut(self.idx) {
@@ -96,7 +61,7 @@ impl ProgressBar<'_> {
         self
     }
 
-    /// Return the bar's [`Response`].
+    #[doc = " Return the bar's [`Response`]."]
     #[inline]
     pub fn show(self) -> Response {
         self.response

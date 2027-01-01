@@ -1,4 +1,3 @@
-//! File completion reads share the verified thread transport and never enter a mutation lane.
 use super::*;
 use crate::slt_ui::files::{FilePopup, FileScope};
 use std::sync::atomic::{AtomicBool, Ordering};

@@ -1,43 +1,32 @@
-//! Rich-content family state — rich log, streaming text / markdown, tool
-//! approval, context items and the diff viewer.
-//!
-//! Rendered by `context/widgets/rich.rs`.
-
 use super::*;
 
 mod diff;
 pub use diff::*;
 
-/// State for the rich log viewer widget.
+#[doc = " State for the rich log viewer widget."]
 #[derive(Debug, Clone)]
 pub struct RichLogState {
-    /// Log entries to display, ordered from oldest to newest.
     entries: std::collections::VecDeque<RichLogEntry>,
-    /// Scroll offset (0 = top).
     pub(crate) scroll_offset: usize,
-    /// Whether to auto-scroll to bottom when new entries are added.
+    #[doc = " Whether to auto-scroll to bottom when new entries are added."]
     pub auto_scroll: bool,
-    /// Maximum number of entries to keep (None = unlimited).
+    #[doc = " Maximum number of entries to keep (None = unlimited)."]
     pub max_entries: Option<usize>,
 }
 
-/// A single entry in a RichLog.
+#[doc = " A single entry in a RichLog."]
 #[derive(Debug, Clone)]
 pub struct RichLogEntry {
-    /// Styled text segments for this entry.
+    #[doc = " Styled text segments for this entry."]
     pub segments: Vec<(String, Style)>,
 }
 
 impl RichLogState {
-    /// Default maximum entry cap used by [`RichLogState::new`].
-    ///
-    /// Long-running apps that push log entries continuously would otherwise
-    /// accumulate state without bound. Use [`RichLogState::new_unbounded`] to
-    /// opt out explicitly.
+    #[doc = " Default maximum entry cap used by [`RichLogState::new`]."]
     pub const DEFAULT_MAX_ENTRIES: usize = 10_000;
 
-    /// Create an empty rich log state with the default entry cap
-    /// ([`Self::DEFAULT_MAX_ENTRIES`]).
+    #[doc = " Create an empty rich log state with the default entry cap"]
+    #[doc = " ([`Self::DEFAULT_MAX_ENTRIES`])."]
     pub fn new() -> Self {
         Self {
             max_entries: Some(Self::DEFAULT_MAX_ENTRIES),
@@ -45,10 +34,7 @@ impl RichLogState {
         }
     }
 
-    /// Create an empty rich log state without an entry cap.
-    ///
-    /// Prefer [`RichLogState::new`] in long-running apps. Use this constructor
-    /// only when the host explicitly bounds growth elsewhere.
+    #[doc = " Create an empty rich log state without an entry cap."]
     pub fn new_unbounded() -> Self {
         Self {
             entries: std::collections::VecDeque::new(),
@@ -58,24 +44,22 @@ impl RichLogState {
         }
     }
 
-    /// Add a single-style entry to the log.
+    #[doc = " Add a single-style entry to the log."]
     pub fn push(&mut self, text: impl Into<String>, style: Style) {
         self.push_segments(vec![(text.into(), style)]);
     }
 
-    /// Add a plain text entry using default style.
+    #[doc = " Add a plain text entry using default style."]
     pub fn push_plain(&mut self, text: impl Into<String>) {
         self.push(text, Style::new());
     }
 
-    /// Add a multi-segment styled entry to the log.
+    #[doc = " Add a multi-segment styled entry to the log."]
     pub fn push_segments(&mut self, segments: Vec<(String, Style)>) {
         self.push_entry(RichLogEntry { segments });
     }
 
-    /// Add a pre-built entry to the log and enforce the configured cap.
-    ///
-    /// This replaces direct `entries.push(...)` access from earlier releases.
+    #[doc = " Add a pre-built entry to the log and enforce the configured cap."]
     pub fn push_entry(&mut self, entry: RichLogEntry) {
         self.entries.push_back(entry);
 
@@ -94,52 +78,42 @@ impl RichLogState {
         }
     }
 
-    /// Clear all entries and reset scroll position.
+    #[doc = " Clear all entries and reset scroll position."]
     pub fn clear(&mut self) {
         self.entries.clear();
         self.scroll_offset = 0;
     }
 
-    /// Return number of entries in the log.
+    #[doc = " Return number of entries in the log."]
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
-    /// Return true when no entries are present.
+    #[doc = " Return true when no entries are present."]
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
 
-    /// Iterate over entries from oldest to newest.
-    ///
-    /// This replaces `entries.iter()` from earlier releases. Use [`entry`](Self::entry)
-    /// for indexed access.
+    #[doc = " Iterate over entries from oldest to newest."]
     pub fn entries(
         &self,
     ) -> impl DoubleEndedIterator<Item = &RichLogEntry> + ExactSizeIterator + '_ {
         self.entries.iter()
     }
 
-    /// Mutably iterate over entries from oldest to newest.
-    ///
-    /// Entry contents may be changed, but insertion and removal remain behind
-    /// [`push_entry`](Self::push_entry) and [`clear`](Self::clear) so retention
-    /// invariants cannot be bypassed.
+    #[doc = " Mutably iterate over entries from oldest to newest."]
     pub fn entries_mut(
         &mut self,
     ) -> impl DoubleEndedIterator<Item = &mut RichLogEntry> + ExactSizeIterator + '_ {
         self.entries.iter_mut()
     }
 
-    /// Return an entry by its zero-based position in oldest-to-newest order.
-    ///
-    /// This replaces `entries[index]` from earlier releases without exposing
-    /// the retention storage type.
+    #[doc = " Return an entry by its zero-based position in oldest-to-newest order."]
     pub fn entry(&self, index: usize) -> Option<&RichLogEntry> {
         self.entries.get(index)
     }
 
-    /// Return a mutable entry by its zero-based position in retention order.
+    #[doc = " Return a mutable entry by its zero-based position in retention order."]
     pub fn entry_mut(&mut self, index: usize) -> Option<&mut RichLogEntry> {
         self.entries.get_mut(index)
     }
@@ -255,26 +229,20 @@ mod rich_log_tests {
     }
 }
 
-/// State for a streaming text display.
-///
-/// Accumulates text chunks as they arrive from an LLM stream.
-/// Pass to [`Context::streaming_text`](crate::Context::streaming_text) each frame.
+#[doc = " State for a streaming text display."]
 #[derive(Debug, Clone)]
 pub struct StreamingTextState {
-    /// The accumulated text content.
+    #[doc = " The accumulated text content."]
     pub content: String,
-    /// Whether the stream is still receiving data.
+    #[doc = " Whether the stream is still receiving data."]
     pub streaming: bool,
-    /// Cursor blink state (for the typing indicator).
     pub(crate) cursor_visible: bool,
     pub(crate) cursor_tick: u64,
-    /// Monotonic content version, bumped on every content mutation
-    /// (`push` / `start` / `clear`). See [`StreamingTextState::version`].
     pub(crate) version: u64,
 }
 
 impl StreamingTextState {
-    /// Create a new empty streaming text state.
+    #[doc = " Create a new empty streaming text state."]
     pub fn new() -> Self {
         Self {
             content: String::new(),
@@ -285,18 +253,18 @@ impl StreamingTextState {
         }
     }
 
-    /// Append a chunk of text (e.g., from an LLM stream delta).
+    #[doc = " Append a chunk of text (e.g., from an LLM stream delta)."]
     pub fn push(&mut self, chunk: &str) {
         self.content.push_str(chunk);
         self.version = self.version.wrapping_add(1);
     }
 
-    /// Mark the stream as complete (hides the typing cursor).
+    #[doc = " Mark the stream as complete (hides the typing cursor)."]
     pub fn finish(&mut self) {
         self.streaming = false;
     }
 
-    /// Start a new streaming session, clearing previous content.
+    #[doc = " Start a new streaming session, clearing previous content."]
     pub fn start(&mut self) {
         self.content.clear();
         self.streaming = true;
@@ -305,7 +273,7 @@ impl StreamingTextState {
         self.version = self.version.wrapping_add(1);
     }
 
-    /// Clear all content and reset state.
+    #[doc = " Clear all content and reset state."]
     pub fn clear(&mut self) {
         self.content.clear();
         self.streaming = false;
@@ -314,27 +282,8 @@ impl StreamingTextState {
         self.version = self.version.wrapping_add(1);
     }
 
-    /// Monotonic version counter, bumped on every content mutation
-    /// (`push` / `start` / `clear`).
-    ///
-    /// The stream itself changes every token, so this value is **not** a
-    /// useful cache key for the streaming region. Its purpose is the
-    /// inverse: it lets you detect when the stream *did* change so you can
-    /// decide whether the *surrounding static chrome* is stable. Combine a
-    /// hash of your non-streaming inputs into a key for
-    /// [`ContainerBuilder::cached`](crate::ContainerBuilder::cached) and wrap
-    /// the chrome — not the stream — in it.
-    ///
-    /// Since 0.21.0.
-    ///
-    /// # Example
-    /// ```no_run
-    /// let mut stream = slt::StreamingTextState::new();
-    /// stream.push("hello");
-    /// assert_eq!(stream.version(), 1);
-    /// stream.push(" world");
-    /// assert_eq!(stream.version(), 2);
-    /// ```
+    #[doc = " Monotonic version counter, bumped on every content mutation"]
+    #[doc = " (`push` / `start` / `clear`)."]
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -346,31 +295,26 @@ impl Default for StreamingTextState {
     }
 }
 
-/// State for a streaming markdown display.
-///
-/// Accumulates markdown chunks as they arrive from an LLM stream.
-/// Pass to [`Context::streaming_markdown`](crate::Context::streaming_markdown) each frame.
+#[doc = " State for a streaming markdown display."]
 #[derive(Debug, Clone)]
 pub struct StreamingMarkdownState {
-    /// The accumulated markdown content.
+    #[doc = " The accumulated markdown content."]
     pub content: String,
-    /// Whether the stream is still receiving data.
+    #[doc = " Whether the stream is still receiving data."]
     pub streaming: bool,
-    /// Cursor blink state (for the typing indicator).
+    #[doc = " Cursor blink state (for the typing indicator)."]
     pub cursor_visible: bool,
-    /// Cursor animation tick counter.
+    #[doc = " Cursor animation tick counter."]
     pub cursor_tick: u64,
-    /// Whether the parser is currently inside a fenced code block.
+    #[doc = " Whether the parser is currently inside a fenced code block."]
     pub in_code_block: bool,
-    /// Language label of the active fenced code block.
+    #[doc = " Language label of the active fenced code block."]
     pub code_block_lang: String,
-    /// Monotonic content version, bumped on every content mutation
-    /// (`push` / `start` / `clear`). See [`StreamingMarkdownState::version`].
     pub(crate) version: u64,
 }
 
 impl StreamingMarkdownState {
-    /// Create a new empty streaming markdown state.
+    #[doc = " Create a new empty streaming markdown state."]
     pub fn new() -> Self {
         Self {
             content: String::new(),
@@ -383,13 +327,13 @@ impl StreamingMarkdownState {
         }
     }
 
-    /// Append a markdown chunk (e.g., from an LLM stream delta).
+    #[doc = " Append a markdown chunk (e.g., from an LLM stream delta)."]
     pub fn push(&mut self, chunk: &str) {
         self.content.push_str(chunk);
         self.version = self.version.wrapping_add(1);
     }
 
-    /// Start a new streaming session, clearing previous content.
+    #[doc = " Start a new streaming session, clearing previous content."]
     pub fn start(&mut self) {
         self.content.clear();
         self.streaming = true;
@@ -400,12 +344,12 @@ impl StreamingMarkdownState {
         self.version = self.version.wrapping_add(1);
     }
 
-    /// Mark the stream as complete (hides the typing cursor).
+    #[doc = " Mark the stream as complete (hides the typing cursor)."]
     pub fn finish(&mut self) {
         self.streaming = false;
     }
 
-    /// Clear all content and reset state.
+    #[doc = " Clear all content and reset state."]
     pub fn clear(&mut self) {
         self.content.clear();
         self.streaming = false;
@@ -416,22 +360,8 @@ impl StreamingMarkdownState {
         self.version = self.version.wrapping_add(1);
     }
 
-    /// Monotonic version counter, bumped on every content mutation
-    /// (`push` / `start` / `clear`).
-    ///
-    /// As with [`StreamingTextState::version`], use this to detect stream
-    /// deltas and key the *surrounding static chrome* into
-    /// [`ContainerBuilder::cached`](crate::ContainerBuilder::cached) — not to
-    /// cache the stream region itself.
-    ///
-    /// Since 0.21.0.
-    ///
-    /// # Example
-    /// ```no_run
-    /// let mut md = slt::StreamingMarkdownState::new();
-    /// md.push("# Title");
-    /// assert_eq!(md.version(), 1);
-    /// ```
+    #[doc = " Monotonic version counter, bumped on every content mutation"]
+    #[doc = " (`push` / `start` / `clear`)."]
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -445,7 +375,6 @@ impl Default for StreamingMarkdownState {
 
 #[cfg(test)]
 mod streaming_version_tests {
-    //! Issue #273 — the monotonic `version()` counter on streaming states.
     use super::{StreamingMarkdownState, StreamingTextState};
 
     #[test]
@@ -487,35 +416,31 @@ mod streaming_version_tests {
     }
 }
 
-/// Approval state for a tool call.
+#[doc = " Approval state for a tool call."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ApprovalAction {
-    /// No action taken yet.
+    #[doc = " No action taken yet."]
     Pending,
-    /// User approved the tool call.
+    #[doc = " User approved the tool call."]
     Approved,
-    /// User rejected the tool call.
+    #[doc = " User rejected the tool call."]
     Rejected,
 }
 
-/// State for a tool approval widget.
-///
-/// Displays a tool call with approve/reject buttons for human-in-the-loop
-/// AI workflows. Pass to [`Context::tool_approval`](crate::Context::tool_approval)
-/// each frame.
+#[doc = " State for a tool approval widget."]
 #[derive(Debug, Clone)]
 pub struct ToolApprovalState {
-    /// The name of the tool being invoked.
+    #[doc = " The name of the tool being invoked."]
     pub tool_name: String,
-    /// A human-readable description of what the tool will do.
+    #[doc = " A human-readable description of what the tool will do."]
     pub description: String,
-    /// The current approval status.
+    #[doc = " The current approval status."]
     pub action: ApprovalAction,
 }
 
 impl ToolApprovalState {
-    /// Create a new tool approval prompt.
+    #[doc = " Create a new tool approval prompt."]
     pub fn new(tool_name: impl Into<String>, description: impl Into<String>) -> Self {
         Self {
             tool_name: tool_name.into(),
@@ -524,23 +449,23 @@ impl ToolApprovalState {
         }
     }
 
-    /// Reset to pending state.
+    #[doc = " Reset to pending state."]
     pub fn reset(&mut self) {
         self.action = ApprovalAction::Pending;
     }
 }
 
-/// Item in a context bar showing active context sources.
+#[doc = " Item in a context bar showing active context sources."]
 #[derive(Debug, Clone)]
 pub struct ContextItem {
-    /// Display label for this context source.
+    #[doc = " Display label for this context source."]
     pub label: String,
-    /// Token count or size indicator.
+    #[doc = " Token count or size indicator."]
     pub tokens: usize,
 }
 
 impl ContextItem {
-    /// Create a new context item with a label and token count.
+    #[doc = " Create a new context item with a label and token count."]
     pub fn new(label: impl Into<String>, tokens: usize) -> Self {
         Self {
             label: label.into(),

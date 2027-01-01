@@ -1,6 +1,3 @@
-//! Native crossterm run loops (`run`, `run_inline`, `run_static`), terminal
-//! endpoint validation and event polling.
-
 use super::*;
 
 use std::io;
@@ -13,56 +10,7 @@ use crate::{
     Terminal, event,
 };
 
-/// Run the TUI loop with default configuration.
-///
-/// Enters alternate screen mode, runs `f` each frame, and exits cleanly on
-/// Ctrl+C or when [`Context::quit`] is called.
-///
-/// # Raw mode is handled for you
-///
-/// SLT enters raw mode automatically inside [`run`] / [`run_with`] /
-/// [`run_inline`] / [`run_async`]. Wrapping these with manual
-/// `crossterm::terminal::enable_raw_mode()` and `disable_raw_mode()` is
-/// **redundant** — the calls are idempotent so no harm comes of it, but it
-/// suggests a misunderstood lifecycle. Drop the wrapper calls:
-///
-/// ```no_run
-/// // Don't do this — it's already handled internally:
-/// // crossterm::terminal::enable_raw_mode()?;
-/// slt::run(|ui| { ui.text("hi"); })?;
-/// // crossterm::terminal::disable_raw_mode()?;
-/// # Ok::<_, std::io::Error>(())
-/// ```
-///
-/// # Ctrl+C opt-out (issue #238)
-///
-/// By default, Ctrl+C exits the loop cleanly, the convention most TUIs
-/// follow. To match RataTUI's raw-mode
-/// semantics (Ctrl+C delivered as a regular `Event::Key`), set
-/// [`RunConfig::handle_ctrl_c(false)`](RunConfig::handle_ctrl_c) and decide
-/// inside the frame closure whether to call [`Context::quit`]:
-///
-/// ```no_run
-/// use slt::{KeyModifiers, RunConfig};
-///
-/// slt::run_with(RunConfig::default().handle_ctrl_c(false), |ui| {
-///     if ui.key_mod('c', KeyModifiers::CONTROL) {
-///         // e.g. clear input, prompt to save, then quit:
-///         ui.quit();
-///     }
-/// })?;
-/// # Ok::<_, std::io::Error>(())
-/// ```
-///
-/// # Example
-///
-/// ```no_run
-/// fn main() -> std::io::Result<()> {
-///     slt::run(|ui| {
-///         ui.text("Press Ctrl+C to exit");
-///     })
-/// }
-/// ```
+#[doc = " Run the TUI loop with default configuration."]
 #[cfg(feature = "crossterm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
 pub fn run(f: impl FnMut(&mut Context)) -> io::Result<()> {
@@ -120,34 +68,10 @@ pub(crate) fn sanitize_terminal_text(input: &str) -> String {
         .collect()
 }
 
-/// Run the TUI loop with custom configuration.
-///
-/// Like [`run`], but accepts a [`RunConfig`] to control tick rate, mouse
-/// support, and theming.
-///
-/// Returns [`io::ErrorKind::NotConnected`] when stdin or stdout is not a
-/// terminal. Headless and remote renderers should drive [`frame`](crate::frame) with a custom
-/// [`Backend`](crate::Backend) instead.
-///
-/// # Example
-///
-/// ```no_run
-/// use slt::{RunConfig, Theme};
-///
-/// fn main() -> std::io::Result<()> {
-///     slt::run_with(
-///         RunConfig::default().theme(Theme::light()),
-///         |ui| {
-///             ui.text("Light theme!");
-///         },
-///     )
-/// }
-/// ```
+#[doc = " Run the TUI loop with custom configuration."]
 #[cfg(feature = "crossterm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
 pub fn run_with(config: RunConfig, f: impl FnMut(&mut Context)) -> io::Result<()> {
-    // Issue #469: accessible mode prints lines and reads answers instead of
-    // taking over the screen, so it needs no terminal on either end.
     if config.accessible {
         return run_accessible(&config, f, &mut Vec::new);
     }
@@ -168,7 +92,6 @@ fn run_with_inner(config: RunConfig, mut f: impl FnMut(&mut Context)) -> io::Res
     if config.theme.bg != Color::Reset {
         term.theme_bg = Some(config.theme.bg);
     }
-    // Issue #263: install the unix Ctrl+Z / `fg` suspend handler for the loop.
     #[cfg(unix)]
     let _suspend_guard = if config.handle_suspend {
         Some(install_suspend_handler(term.session_snapshot())?)
@@ -180,13 +103,11 @@ fn run_with_inner(config: RunConfig, mut f: impl FnMut(&mut Context)) -> io::Res
 
     loop {
         let frame_start = Instant::now();
-        // Issue #263: after a SIGCONT resume, repaint the whole frame.
         #[cfg(unix)]
         let resumed = drain_resume_redraw(&mut || term.handle_resize())?;
         #[cfg(not(unix))]
         let resumed = false;
         let (w, h) = term.size();
-        // Issue #490: with `idle_redraw(false)`, skip frames nothing can change.
         let signals = LoopSignals {
             input: !events.is_empty(),
             resumed,
@@ -203,11 +124,7 @@ fn run_with_inner(config: RunConfig, mut f: impl FnMut(&mut Context)) -> io::Res
             )? {
                 break;
             }
-            // #490: an unchanged frame lets an idle-skipping loop go quiet.
             record_frame_change(&mut state, &config, term.last_flush_changed());
-            // Issue #233: full-screen mode has no scrollback channel — warn and
-            // drop any `ui.static_log(...)` lines so they do not leak into the
-            // next frame's named_states.
             discard_static_log(&mut state, "full-screen run()");
             events = std::mem::take(&mut state.events_buf);
         }
@@ -302,36 +219,14 @@ pub(crate) fn localize_inline_events(
     });
 }
 
-/// Run the TUI in inline mode with default configuration.
-///
-/// Renders `height` rows directly below the current cursor position without
-/// entering alternate screen mode. Useful for CLI tools that want a small
-/// interactive widget below the prompt.
-///
-/// `height` is the reserved inline render area in terminal rows.
-/// The rest of the terminal stays in normal scrollback mode.
-/// A zero height returns [`io::ErrorKind::InvalidInput`]; non-terminal stdin or
-/// stdout returns [`io::ErrorKind::NotConnected`].
-///
-/// # Example
-///
-/// ```no_run
-/// fn main() -> std::io::Result<()> {
-///     slt::run_inline(3, |ui| {
-///         ui.text("Inline TUI — no alternate screen");
-///     })
-/// }
-/// ```
+#[doc = " Run the TUI in inline mode with default configuration."]
 #[cfg(feature = "crossterm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
 pub fn run_inline(height: u32, f: impl FnMut(&mut Context)) -> io::Result<()> {
     run_inline_with(height, RunConfig::default(), f)
 }
 
-/// Run the TUI in inline mode with custom configuration.
-///
-/// Like [`run_inline`], but accepts a [`RunConfig`] to control tick rate,
-/// mouse support, and theming.
+#[doc = " Run the TUI in inline mode with custom configuration."]
 #[cfg(feature = "crossterm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
 pub fn run_inline_with(
@@ -365,7 +260,6 @@ fn run_inline_with_inner(
     if config.theme.bg != Color::Reset {
         term.theme_bg = Some(config.theme.bg);
     }
-    // Issue #263: install the unix Ctrl+Z / `fg` suspend handler for the loop.
     #[cfg(unix)]
     let _suspend_guard = if config.handle_suspend {
         Some(install_suspend_handler(term.session_snapshot())?)
@@ -377,13 +271,11 @@ fn run_inline_with_inner(
 
     loop {
         let frame_start = Instant::now();
-        // Issue #263: after a SIGCONT resume, repaint the whole frame.
         #[cfg(unix)]
         let resumed = drain_resume_redraw(&mut || term.handle_resize())?;
         #[cfg(not(unix))]
         let resumed = false;
         let (w, h) = term.size();
-        // Issue #490: with `idle_redraw(false)`, skip frames nothing can change.
         let signals = LoopSignals {
             input: !events.is_empty(),
             resumed,
@@ -401,10 +293,7 @@ fn run_inline_with_inner(
             )? {
                 break;
             }
-            // #490: an unchanged frame lets an idle-skipping loop go quiet.
             record_frame_change(&mut state, &config, term.last_flush_changed());
-            // Issue #233: inline mode without `StaticOutput` has no scrollback
-            // channel either — warn and drop any pending lines.
             discard_static_log(&mut state, "run_inline()");
             events = std::mem::take(&mut state.events_buf);
         }
@@ -442,15 +331,7 @@ fn run_inline_with_inner(
     Ok(())
 }
 
-/// Run the TUI in static-output mode.
-///
-/// Static lines written through [`StaticOutput`] are printed into terminal
-/// scrollback, while the interactive UI stays rendered in a fixed-height inline
-/// area at the bottom.
-///
-/// Use this when you want a log-style output stream above a live inline UI.
-/// A zero dynamic height returns [`io::ErrorKind::InvalidInput`]; non-terminal
-/// stdin or stdout returns [`io::ErrorKind::NotConnected`].
+#[doc = " Run the TUI in static-output mode."]
 #[cfg(feature = "crossterm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
 pub fn run_static(
@@ -461,10 +342,7 @@ pub fn run_static(
     run_static_with(output, dynamic_height, RunConfig::default(), f)
 }
 
-/// Run the TUI in static-output mode with custom configuration.
-///
-/// Like [`run_static`] but accepts a [`RunConfig`] for theme, mouse, tick rate,
-/// and other settings.
+#[doc = " Run the TUI in static-output mode with custom configuration."]
 #[cfg(feature = "crossterm")]
 #[cfg_attr(docsrs, doc(cfg(feature = "crossterm")))]
 pub fn run_static_with(
@@ -501,7 +379,6 @@ fn run_static_with_inner(
     if config.theme.bg != Color::Reset {
         term.theme_bg = Some(config.theme.bg);
     }
-    // Issue #263: install the unix Ctrl+Z / `fg` suspend handler for the loop.
     #[cfg(unix)]
     let _suspend_guard = if config.handle_suspend {
         Some(install_suspend_handler(term.session_snapshot())?)
@@ -514,13 +391,11 @@ fn run_static_with_inner(
 
     loop {
         let frame_start = Instant::now();
-        // Issue #263: after a SIGCONT resume, repaint the whole frame.
         #[cfg(unix)]
         let resumed = drain_resume_redraw(&mut || term.handle_resize())?;
         #[cfg(not(unix))]
         let resumed = false;
         let (w, h) = term.size();
-        // Issue #490: with `idle_redraw(false)`, skip frames nothing can change.
         let signals = LoopSignals {
             input: !events.is_empty(),
             resumed,
@@ -537,12 +412,9 @@ fn run_static_with_inner(
                 true,
                 &mut f,
             )?;
-            // #490: an unchanged frame lets an idle-skipping loop go quiet.
             if keep_running {
                 record_frame_change(&mut state, &config, term.last_flush_changed());
             }
-            // Issue #233: drain any `ui.static_log(...)` lines queued during the
-            // frame closure into `output`, then flush them before any exit path.
             for line in drain_static_log(&mut state) {
                 output.println(line);
             }
@@ -599,14 +471,6 @@ pub(super) fn write_static_lines_to(
     stdout.flush()
 }
 
-/// Drain any [`Context::static_log`] lines accumulated during the most recent
-/// frame from the persisted [`FrameState`] (issue #233).
-///
-/// After [`run_frame_kernel`] returns, `state.named_states` owns the buffer.
-/// This helper drains it back to a `Vec<String>` so the runtime can flush
-/// the lines through whichever scrollback mechanism is appropriate
-/// (`run_static_with` writes them above the inline region; other run modes
-/// drop them with a debug warning).
 #[cfg(feature = "crossterm")]
 pub(crate) fn drain_static_log(state: &mut FrameState) -> Vec<String> {
     if let Some(boxed) = state.named_states.get_mut(STATIC_LOG_NAMED_STATE_KEY)
@@ -617,11 +481,6 @@ pub(crate) fn drain_static_log(state: &mut FrameState) -> Vec<String> {
     Vec::new()
 }
 
-/// Discard any [`Context::static_log`] lines that accumulated during the
-/// most recent frame and emit a debug warning (issue #233).
-///
-/// Used by run modes that have no scrollback channel (full-screen,
-/// inline-without-static, async). Release builds silently drop the buffer.
 #[cfg(feature = "crossterm")]
 pub(super) fn discard_static_log(state: &mut FrameState, mode: &str) {
     let drained = drain_static_log(state);
@@ -645,19 +504,6 @@ pub(super) fn discard_static_log(state: &mut FrameState, mode: &str) {
     }
 }
 
-/// Number of `on_resize` invocations a batch of events should trigger.
-///
-/// Resize coalescing: a single poll batch may deliver a burst of
-/// `Event::Resize` events while a user drags the window edge. Each
-/// [`Terminal::handle_resize`](crate::terminal::Terminal::handle_resize) does a
-/// `terminal::size()` syscall, two buffer reallocations, and a `Clear(All)`, so
-/// firing it per-event is pure waste — only the *final* geometry matters and
-/// `handle_resize` always reads the live terminal size, not the per-event
-/// payload. This helper returns `1` if the batch contains any resize and `0`
-/// otherwise, so the caller can collapse the burst into one end-of-batch call.
-///
-/// Kept as a pure function (no I/O) so the coalescing rule is unit-testable
-/// without a real crossterm event source.
 #[cfg(feature = "crossterm")]
 #[inline]
 pub(super) fn resize_invocations_for_batch(events: &[Event]) -> usize {
@@ -673,23 +519,6 @@ fn input_poll_wait(state: &FrameState, size: (u32, u32), idle: Duration) -> Dura
     }
 }
 
-/// Poll for terminal events, handling resize, Ctrl-C, F12 debug toggle,
-/// and layout cache invalidation. Returns `Ok(false)` when the loop should exit.
-///
-/// `handle_ctrl_c` controls whether Ctrl+C exits the loop (`true`, the
-/// default) or is delivered to the frame closure as a regular key
-/// event (`false`, RataTUI parity, issue #238).
-///
-/// Resize events within one poll batch are *coalesced*: `on_resize`
-/// is invoked at most once, after the whole batch is drained, using the final
-/// terminal size (`handle_resize` re-reads `terminal::size()`). Dragging a
-/// window edge can emit dozens of `Event::Resize` per poll; firing the
-/// `Clear(All)` + double realloc + `size()` syscall for each is wasted work
-/// when only the last geometry survives. The SIGCONT/resume redraw path in
-/// [`run_with`] is unaffected — it calls `handle_resize` directly, outside this
-/// function.
-/// The `RunConfig` input settings the poller applies, with the mouse mode
-/// already resolved for the run mode (#444).
 #[cfg(feature = "crossterm")]
 #[derive(Clone, Copy)]
 pub(super) struct InputPolicy {
@@ -700,7 +529,6 @@ pub(super) struct InputPolicy {
 
 #[cfg(feature = "crossterm")]
 impl InputPolicy {
-    /// Fullscreen runs: the automatic mouse default is `Drag` / `Click`.
     pub(super) fn fullscreen(config: &RunConfig) -> Self {
         Self {
             handle_ctrl_c: config.handle_ctrl_c,
@@ -709,7 +537,6 @@ impl InputPolicy {
         }
     }
 
-    /// Inline and static runs: the automatic mouse default is `Off`.
     pub(super) fn inline(config: &RunConfig) -> Self {
         Self {
             mouse_mode: config.effective_inline_mouse_mode(),
@@ -735,8 +562,6 @@ pub(super) fn poll_events(
     } = policy;
     let mut has_resize = false;
     let batch_start = events.len();
-    // #444: drop pointer events above the requested reporting level (Windows
-    // consoles report every mouse record regardless of the mode).
 
     fn process_ev(ev: &Event, has_resize: &mut bool) {
         *has_resize |= matches!(ev, Event::Resize(_, _));
@@ -753,17 +578,12 @@ pub(super) fn poll_events(
                 on_suspend()?;
                 return Ok(true);
             }
-            // Resize is recorded (via `has_resize`) but not yet acted on — the
-            // single `on_resize` call is deferred to end-of-batch so a burst
-            // collapses into one geometry sync.
             process_ev(&ev, &mut has_resize);
             if accept_input && mouse_mode.admits(&ev) {
                 events.push(ev);
             }
         }
 
-        // Unmapped native events (for example media keys) also consume the
-        // budget, otherwise a filtered-event flood can starve UI frames.
         while raw_events < 256 && events.len() < 256 && event::poll(Duration::ZERO)? {
             let raw = event::read()?;
             raw_events += 1;
@@ -783,9 +603,6 @@ pub(super) fn poll_events(
         }
     }
 
-    // Coalesced resize: fire `on_resize` exactly once for the whole batch,
-    // after every event has been read, so it picks up the final terminal size.
-    // `has_resize` is the per-batch "saw a resize" flag set by `process_ev`.
     if accept_input {
         debug_assert_eq!(
             usize::from(has_resize),
@@ -795,7 +612,6 @@ pub(super) fn poll_events(
     }
     if has_resize {
         on_resize()?;
-        // #490: the resize cleared the screen; the next iteration repaints.
         state.idle.force();
     }
 

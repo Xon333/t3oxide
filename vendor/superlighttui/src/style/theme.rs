@@ -1,68 +1,50 @@
-//! [`Theme`], the spacing scale, theme color tokens, syntax palettes and the
-//! built-in presets.
-
 use super::*;
 
-/// Spacing scale for consistent padding, margin, and gap values.
-///
-/// All values are in terminal cells. The scale is relative to [`Spacing::base`],
-/// which defaults to 1 cell. Use [`Theme::spacing`] to access the active scale,
-/// or [`crate::Context::spacing`] for convenience.
-///
-/// # Example
-///
-/// ```
-/// use slt::Spacing;
-///
-/// let sp = Spacing::new(1);
-/// assert_eq!(sp.sm(), 2);
-/// assert_eq!(sp.md(), 3);
-/// assert_eq!(sp.xl(), 6);
-/// ```
+#[doc = " Spacing scale for consistent padding, margin, and gap values."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Spacing {
-    /// Base unit in terminal cells. Defaults to 1.
+    #[doc = " Base unit in terminal cells. Defaults to 1."]
     pub base: u32,
 }
 
 impl Spacing {
-    /// Create a spacing scale with the given base unit.
+    #[doc = " Create a spacing scale with the given base unit."]
     pub const fn new(base: u32) -> Self {
         Self { base }
     }
 
-    /// Zero spacing.
+    #[doc = " Zero spacing."]
     pub const fn none(&self) -> u32 {
         0
     }
 
-    /// Extra-small spacing (1× base).
+    #[doc = " Extra-small spacing (1× base)."]
     pub const fn xs(&self) -> u32 {
         self.base
     }
 
-    /// Small spacing (2× base).
+    #[doc = " Small spacing (2× base)."]
     pub const fn sm(&self) -> u32 {
         self.base * 2
     }
 
-    /// Medium spacing (3× base).
+    #[doc = " Medium spacing (3× base)."]
     pub const fn md(&self) -> u32 {
         self.base * 3
     }
 
-    /// Large spacing (4× base).
+    #[doc = " Large spacing (4× base)."]
     pub const fn lg(&self) -> u32 {
         self.base * 4
     }
 
-    /// Extra-large spacing (6× base).
+    #[doc = " Extra-large spacing (6× base)."]
     pub const fn xl(&self) -> u32 {
         self.base * 6
     }
 
-    /// Double extra-large spacing (8× base).
+    #[doc = " Double extra-large spacing (8× base)."]
     pub const fn xxl(&self) -> u32 {
         self.base * 8
     }
@@ -74,109 +56,78 @@ impl Default for Spacing {
     }
 }
 
-/// Semantic color token that resolves against the active [`Theme`].
-///
-/// Use this when you want colors to automatically follow theme changes
-/// without hardcoding specific [`Color`] values. Resolve with
-/// [`Theme::resolve`] or [`crate::Context::color`].
-///
-/// # Example
-///
-/// ```
-/// use slt::{Theme, ThemeColor};
-///
-/// let theme = Theme::dark();
-/// let color = theme.resolve(ThemeColor::Primary);
-/// assert_eq!(color, theme.primary);
-/// ```
+#[doc = " Semantic color token that resolves against the active [`Theme`]."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum ThemeColor {
-    /// Primary accent color.
+    #[doc = " Primary accent color."]
     Primary,
-    /// Secondary accent color.
+    #[doc = " Secondary accent color."]
     Secondary,
-    /// Decorative accent color.
+    #[doc = " Decorative accent color."]
     Accent,
-    /// Default text color.
+    #[doc = " Default text color."]
     Text,
-    /// Dimmed text color.
+    #[doc = " Dimmed text color."]
     TextDim,
-    /// Border color for unfocused containers.
+    #[doc = " Border color for unfocused containers."]
     Border,
-    /// Background color.
+    #[doc = " Background color."]
     Bg,
-    /// Success indicator color.
+    #[doc = " Success indicator color."]
     Success,
-    /// Warning indicator color.
+    #[doc = " Warning indicator color."]
     Warning,
-    /// Error indicator color.
+    #[doc = " Error indicator color."]
     Error,
-    /// Selected item background.
+    #[doc = " Selected item background."]
     SelectedBg,
-    /// Selected item foreground.
+    #[doc = " Selected item foreground."]
     SelectedFg,
-    /// Surface background for elevated containers.
+    #[doc = " Surface background for elevated containers."]
     Surface,
-    /// Surface hover state.
+    #[doc = " Surface hover state."]
     SurfaceHover,
-    /// Text color readable on surface backgrounds.
+    #[doc = " Text color readable on surface backgrounds."]
     SurfaceText,
-    /// Informational indicator (resolves to primary).
+    #[doc = " Informational indicator (resolves to primary)."]
     Info,
-    /// Hyperlink color (resolves to primary).
+    #[doc = " Hyperlink color (resolves to primary)."]
     Link,
-    /// Focus ring outline color (resolves to primary).
+    #[doc = " Focus ring outline color (resolves to primary)."]
     FocusRing,
-    /// A literal color value, not resolved from the theme.
+    #[doc = " A literal color value, not resolved from the theme."]
     Custom(Color),
 }
 
-/// Per-token-category colors for syntax highlighting, resolved through the [`Theme`].
-///
-/// Tree-sitter highlight capture names are mapped onto these nine categories so
-/// that code blocks adopt the active theme's palette instead of a hardcoded
-/// One Dark scheme. Neutral tokens (comments, operators, plain variables,
-/// punctuation) continue to resolve through [`Theme::text`]/[`Theme::text_dim`]
-/// and are not represented here.
-///
-/// # Example
-///
-/// ```
-/// use slt::{SyntaxPalette, Theme};
-///
-/// let theme = Theme::nord();
-/// // `keyword`-class tokens render with Nord's mauve, not One Dark purple.
-/// let kw: slt::Color = theme.syntax.keyword;
-/// assert_eq!(kw, SyntaxPalette::nord().keyword);
-/// ```
+#[doc = " Per-token-category colors for syntax highlighting, resolved through the [`Theme`]."]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SyntaxPalette {
-    /// Keywords (`fn`, `let`, `if`, `return`, ...).
+    #[doc = " Keywords (`fn`, `let`, `if`, `return`, ...)."]
     pub keyword: Color,
-    /// String and char literals.
+    #[doc = " String and char literals."]
     pub string: Color,
-    /// Numeric literals.
+    #[doc = " Numeric literals."]
     pub number: Color,
-    /// Function and method names.
+    #[doc = " Function and method names."]
     pub function: Color,
-    /// Macro invocations (e.g. `println!`).
+    #[doc = " Macro invocations (e.g. `println!`)."]
     pub macro_: Color,
-    /// Type names, builtins, and constructors.
+    #[doc = " Type names, builtins, and constructors."]
     pub type_: Color,
-    /// Constants, builtin constants, and attribute values.
+    #[doc = " Constants, builtin constants, and attribute values."]
     pub constant: Color,
-    /// Object/struct properties and fields.
+    #[doc = " Object/struct properties and fields."]
     pub property: Color,
-    /// Markup tags and tag-like builtin variables.
+    #[doc = " Markup tags and tag-like builtin variables."]
     pub tag: Color,
 }
 
 impl SyntaxPalette {
-    /// One Dark (Atom) palette — the historical default used by
-    /// [`Theme::dark`] and [`Theme::one_dark`].
+    #[doc = " One Dark (Atom) palette — the historical default used by"]
+    #[doc = " [`Theme::dark`] and [`Theme::one_dark`]."]
     pub const fn one_dark() -> Self {
         Self {
             keyword: Color::Rgb(198, 120, 221),
@@ -191,8 +142,8 @@ impl SyntaxPalette {
         }
     }
 
-    /// One Light palette — the historical light-variant default used by
-    /// [`Theme::light`] and [`Theme::solarized_light`].
+    #[doc = " One Light palette — the historical light-variant default used by"]
+    #[doc = " [`Theme::light`] and [`Theme::solarized_light`]."]
     pub const fn one_light() -> Self {
         Self {
             keyword: Color::Rgb(166, 38, 164),
@@ -207,7 +158,7 @@ impl SyntaxPalette {
         }
     }
 
-    /// Dracula palette.
+    #[doc = " Dracula palette."]
     pub const fn dracula() -> Self {
         Self {
             keyword: Color::Rgb(255, 121, 198),
@@ -222,7 +173,7 @@ impl SyntaxPalette {
         }
     }
 
-    /// Catppuccin Mocha palette.
+    #[doc = " Catppuccin Mocha palette."]
     pub const fn catppuccin() -> Self {
         Self {
             keyword: Color::Rgb(203, 166, 247),
@@ -237,7 +188,7 @@ impl SyntaxPalette {
         }
     }
 
-    /// Nord palette.
+    #[doc = " Nord palette."]
     pub const fn nord() -> Self {
         Self {
             keyword: Color::Rgb(180, 142, 173),
@@ -252,7 +203,7 @@ impl SyntaxPalette {
         }
     }
 
-    /// Solarized Dark palette.
+    #[doc = " Solarized Dark palette."]
     pub const fn solarized_dark() -> Self {
         Self {
             keyword: Color::Rgb(133, 153, 0),
@@ -267,7 +218,7 @@ impl SyntaxPalette {
         }
     }
 
-    /// Solarized Light palette.
+    #[doc = " Solarized Light palette."]
     pub const fn solarized_light() -> Self {
         Self {
             keyword: Color::Rgb(133, 153, 0),
@@ -282,7 +233,7 @@ impl SyntaxPalette {
         }
     }
 
-    /// Tokyo Night palette.
+    #[doc = " Tokyo Night palette."]
     pub const fn tokyo_night() -> Self {
         Self {
             keyword: Color::Rgb(187, 154, 247),
@@ -297,7 +248,7 @@ impl SyntaxPalette {
         }
     }
 
-    /// Gruvbox Dark palette.
+    #[doc = " Gruvbox Dark palette."]
     pub const fn gruvbox_dark() -> Self {
         Self {
             keyword: Color::Rgb(251, 73, 52),
@@ -319,80 +270,59 @@ impl Default for SyntaxPalette {
     }
 }
 
-/// A color theme that flows through all widgets automatically.
-///
-/// Construct with [`Theme::dark()`] or [`Theme::light()`], or use
-/// [`Theme::builder()`] for custom themes. Pass via [`crate::RunConfig`]
-/// and every widget picks up the colors without any extra wiring.
-///
-/// # Example
-///
-/// ```
-/// use slt::{Color, Theme};
-///
-/// let theme = Theme::builder()
-///     .primary(Color::Rgb(255, 107, 107))
-///     .build();
-/// ```
+#[doc = " A color theme that flows through all widgets automatically."]
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(default))]
 pub struct Theme {
-    /// Primary accent color, used for focused borders and highlights.
+    #[doc = " Primary accent color, used for focused borders and highlights."]
     pub primary: Color,
-    /// Secondary accent color, used for less prominent highlights.
+    #[doc = " Secondary accent color, used for less prominent highlights."]
     pub secondary: Color,
-    /// Accent color for decorative elements.
+    #[doc = " Accent color for decorative elements."]
     pub accent: Color,
-    /// Default foreground text color.
+    #[doc = " Default foreground text color."]
     pub text: Color,
-    /// Dimmed text color for secondary labels and hints.
+    #[doc = " Dimmed text color for secondary labels and hints."]
     pub text_dim: Color,
-    /// Border color for unfocused containers.
+    #[doc = " Border color for unfocused containers."]
     pub border: Color,
-    /// Background color. Typically [`Color::Reset`] to inherit the terminal background.
+    #[doc = " Background color. Typically [`Color::Reset`] to inherit the terminal background."]
     pub bg: Color,
-    /// Color for success states (e.g., toast notifications).
+    #[doc = " Color for success states (e.g., toast notifications)."]
     pub success: Color,
-    /// Color for warning states.
+    #[doc = " Color for warning states."]
     pub warning: Color,
-    /// Color for error states.
+    #[doc = " Color for error states."]
     pub error: Color,
-    /// Background color for selected list/table rows.
+    #[doc = " Background color for selected list/table rows."]
     pub selected_bg: Color,
-    /// Foreground color for selected list/table rows.
+    #[doc = " Foreground color for selected list/table rows."]
     pub selected_fg: Color,
-    /// Background for selected text inside `text_input` / `textarea`
-    /// (issue #465). `None` (the default for every preset) uses
-    /// [`selected_bg`](Self::selected_bg) with
-    /// [`selected_fg`](Self::selected_fg); see
-    /// [`text_selection_style`](Self::text_selection_style).
+    #[doc = " Background for selected text inside `text_input` / `textarea`"]
+    #[doc = " (issue #465). `None` (the default for every preset) uses"]
+    #[doc = " [`selected_bg`](Self::selected_bg) with"]
+    #[doc = " [`selected_fg`](Self::selected_fg); see"]
+    #[doc = " [`text_selection_style`](Self::text_selection_style)."]
     #[cfg_attr(feature = "serde", serde(default))]
     pub selection_bg: Option<Color>,
-    /// Subtle surface color for card backgrounds and elevated containers.
+    #[doc = " Subtle surface color for card backgrounds and elevated containers."]
     pub surface: Color,
-    /// Hover/active surface color, one step brighter than `surface`.
-    ///
-    /// Used for interactive element hover states. Should be visually
-    /// distinguishable from both `surface` and `border`.
+    #[doc = " Hover/active surface color, one step brighter than `surface`."]
     pub surface_hover: Color,
-    /// Secondary text color guaranteed readable on `surface` backgrounds.
-    ///
-    /// Use this instead of `text_dim` when rendering on `surface`-colored
-    /// containers. `text_dim` is tuned for the main `bg`; on `surface` it
-    /// may lack contrast.
+    #[doc = " Secondary text color guaranteed readable on `surface` backgrounds."]
     pub surface_text: Color,
-    /// Whether this theme is a dark theme. Used to initialize dark mode in Context.
+    #[doc = " Whether this theme is a dark theme. Used to initialize dark mode in Context."]
     pub is_dark: bool,
-    /// Spacing scale for consistent padding, margin, and gap values.
+    #[doc = " Spacing scale for consistent padding, margin, and gap values."]
     pub spacing: Spacing,
-    /// Per-token-category colors used to drive syntax highlighting.
+    #[doc = " Per-token-category colors used to drive syntax highlighting."]
     pub syntax: SyntaxPalette,
 }
 
 impl Theme {
-    /// Resolve a [`ThemeColor`] token to a concrete [`Color`].
+    #[doc = " Resolve a [`ThemeColor`] token to a concrete [`Color`]."]
     pub fn resolve(&self, token: ThemeColor) -> Color {
         match token {
             ThemeColor::Primary => self.primary,
@@ -415,29 +345,12 @@ impl Theme {
         }
     }
 
-    /// Return a text color with guaranteed contrast against the given background.
-    ///
-    /// Delegates to [`Color::contrast_fg`].
+    #[doc = " Return a text color with guaranteed contrast against the given background."]
     pub fn contrast_text_on(&self, bg: Color) -> Color {
         Color::contrast_fg(bg)
     }
 
-    /// Style for selected text inside `text_input` / `textarea` (issue #465).
-    ///
-    /// Uses [`selection_bg`](Self::selection_bg) with a contrasting
-    /// foreground when set, otherwise [`selected_bg`](Self::selected_bg) /
-    /// [`selected_fg`](Self::selected_fg), so existing themes need no edits.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::{Color, Theme};
-    ///
-    /// let theme = Theme::dark();
-    /// assert_eq!(theme.text_selection_style().bg, Some(theme.selected_bg));
-    /// let custom = Theme::builder().selection_bg(Color::Rgb(60, 60, 120)).build();
-    /// assert_eq!(custom.text_selection_style().bg, Some(Color::Rgb(60, 60, 120)));
-    /// ```
+    #[doc = " Style for selected text inside `text_input` / `textarea` (issue #465)."]
     pub fn text_selection_style(&self) -> crate::style::Style {
         match self.selection_bg {
             Some(bg) => crate::style::Style::new()
@@ -449,14 +362,12 @@ impl Theme {
         }
     }
 
-    /// Blend a color with the theme's background at the given alpha.
-    ///
-    /// `alpha = 0.0` returns `self.bg`, `alpha = 1.0` returns `color` unchanged.
+    #[doc = " Blend a color with the theme's background at the given alpha."]
     pub fn overlay_f64(&self, color: Color, alpha: f64) -> Color {
         color.blend_f64(self.bg, alpha)
     }
 
-    /// Create a dark theme with cyan primary and white text.
+    #[doc = " Create a dark theme with cyan primary and white text."]
     pub const fn dark() -> Self {
         Self {
             primary: Color::Cyan,
@@ -481,7 +392,7 @@ impl Theme {
         }
     }
 
-    /// Create a light theme with high-contrast dark text on light backgrounds.
+    #[doc = " Create a light theme with high-contrast dark text on light backgrounds."]
     pub const fn light() -> Self {
         Self {
             primary: Color::Rgb(37, 99, 235),
@@ -506,22 +417,7 @@ impl Theme {
         }
     }
 
-    /// Create a [`ThemeBuilder`] for configuring a custom theme.
-    ///
-    /// Unset fields fall back to [`Theme::dark()`] defaults. Use
-    /// [`Theme::builder_from`] to start from a different base, or
-    /// [`Theme::light_builder`] for a light-base shorthand.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::{Color, Theme};
-    ///
-    /// let theme = Theme::builder()
-    ///     .primary(Color::Rgb(255, 107, 107))
-    ///     .accent(Color::Cyan)
-    ///     .build();
-    /// ```
+    #[doc = " Create a [`ThemeBuilder`] for configuring a custom theme."]
     pub const fn builder() -> ThemeBuilder {
         ThemeBuilder {
             primary: None,
@@ -546,25 +442,7 @@ impl Theme {
         }
     }
 
-    /// Create a [`ThemeBuilder`] pre-filled with every field from `base`.
-    ///
-    /// Only fields explicitly overridden via builder methods will differ
-    /// from `base`; unset fields keep `base`'s value (rather than falling
-    /// back to [`Theme::dark()`] defaults as plain [`Theme::builder`]
-    /// does). Useful for deriving variants from any preset.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::{Color, Theme};
-    ///
-    /// // Nord variant: keep all Nord colors but override primary.
-    /// let custom_nord = Theme::builder_from(Theme::nord())
-    ///     .primary(Color::Rgb(255, 0, 0))
-    ///     .build();
-    /// assert_eq!(custom_nord.bg, Theme::nord().bg);
-    /// assert_eq!(custom_nord.primary, Color::Rgb(255, 0, 0));
-    /// ```
+    #[doc = " Create a [`ThemeBuilder`] pre-filled with every field from `base`."]
     pub const fn builder_from(base: Theme) -> ThemeBuilder {
         ThemeBuilder {
             primary: Some(base.primary),
@@ -589,28 +467,12 @@ impl Theme {
         }
     }
 
-    /// Convenience: builder pre-filled with all [`Theme::light()`] fields.
-    ///
-    /// Equivalent to `Theme::builder_from(Theme::light())`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::{Color, Theme};
-    ///
-    /// let my_light = Theme::light_builder()
-    ///     .primary(Color::Rgb(0, 100, 200))
-    ///     .build();
-    /// assert!(!my_light.is_dark);
-    /// assert_eq!(my_light.primary, Color::Rgb(0, 100, 200));
-    /// // bg stays light (not dark()'s Reset)
-    /// assert_eq!(my_light.bg, Theme::light().bg);
-    /// ```
+    #[doc = " Convenience: builder pre-filled with all [`Theme::light()`] fields."]
     pub const fn light_builder() -> ThemeBuilder {
         Self::builder_from(Self::light())
     }
 
-    /// Dracula theme — purple primary on dark gray.
+    #[doc = " Dracula theme — purple primary on dark gray."]
     pub fn dracula() -> Self {
         Self {
             primary: Color::Rgb(189, 147, 249),
@@ -635,7 +497,7 @@ impl Theme {
         }
     }
 
-    /// Catppuccin Mocha theme — lavender primary on dark base.
+    #[doc = " Catppuccin Mocha theme — lavender primary on dark base."]
     pub fn catppuccin() -> Self {
         Self {
             primary: Color::Rgb(180, 190, 254),
@@ -660,7 +522,7 @@ impl Theme {
         }
     }
 
-    /// Nord theme — frost blue primary on polar night.
+    #[doc = " Nord theme — frost blue primary on polar night."]
     pub fn nord() -> Self {
         Self {
             primary: Color::Rgb(136, 192, 208),
@@ -685,7 +547,7 @@ impl Theme {
         }
     }
 
-    /// Solarized Dark theme — blue primary on dark base.
+    #[doc = " Solarized Dark theme — blue primary on dark base."]
     pub fn solarized_dark() -> Self {
         Self {
             primary: Color::Rgb(38, 139, 210),
@@ -710,7 +572,7 @@ impl Theme {
         }
     }
 
-    /// Solarized Light theme — warm ochre primary on light base.
+    #[doc = " Solarized Light theme — warm ochre primary on light base."]
     pub fn solarized_light() -> Self {
         Self {
             primary: Color::Rgb(38, 139, 210),
@@ -735,7 +597,7 @@ impl Theme {
         }
     }
 
-    /// Tokyo Night theme — blue primary on dark storm base.
+    #[doc = " Tokyo Night theme — blue primary on dark storm base."]
     pub fn tokyo_night() -> Self {
         Self {
             primary: Color::Rgb(122, 162, 247),
@@ -760,7 +622,7 @@ impl Theme {
         }
     }
 
-    /// Gruvbox Dark theme — warm, retro tones on dark background.
+    #[doc = " Gruvbox Dark theme — warm, retro tones on dark background."]
     pub fn gruvbox_dark() -> Self {
         Self {
             primary: Color::Rgb(215, 153, 33),
@@ -785,19 +647,7 @@ impl Theme {
         }
     }
 
-    /// Compact density preset: base spacing = 1.
-    ///
-    /// Use when terminal space is tight or you want maximum information
-    /// density. Built on [`Theme::dark()`] colors with `Spacing::new(1)`.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Theme;
-    ///
-    /// let theme = Theme::compact();
-    /// assert_eq!(theme.spacing.xs(), 1);
-    /// ```
+    #[doc = " Compact density preset: base spacing = 1."]
     pub const fn compact() -> Self {
         let base = Self::dark();
         Self {
@@ -806,21 +656,7 @@ impl Theme {
         }
     }
 
-    /// Comfortable density preset — base spacing = 2.
-    ///
-    /// Widgets use roughly twice the padding/margin of [`Theme::compact`],
-    /// improving readability in spacious terminals at the cost of fitting
-    /// less content per screen.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Theme;
-    ///
-    /// let theme = Theme::comfortable();
-    /// assert_eq!(theme.spacing.xs(), 2);
-    /// assert_eq!(theme.spacing.sm(), 4);
-    /// ```
+    #[doc = " Comfortable density preset — base spacing = 2."]
     pub const fn comfortable() -> Self {
         let base = Self::dark();
         Self {
@@ -829,21 +665,7 @@ impl Theme {
         }
     }
 
-    /// Spacious density preset — base spacing = 3.
-    ///
-    /// Tripled padding/margin compared to [`Theme::compact`] — best for
-    /// presentations, demos, or very wide terminals where "breathing room"
-    /// matters more than density.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::Theme;
-    ///
-    /// let theme = Theme::spacious();
-    /// assert_eq!(theme.spacing.xs(), 3);
-    /// assert_eq!(theme.spacing.sm(), 6);
-    /// ```
+    #[doc = " Spacious density preset — base spacing = 3."]
     pub const fn spacious() -> Self {
         let base = Self::dark();
         Self {
@@ -852,28 +674,14 @@ impl Theme {
         }
     }
 
-    /// Apply a [`Spacing`] scale on top of the current theme, returning a new theme.
-    ///
-    /// All other fields are preserved. Useful to adapt any preset (Nord,
-    /// Dracula, custom) to a new density without rebuilding the colors.
-    ///
-    /// # Example
-    ///
-    /// ```
-    /// use slt::{Spacing, Theme};
-    ///
-    /// let dense_nord = Theme::nord().with_spacing(Spacing::new(2));
-    /// assert_eq!(dense_nord.spacing.xs(), 2);
-    /// // Nord colors preserved.
-    /// assert_eq!(dense_nord.bg, Theme::nord().bg);
-    /// ```
+    #[doc = " Apply a [`Spacing`] scale on top of the current theme, returning a new theme."]
     #[must_use]
     pub const fn with_spacing(mut self, spacing: Spacing) -> Self {
         self.spacing = spacing;
         self
     }
 
-    /// One Dark theme (Atom) — cool blues and purples on dark gray.
+    #[doc = " One Dark theme (Atom) — cool blues and purples on dark gray."]
     pub fn one_dark() -> Self {
         Self {
             primary: Color::Rgb(97, 175, 239),
@@ -898,55 +706,14 @@ impl Theme {
         }
     }
 
-    /// Parse a [`Theme`] from a TOML document, ignoring any `[widgets]` block.
-    ///
-    /// The colors live under a top-level `[theme]` table; missing fields fall
-    /// back to [`Theme::dark()`]. Color values accept `#rrggbb`/`#rgb` hex,
-    /// named colors (`"cyan"`), or `indexed:N` palette indices. To also read
-    /// per-widget overrides, use [`ThemeFile::from_toml_str`] instead.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ThemeLoadError::Parse`] if the document is not valid TOML or
-    /// does not match the expected shape.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::Theme;
-    ///
-    /// let toml = r##"
-    /// [theme]
-    /// primary = "#ff6b6b"
-    /// bg = "#1e1e2e"
-    /// is_dark = true
-    /// "##;
-    /// let theme = Theme::from_toml_str(toml).unwrap();
-    /// assert_eq!(theme.primary, slt::Color::Rgb(255, 107, 107));
-    /// ```
+    #[doc = " Parse a [`Theme`] from a TOML document, ignoring any `[widgets]` block."]
     #[cfg(feature = "serde")]
     #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
     pub fn from_toml_str(src: &str) -> Result<Theme, ThemeLoadError> {
         ThemeFile::from_toml_str(src).map(|tf| tf.theme)
     }
 
-    /// Load a [`Theme`] from a TOML file at `path`, ignoring `[widgets]`.
-    ///
-    /// Convenience over [`ThemeFile::load`] when you only need the base theme.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ThemeLoadError::Io`] if the file cannot be read, or
-    /// [`ThemeLoadError::Parse`] if it is not valid TOML.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// use slt::Theme;
-    ///
-    /// let theme = Theme::load("theme.toml").unwrap();
-    /// println!("primary = {:?}", theme.primary);
-    /// ```
+    #[doc = " Load a [`Theme`] from a TOML file at `path`, ignoring `[widgets]`."]
     #[cfg(feature = "serde")]
     #[cfg_attr(docsrs, doc(cfg(feature = "serde")))]
     pub fn load(path: impl AsRef<std::path::Path>) -> Result<Theme, ThemeLoadError> {
@@ -954,7 +721,7 @@ impl Theme {
     }
 }
 
-/// Builder for creating custom themes with defaults from `Theme::dark()`.
+#[doc = " Builder for creating custom themes with defaults from `Theme::dark()`."]
 #[must_use = "ThemeBuilder does nothing until .build() is called"]
 pub struct ThemeBuilder {
     primary: Option<Color>,
@@ -979,127 +746,123 @@ pub struct ThemeBuilder {
 }
 
 impl ThemeBuilder {
-    /// Set the primary color.
+    #[doc = " Set the primary color."]
     pub const fn primary(mut self, color: Color) -> Self {
         self.primary = Some(color);
         self
     }
 
-    /// Set the secondary color.
+    #[doc = " Set the secondary color."]
     pub const fn secondary(mut self, color: Color) -> Self {
         self.secondary = Some(color);
         self
     }
 
-    /// Set the accent color.
+    #[doc = " Set the accent color."]
     pub const fn accent(mut self, color: Color) -> Self {
         self.accent = Some(color);
         self
     }
 
-    /// Set the main text color.
+    #[doc = " Set the main text color."]
     pub const fn text(mut self, color: Color) -> Self {
         self.text = Some(color);
         self
     }
 
-    /// Set the dimmed text color.
+    #[doc = " Set the dimmed text color."]
     pub const fn text_dim(mut self, color: Color) -> Self {
         self.text_dim = Some(color);
         self
     }
 
-    /// Set the border color.
+    #[doc = " Set the border color."]
     pub const fn border(mut self, color: Color) -> Self {
         self.border = Some(color);
         self
     }
 
-    /// Set the background color.
+    #[doc = " Set the background color."]
     pub const fn bg(mut self, color: Color) -> Self {
         self.bg = Some(color);
         self
     }
 
-    /// Set the success indicator color.
+    #[doc = " Set the success indicator color."]
     pub const fn success(mut self, color: Color) -> Self {
         self.success = Some(color);
         self
     }
 
-    /// Set the warning indicator color.
+    #[doc = " Set the warning indicator color."]
     pub const fn warning(mut self, color: Color) -> Self {
         self.warning = Some(color);
         self
     }
 
-    /// Set the error indicator color.
+    #[doc = " Set the error indicator color."]
     pub const fn error(mut self, color: Color) -> Self {
         self.error = Some(color);
         self
     }
 
-    /// Set the selected item background color.
+    #[doc = " Set the selected item background color."]
     pub const fn selected_bg(mut self, color: Color) -> Self {
         self.selected_bg = Some(color);
         self
     }
 
-    /// Set the selected item foreground color.
+    #[doc = " Set the selected item foreground color."]
     pub const fn selected_fg(mut self, color: Color) -> Self {
         self.selected_fg = Some(color);
         self
     }
 
-    /// Set the background of selected text in `text_input` / `textarea`
-    /// (issue #465). Without it, text selection uses `selected_bg` /
-    /// `selected_fg`.
+    #[doc = " Set the background of selected text in `text_input` / `textarea`"]
+    #[doc = " (issue #465). Without it, text selection uses `selected_bg` /"]
+    #[doc = " `selected_fg`."]
     pub const fn selection_bg(mut self, color: Color) -> Self {
         self.selection_bg = Some(color);
         self
     }
 
-    /// Set the surface background color.
+    #[doc = " Set the surface background color."]
     pub const fn surface(mut self, color: Color) -> Self {
         self.surface = Some(color);
         self
     }
 
-    /// Set the surface hover color.
+    #[doc = " Set the surface hover color."]
     pub const fn surface_hover(mut self, color: Color) -> Self {
         self.surface_hover = Some(color);
         self
     }
 
-    /// Set the surface text color.
+    #[doc = " Set the surface text color."]
     pub const fn surface_text(mut self, color: Color) -> Self {
         self.surface_text = Some(color);
         self
     }
 
-    /// Set the dark mode flag.
+    #[doc = " Set the dark mode flag."]
     pub const fn is_dark(mut self, is_dark: bool) -> Self {
         self.is_dark = Some(is_dark);
         self
     }
 
-    /// Set the spacing scale.
+    #[doc = " Set the spacing scale."]
     pub const fn spacing(mut self, spacing: Spacing) -> Self {
         self.spacing = Some(spacing);
         self
     }
 
-    /// Set the syntax-highlighting palette.
+    #[doc = " Set the syntax-highlighting palette."]
     pub const fn syntax(mut self, syntax: SyntaxPalette) -> Self {
         self.syntax = Some(syntax);
         self
     }
 
-    /// Build the theme. Unfilled fields use [`Theme::dark()`] defaults.
-    ///
-    /// `match` is used in place of [`Option::unwrap_or`] so the entire
-    /// builder chain compiles in `const` context. All fields
-    /// involved are `Copy`, so `Some(c) => c` is a plain bit-copy.
+    #[doc = " Build the theme. Unfilled fields use [`Theme::dark()`] defaults."]
     pub const fn build(self) -> Theme {
         let d = Theme::dark();
         Theme {
@@ -1208,7 +971,6 @@ mod tests {
 
     #[test]
     fn presets_carry_distinct_syntax_palettes() {
-        // A non-One-Dark preset must override the keyword color.
         assert_ne!(
             Theme::nord().syntax.keyword,
             SyntaxPalette::one_dark().keyword
@@ -1234,7 +996,6 @@ mod tests {
         let theme = Theme::builder_from(Theme::nord())
             .primary(Color::Rgb(255, 0, 0))
             .build();
-        // Syntax palette is preserved from the Nord base.
         assert_eq!(theme.syntax, Theme::nord().syntax);
     }
 
@@ -1346,8 +1107,6 @@ mod tests {
         assert!(t.is_dark);
     }
 
-    // --- regression: issue #106 Nord/Solarized text_dim collides with border ---
-
     #[test]
     fn theme_text_dim_ne_border() {
         for theme in [
@@ -1435,10 +1194,6 @@ mod tests {
         assert_eq!(fg, Color::Rgb(0, 0, 0));
     }
 
-    // --- regression: issue #109 ThemeBuilder methods are const fn ---
-
-    /// If this `const` evaluation ever fails to compile, a setter on
-    /// `ThemeBuilder` was accidentally demoted to a non-const fn.
     const _CONST_THEME: Theme = Theme::builder()
         .primary(Color::Rgb(255, 100, 100))
         .bg(Color::Rgb(20, 20, 20))
@@ -1448,24 +1203,17 @@ mod tests {
 
     #[test]
     fn theme_builder_const_eval() {
-        // Set fields take the override.
         assert_eq!(_CONST_THEME.primary, Color::Rgb(255, 100, 100));
         assert_eq!(_CONST_THEME.bg, Color::Rgb(20, 20, 20));
         assert_eq!(_CONST_THEME.spacing, Spacing::new(2));
-        // Unset fields fall back to Theme::dark() — verifies the const
-        // `match` arms in build() reproduce the unwrap_or semantics.
         let dark = Theme::dark();
         assert_eq!(_CONST_THEME.text, dark.text);
         assert_eq!(_CONST_THEME.border, dark.border);
         assert_eq!(_CONST_THEME.surface, dark.surface);
     }
 
-    // --- regression: issue #110 builder_from / light_builder ---
-
     #[test]
     fn builder_from_preserves_base_fields() {
-        // builder_from(base) must seed every field from `base`, so an
-        // empty .build() yields a theme equal to `base`.
         let nord = Theme::nord();
         let t = Theme::builder_from(nord).build();
         assert_eq!(t.primary, nord.primary);
@@ -1492,7 +1240,6 @@ mod tests {
         let t = Theme::builder_from(Theme::nord())
             .primary(Color::Rgb(255, 0, 0))
             .build();
-        // Only primary changed; all other Nord fields preserved.
         assert_eq!(t.primary, Color::Rgb(255, 0, 0));
         assert_eq!(t.bg, Theme::nord().bg);
         assert_eq!(t.text, Theme::nord().text);
@@ -1501,9 +1248,6 @@ mod tests {
 
     #[test]
     fn light_builder_starts_from_light_preset() {
-        // Without builder_from, a plain Theme::builder() would inherit
-        // dark() defaults — bg == Color::Reset — even when callers want
-        // a light-base theme. light_builder() must keep light defaults.
         let t = Theme::light_builder()
             .primary(Color::Rgb(0, 100, 200))
             .build();
@@ -1515,7 +1259,6 @@ mod tests {
         assert!(!t.is_dark);
     }
 
-    /// const-evaluation regression for builder_from + light_builder.
     const _CONST_LIGHT: Theme = Theme::light_builder().primary(Color::Rgb(1, 2, 3)).build();
 
     #[test]

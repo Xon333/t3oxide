@@ -537,7 +537,6 @@ fn historical_batch_form_preserves_identity_without_blocking_native_new() {
         "opening New only reads defaults"
     );
 
-    // A late acknowledgement may retire only its bound historical form.
     fixture
         .app
         .state
@@ -755,8 +754,6 @@ fn successful_same_id_recovery_preserves_identical_new_draft_with_or_without_cac
             .save_pending("native-test", PendingLane::Ordinary, record.clone())
             .unwrap();
 
-        // Native acceptance is real. Leave the local journal unresolved, as if
-        // the client exited between the acknowledgement and its local commit.
         let connection = Connection::start(fixture.app.environments[0].clone()).unwrap();
         connection.hello().unwrap();
         connection
@@ -774,8 +771,6 @@ fn successful_same_id_recovery_preserves_identical_new_draft_with_or_without_cac
             fixture.app.replace_text(message.into());
             fixture.app.flush_draft().unwrap();
         } else {
-            // The newer human draft can belong to a source that has not been
-            // opened in this process, so the recovery worker has no cache entry.
             assert!(fixture.app.draft_cache.lock().unwrap().is_empty());
             fixture
                 .app

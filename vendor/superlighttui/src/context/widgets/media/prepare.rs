@@ -1,6 +1,3 @@
-//! Image preparation caches, protocol encoders and half-block / RGBA
-//! fallback drawing for image widgets.
-
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

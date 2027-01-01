@@ -1,11 +1,7 @@
-//! Chart rendering entry point: turns a [`ChartConfig`] into styled rows of
-//! axis labels, plot cells and legend.
-
 use super::*;
 #[cfg(test)]
 use unicode_width::UnicodeWidthStr;
 
-/// Render a chart into styled row segments.
 pub(crate) fn render_chart(config: &ChartConfig) -> Vec<ChartRow> {
     let width = config.width as usize;
     let height = config.height as usize;
@@ -31,10 +27,6 @@ pub(crate) fn render_chart(config: &ChartConfig) -> Vec<ChartRow> {
         0
     };
 
-    // Row budget: title + top_frame + plot + axis_line + x_labels + [x_title] + bottom_frame
-    //           = title_rows + 1 + plot_height + 1 + 1 + x_title_rows + 1
-    //           = title_rows + plot_height + 3 + x_title_rows
-    // Solve for plot_height:
     let overhead = title_rows + frame_rows + x_axis_rows;
     if height <= overhead || width < 3 {
         return minimal_chart(config, width, frame_style, title_style);
@@ -80,7 +72,6 @@ pub(crate) fn render_chart(config: &ChartConfig) -> Vec<ChartRow> {
         config.legend,
         LegendPosition::TopRight | LegendPosition::BottomRight
     );
-    // Each legend row is `"  X name"` (2 spaces, 1-cell symbol, 1 space, name).
     const LEGEND_PREFIX_COLS: usize = 4;
     let legend_width_uncapped = if legend_on_right && !legend_items.is_empty() {
         legend_items
@@ -148,10 +139,6 @@ pub(crate) fn render_chart(config: &ChartConfig) -> Vec<ChartRow> {
     } else {
         width
     };
-    // Cap the legend so it never starves the plot. Reserve at least
-    // `MIN_PLOT_COLS` for the plot itself; if the leftover budget is smaller
-    // than `LEGEND_PREFIX_COLS + 1` we drop the legend entirely (a label of 0
-    // cells would render as just the colored prefix and confuse readers).
     const MIN_PLOT_COLS: usize = 4;
     let legend_budget = inner_width
         .saturating_sub(y_label_col_width)
@@ -293,7 +280,6 @@ pub(crate) fn render_chart(config: &ChartConfig) -> Vec<ChartRow> {
 
     let mut rows: Vec<ChartRow> = Vec::with_capacity(height);
 
-    // --- Title row ---
     if let Some(title) = &config.title {
         rows.push(ChartRow {
             segments: vec![(center_text(title, width), title_style)],
@@ -424,8 +410,6 @@ pub(crate) fn render_chart(config: &ChartConfig) -> Vec<ChartRow> {
 
         let mut x_label_line: Vec<String> = vec![" ".to_string(); plot_width];
         let mut occupied_until: usize = 0;
-        // Reserve the final endpoint before accepting interior labels. Dropping
-        // an overlapping label is preferable to hiding the range's upper bound.
         let final_start = x_tick_cols.last().and_then(|(col, label)| {
             let width = crate::width::unicode_width(label.as_str());
             (width > 0 && width <= plot_width)

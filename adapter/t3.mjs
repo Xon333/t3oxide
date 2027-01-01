@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
-// T3-specific compatibility boundary; never imported by the native app.
 import { readFile, lstat } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { Journal, journalScope } from './journal.mjs';
@@ -69,7 +68,6 @@ export async function firstScheduledTasks(rpc, signal) {
     const result = await new Promise((resolve, reject) => {
       abort = () => reject(new Fault('cancelled', 'Scheduled task read ended.'));
       signal.addEventListener('abort', abort, {once:true});
-      // This native stream emits a full list first. Later updates are optional.
       call = rpc.call('scheduledTasks.subscribe', {}, resolve);
       call.promise.then(() => reject(new Fault('unavailable', 'Scheduled task stream ended.')), reject);
     });
@@ -80,9 +78,6 @@ export async function firstScheduledTasks(rpc, signal) {
   }
 }
 
-// Coalesce useful frames without delaying every edit by a third of a second.
-// Structural reads have a separate sustained-rate ceiling: a burst can reveal
-// new content promptly without turning a busy stream into snapshot polling.
 export const SCHEDULING = Object.freeze({ frameMs: 80, structureMs: 120, refreshIntervalMs: 400, probeReceiptMs: 5000 });
 const HTTP_TIMEOUT_MS = 20_000;
 const SHELL_PATH = '/api/orchestration/shell';
@@ -91,8 +86,6 @@ const DASHBOARD_SHELL_PATH = COMPACT_SHELL_PATH + '&omitIdleSubagents=1';
 const RECENT_SHELL_PATH = DASHBOARD_SHELL_PATH + '&omitOlderSettled=1';
 const SHELL_READS = new Set([SHELL_PATH, COMPACT_SHELL_PATH, DASHBOARD_SHELL_PATH, RECENT_SHELL_PATH]);
 
-// The journal fingerprint already binds these values to the original operation.
-// Qualify legacy durable receipts too; never derive an answer from newer controls.
 function acceptedResult(op, action, result) {
   return op === 'answer' ? {...result, acknowledgement: {
     environmentId:action.environmentId, threadId:action.threadId,
@@ -186,12 +179,8 @@ export class T3 {
     this.stats = { httpBytes: 0, snapshots: 0, rpcEvents: 0, descriptors:0, tickets:0, sockets:0, frames:0, flushes:0, urgentRefreshes:0, rowSerializations:0 };
   }
   mark(stage, extra = {}) {
-    // Opt-in test instrumentation only. It never captures payloads, routes,
-    // thread/account identities, tokens, drafts or native configuration.
     this.trace?.({stage,at:this.now(),generation:this.generation,epoch:this.epoch,...extra});
   }
-  // Request-local scope keeps independent Stop/mutation work outside read
-  // cancellation. Retire the scope so inherited timers cannot reuse its signal.
   async read(signal, work) {
     const scope = {signal, active:true};
     try { return await this.readContext.run(scope, work); }
@@ -213,8 +202,6 @@ export class T3 {
     }).finally(() => signal?.removeEventListener('abort', abort))};
   }
   async http(path, method = 'GET', authenticated = true, signal) {
-    // The full metadata snapshot precedes client paging. Never extend the
-    // budget for transcripts, other HTTP resources or WebSocket frames.
     const shell = authenticated && method === 'GET' && SHELL_READS.has(path);
     const maxBytes = shell ? LIMIT.shell : LIMIT.upstream;
     signal = this.readSignal(signal);
@@ -261,8 +248,6 @@ export class T3 {
     } finally { clearTimeout(timeout); signal?.removeEventListener('abort', abort); this.controllers.delete(controller); }
   }
   probeBinding() {
-    // The receipt contains no reusable transport or mutation admission. Include
-    // private credentials only in this in-memory digest, never in diagnostics.
     return hash({environmentId:this.config.environmentId, baseUrl:this.config.baseUrl,
       token:this.config.token, allowWrites:this.config.allowWrites, protocol:2});
   }
@@ -310,8 +295,6 @@ export class T3 {
     return this.connectSocket(url.href, onClose, undefined, signal);
   }
   async scheduledTasks() {
-    // Older servers can reject this optional method at the protocol level.
-    // Keep that exchange off any socket carrying active conversations or writes.
     const request = this.readSignal();
     const timeout = AbortSignal.timeout(3000);
     const signal = request ? AbortSignal.any([request, timeout]) : timeout;
@@ -330,8 +313,6 @@ export class T3 {
     if (this.rpc) return;
     if (this.connecting) return this.connecting;
     this.wantConnection = true;
-    // Bootstrap is shared with independent Stop. A read may cancel its own
-    // subsequent I/O, but must not abort that shared connection establishment.
     this.connecting = this.readContext.run(null, async () => {
       const generation = ++this.generation;
       const hello = this.consumeProbeReceipt(generation - 1) ?? await this.probe(false);
@@ -408,8 +389,6 @@ export class T3 {
     return {...family, projects:projects?.projects ?? []};
   }
   async browseShell(omitIdle = false) {
-    // Family-capable hosts can still return the plain snapshot. Only the
-    // response marker authorizes v1 defaults. Do not opt into an ID table.
     const capabilities = this.descriptor.capabilities;
     let path = capabilities?.shellThreadFamilies === true ? COMPACT_SHELL_PATH : SHELL_PATH;
     if (omitIdle && capabilities?.shellThreadFamilies === true) {
@@ -417,7 +396,6 @@ export class T3 {
     }
     const shell = await this.http(path);
     if (shell?.compactShell !== true) return shell;
-    // Restore only fields used by navigation and nativeRevision. See NOTICE.
     requireThat(!Object.hasOwn(shell, 'ids'), 'Unexpected shell ID table.', 'incompatible');
     if (!Object.hasOwn(shell, 'threads')) shell.threads = [];
     if (!Object.hasOwn(shell, 'projects')) shell.projects = [];
@@ -449,8 +427,6 @@ export class T3 {
     const sourceThreadId = options.includeThreadId ? identifier(options.includeThreadId) : undefined;
     const exact = options.threadId && options.serverSearch !== true &&
       (sourceThreadId === undefined || sourceThreadId === options.threadId);
-    // Keep inclusive lists, search, Pins and explicit expansions complete.
-    // Doctor uses the same lightweight read as the launcher's first page.
     const doctor = options.limit === 1 && options.lifecycle === 'all' && options.includeChildren === undefined;
     const dashboard = (doctor || options.dashboardPriority === true && options.browsePriority === true) &&
       !options.navigationPinsOnly && !options.threadId && !options.serverSearch && !String(query).trim() &&
@@ -488,7 +464,6 @@ export class T3 {
     if (sourceThreadId) {
       try {
         if (omitIdle && !shell.threads.some(row => row.id === sourceThreadId)) {
-          // An already attached idle child can be outside the dashboard.
           const family = await this.exactShell(sourceThreadId);
           sourceThread = threadSummary({...family, projects:shell.projects}, sourceThreadId,
             this.providerIdentities, {...pinContext, partialChildren:false}).row;
@@ -510,16 +485,12 @@ export class T3 {
         requireThat(!ids.has(match.threadId) || ids.get(match.threadId) === match.projectId, 'Conflicting native search identity.', 'incompatible');
         ids.set(match.threadId,match.projectId);
       }
-      // Native recent-message search can omit names and delegated threads.
-      // Join message hits by both IDs and retain the shell's own name matches.
       const projects = new Map(shell.projects.map(p => [p.id,p.title]));
       const nameQuery = q.toLocaleLowerCase();
       const matchIds = new Set(shell.threads.filter(t => ids.get(t.id) === t.projectId ||
         `${t.title} ${projects.get(t.projectId) ?? ''}`.toLocaleLowerCase().includes(nameQuery)).map(t => t.id));
       const projected = threadList(shell,'',
         {...options,...pinContext,providerIdentities:this.providerIdentities,activeOnly:true,lifecycle:'all',includeChildren:true}, matchIds);
-      // This native API returns a capped matches array and no exhaustive/next
-      // marker. Never relabel a zero or full page as a complete global search.
       return {...projected,sourceThreadId,sourceThread,machineKind:this.machineKind(),query:q,serverSearch:true,
         searchScope:'shell names and native recent message search',searchIncomplete:true};
     }
@@ -536,7 +507,6 @@ export class T3 {
       const snapshot=await this.bounded(a.threadId,controller.signal);
       requireThat(generation===this.previewGeneration && !this.closed, 'Preview was superseded.', 'cancelled');
       const preview=modelView(snapshot,a.threadId,this.providerIdentities, false);
-      // No watch, seen mark, socket, request offer, journal or mutation authority.
       preview.state='synchronizing'; preview.live=false; preview.historical=false; preview.revision=1;
       preview.requests=[]; preview.activeRunId=null;
       trimView(preview); trimActivity(preview.activity,preview.sequence);
@@ -581,8 +551,6 @@ export class T3 {
         const file=await this.readCall('projects.readFile', {cwd:project.workspaceRoot,relativePath:'t3.json',allowMissing:true}).promise;
         if (file.exists !== false && !file.truncated) projectFile=projectFileDefaults(file.contents);
       } catch (error) {
-        // Native treats a missing/invalid project file as absent. Authentication,
-        // transport and unknown method failures must not silently pick root.
         if (!['not_found','ENOENT'].includes(error.code) && !/not found|no such file|ENOENT/iu.test(error.message ?? '')) throw error;
       }
     }
@@ -701,8 +669,6 @@ export class T3 {
     identifier(a.threadId, 'activity source thread'); identifier(a.itemId, 'activity item');
     requireThat(a.revision == null || typeof a.revision === 'string' && Buffer.byteLength(a.revision) <= 128,
       'Invalid activity revision.');
-    // UI reads name an offered source-qualified item. A CLI read instead names
-    // its exact source directly and never creates a detailed subscription.
     const epoch = this.epoch;
     const reviewed = () => !this.closed && (!a.viewThreadId || epoch === this.epoch &&
       this.current?.threadId === a.viewThreadId && this.current.activity?.items.some(item =>
@@ -728,7 +694,6 @@ export class T3 {
       return detail;
     } catch (error) {
       if (signal?.aborted || !reviewed()) throw new Fault('cancelled', 'Activity inspection was cancelled because the page changed.');
-      // Reads never acquire an uncertain mutation identity or a journal record.
       if (error instanceof Fault) throw new Fault(error.code, error.code === 'upstream_rejected'
         ? 'T3 could not read this activity item; check installed-host support or open it in full T3.' : error.message);
       throw new Fault('upstream', 'Could not inspect this activity item.');
@@ -741,8 +706,6 @@ export class T3 {
   rememberProvider(identity) {
     if (!identity) return;
     this.providerIdentityBinding=this.probeBinding();
-    // Keep only narrow labels explicitly returned by an already requested
-    // native catalog/defaults read. This never starts account discovery.
     this.providerIdentities.delete(identity.instanceId);
     this.providerIdentities.set(identity.instanceId,structuredClone(identity));
     while (this.providerIdentities.size > 64) this.providerIdentities.delete(this.providerIdentities.keys().next().value);
@@ -752,7 +715,6 @@ export class T3 {
   }
   async bounded(threadId, signal) {
     this.stats.snapshots++; this.mark('bounded-start');
-    // Lossless HTTP options only: no deferWork or live-stream body omission.
     const s = restoreBoundedSnapshot(await this.http(`/api/orchestration/threads/${encodeURIComponent(threadId)}/bounded?compactTurnItems=1&dedupeBodies=1&compactIds=1`, 'GET', true, signal));
     targetThread(s, threadId);
     requireThat(Number.isSafeInteger(s.snapshotSequence), 'Missing snapshot sequence.', 'incompatible');
@@ -802,7 +764,6 @@ export class T3 {
       return { threadId };
     } catch (error) {
       if (epoch === this.epoch && !this.closed) {
-        // A failed Latest must leave the historical page explicitly historical.
         this.following = !historical;
         this.setState('unavailable'); this.emitView(false, true);
       }
@@ -820,8 +781,6 @@ export class T3 {
     clearTimeout(this.emitTimer); this.emitTimer = null;
     if (!this.current || this.closed) return;
     this.stats.flushes++; this.mark('flush-start');
-    // One exact row serialization per flush serves budget validation and
-    // comparison. Retain only the current bounded page's immutable copies.
     const rowJSON = new Map();
     trimView(this.current, rowJSON); this.stats.rowSerializations += rowJSON.size;
     trimActivity(this.current.activity, this.current.sequence);
@@ -832,9 +791,6 @@ export class T3 {
     const next = {...structuredClone(currentMetadata), items:nextRows};
     const baseRevision = this.revision, revision = baseRevision + 1;
     const frameSize = (event, data) => Buffer.byteLength(JSON.stringify({v:1,environmentId:this.config.environmentId,event,data})) + 1;
-    // Optional tool metadata must not displace exact messages or request
-    // controls that already fit the companion-v1 frame. Explicit activity
-    // reads still expose this window when the compact view cannot carry it.
     if ((next.contextRows?.length || next.pullRequests?.length || next.planSummary || next.fileSummary) && frameSize('view', {...next, revision}) > LIMIT.frame) {
       delete next.planSummary;
       delete next.fileSummary;
@@ -865,7 +821,6 @@ export class T3 {
     const sameOrder = previous?.items.length === items.length && items.every((row,i) => previous.items[i].key === row.key);
     if (!full && upserts.length === 0 && removed.length === 0 && sameOrder && metadataJSON === this.sentMetadataJSON) return;
     const delta = {threadId:next.threadId,baseRevision,revision,upserts,removed,order:items.map(row=>row.key),metadata};
-    // Delta order/removal keys can cost more than a full bounded replacement.
     if (!full && frameSize('delta', delta) > LIMIT.frame) full = true;
     this.revision = revision; this.stats.frames++; this.mark('frame-ready',{full,rows:items.length});
     if (full) this.emit('view', { ...next, revision });
@@ -893,14 +848,11 @@ export class T3 {
     const requestUpdate = event.type === 'turn-item.updated' &&
       ['approval_request','user_input_request','secret_request','link_request'].includes(payload?.type);
     if (event.type === 'turn-item.updated' && payload?.type) {
-      // Stream items omit projected position. Preserve the position already
-      // reviewed, or refresh to place a new item in canonical source order.
       if (payload.threadId != null && payload.threadId !== event.threadId) return;
       const source = r => r.sourceThreadId === this.watchId && r.itemId === payload.id;
       const index = this.current?.items.findIndex(source) ?? -1;
       const row = this.current?.items[index];
       const old = ACTIVITY_KINDS.has(payload.type) ? this.current?.activity?.items.find(source) : undefined;
-      // The subagent record supplies model information during projection.
       const inline = row && (row.card || row.kind === 'proposed_plan') && row.kind === payload.type && payload.type !== 'subagent';
       const projected = prior => ({sourceThreadId:prior.sourceThreadId,
         sourceItemId:prior.itemId, position:prior.position, item:payload});
@@ -921,14 +873,11 @@ export class T3 {
         return;
       }
     }
-    // Existing visible message updates need neither a whole projection nor a snapshot read.
     if (event.type === 'message.updated' || event.type === 'turn-item.updated') {
       const row = this.current?.items.find(r => r.sourceThreadId === this.watchId &&
         (event.type === 'message.updated' ? r.messageId === payload?.id : r.itemId === payload?.id));
       if (row && !row.card && typeof (payload.text ?? payload.markdown) === 'string') {
         Object.assign(row, clip(payload.text ?? payload.markdown), { streaming: payload.streaming === true });
-        // Native queued user items can acquire a run without changing item ID.
-        // A provided causal field is authoritative; omission keeps prior data.
         if (Object.hasOwn(payload, 'runId')) {
           delete row.runId;
           if (payload.runId != null) { try { row.runId = identifier(payload.runId, 'run id'); } catch {} }
@@ -940,7 +889,7 @@ export class T3 {
         'system_notice','notification','run_interrupt_result'].includes(payload?.type) &&
         !requestUpdate && !ACTIVITY_KINDS.has(payload?.type) &&
         !['handoff','compaction','checkpoint'].includes(payload?.type)) return;
-      if (event.type === 'message.updated') return; // corresponding turn item supplies canonical visibility
+      if (event.type === 'message.updated') return;
     } else if (!/^(thread\.|run\.|run-attempt\.|provider-thread\.|provider-session\.|provider-turn\.|subagent\.|runtime-request\.|context-transfer\.|plan.updated|checkpoint.rollback)/.test(event.type)) return;
     this.scheduleRefresh(requestUpdate || /^runtime-request\./u.test(event.type));
   }
@@ -1005,8 +954,6 @@ export class T3 {
     this.current.requests = []; this.current.activeRunId = null;
     this.setState('synchronizing'); this.emitView();
     try {
-      // The native conversation filter drops commands, dynamic tools and
-      // file changes. Use the same source cursor over the full history page.
       const params = new URLSearchParams({cursor});
       if (!this.transcriptCards) params.set('view', 'conversation');
       const page = await this.http(`/api/orchestration/threads/${encodeURIComponent(id)}/history?${params}`, 'GET', true, signal);
@@ -1027,8 +974,6 @@ export class T3 {
     const accepted={...acknowledgement,threadId:a.threadId,action:a.action};
     delete accepted.nativeRevision;
     accepted.metadata={environmentId:a.environmentId,threadId:a.threadId,status:'stale'};
-    // A failed read cannot revoke an authentic ACK or trigger a resend. This
-    // also refreshes metadata for an explicitly reconciled durable receipt.
     try {
       const shell=await this.exactShell(a.threadId, {includeProjects:true});
       requireThat(!Number.isSafeInteger(shell.snapshotSequence) || shell.snapshotSequence>=accepted.sequence,
@@ -1036,7 +981,7 @@ export class T3 {
       const fresh=threadSummary(shell,a.threadId,this.providerIdentities);
       accepted.metadata={environmentId:a.environmentId,threadId:a.threadId,status:'fresh',...fresh};
       accepted.nativeRevision=fresh.row.inbox.nativeRevision;
-    } catch { /* acceptance remains authentic; metadata remains visibly stale */ }
+    } catch {}
     return accepted;
   }
   checkImageAccess(a) {
@@ -1053,7 +998,6 @@ export class T3 {
       typeof a.data === 'string' && a.data.length > 0 && a.data.length <= 65536, 'Invalid image chunk.');
     const bytes = Buffer.from(a.data,'base64');
     requireThat(bytes.length > 0 && bytes.toString('base64') === a.data, 'Invalid image chunk encoding.');
-    // One bounded, disposable buffer per pipe. This has no native side effect.
     if (a.offset === 0) this.imageTransfer = {operation, offset:0, buffer:Buffer.alloc(a.sizeBytes)};
     const t = this.imageTransfer;
     requireThat(t && t.operation === operation && t.buffer.length === a.sizeBytes && t.offset === a.offset &&
@@ -1076,7 +1020,6 @@ export class T3 {
     const saved = journal.access(id, fingerprint);
     if (saved?.result) return saved.result;
     if (saved || a.reconcile === true) {
-      // A recovery request can only read native evidence. It never mints or posts.
       if (!saved?.attachmentId) throw new Fault('unconfirmed', 'No minted upload in this journal. Review and clear the local operation before uploading again.', true);
       const attachmentId = saved.attachmentId;
       try {
@@ -1092,8 +1035,6 @@ export class T3 {
     requireThat(t?.operation === id && t.offset === metadata.sizeBytes && t.buffer.length === t.offset &&
       createHash('sha256').update(t.buffer).digest('hex') === a.digest, 'Incomplete or changed image bytes.');
     this.imageTransfer = null;
-    // Publish the mint intent before RPC. Only the helper that won publication can mint.
-    // The signed URL stays in memory. Persist its native identity before POST.
     const attemptId = randomUUID();
     const durable = journal.access(id, fingerprint, {tag:'attachments.createUploadUrl',
       payload:{commandId:id, attemptId, metadata, threadId:a.threadId, digest:a.digest, imageGeneration:a.imageGeneration}});
@@ -1133,7 +1074,6 @@ export class T3 {
     if (old?.result) return op==='thread-action' ? this.threadActionResult(a,old.result) : old.result;
     if (old?.promise) return old.promise;
     if (!old && this.receipts.size >= 128) {
-      // Never evict a pending or uncertain operation's original payload.
       const disposable = [...this.receipts].find(([, r]) => r.result && !r.promise);
       requireThat(disposable, 'Too many unconfirmed operations; inspect them before sending more.', 'backpressure');
       this.receipts.delete(disposable[0]);
@@ -1149,14 +1089,10 @@ export class T3 {
             receipt.durable = saved;
             receipt.payload = saved.payload; receipt.tag = saved.tag;
             if (saved.result) { receipt.result = acceptedResult(op, a, saved.result); return op==='thread-action' ? this.threadActionResult(a,receipt.result) : receipt.result; }
-            // A prepared record can have reached T3 before a previous helper
-            // died. Never infer success from current control state.
             receipt.uncertain = true;
           }
         }
         if (!receipt.payload) {
-          // First dispatch uses fresh control state. An explicit same-ID retry
-          // reuses the exact command, even if the original Stop/answer took effect.
           if (op === 'launch-project') {
             receipt.payload=launchProjectCommand(a,await this.launchDefaults(a));
           } else {
@@ -1179,8 +1115,6 @@ export class T3 {
         }
         requireThat(!this.closed && this.rpc, 'T3 disconnected before dispatch.', 'disconnected');
         if (this.journal && !receipt.durable) {
-          // Persist BEFORE network dispatch. Competing helpers converge on the
-          // winner's exact payload, even if their preflight snapshots differ.
           const saved = this.journal.access(a.id, fingerprint, receipt);
           receipt.durable = saved; receipt.payload = saved.payload; receipt.tag = saved.tag;
           if (saved.result) { receipt.result = acceptedResult(op, a, saved.result); return op==='thread-action' ? this.threadActionResult(a,receipt.result) : receipt.result; }
@@ -1188,11 +1122,9 @@ export class T3 {
         const isLaunch=['launch','launch-project'].includes(op);
         let result, reconciledSend = false;
         if (op === 'send' && receipt.uncertain && receipt.payload.attachments?.length) {
-          // A sweep can remove the pending upload before native dispatch checks its receipt.
           const {threadId,messageId,text,attachments} = receipt.payload;
           const snapshot = await this.bounded(threadId);
           const p = snapshot.projection;
-          // Native claim replaces the pending IDs. Check the message ID and image metadata.
           const matches = m => m.threadId === threadId && m.text === text &&
             Array.isArray(m.attachments) && m.attachments.length === attachments.length &&
             attachments.every((image,i) => {
@@ -1222,7 +1154,6 @@ export class T3 {
                 result = {sequence:page.snapshotSequence};
                 break;
               }
-              // A detached page can jump over history between the cursor and the target.
               contiguous &&= page.detached !== true;
               cursor = page.nextCursor;
               complete = contiguous && cursor === null && page.hasMoreHistory === false;
@@ -1232,8 +1163,6 @@ export class T3 {
           }
         }
         if (isLaunch && receipt.uncertain) {
-          // Explicit recovery first reconciles the persisted exact native
-          // thread/message identity. No title search or duplicate redispatch.
           const payload=receipt.payload;
           const p=targetThread(await this.bounded(identifier(payload.threadId)),payload.threadId);
           const same=p.thread.projectId===payload.projectId &&
@@ -1249,10 +1178,6 @@ export class T3 {
         let accepted = acceptedResult(op, a, isLaunch
           ? {threadId:result.threadId,...(result.reconciled?{reconciled:true}:{})}
           : {sequence:result.sequence,...(reconciledSend?{reconciled:true}:{})});
-        // The shared journal keeps the first acceptance evidence for the exact command.
-        // No success reaches the client until its receipt is durable too.
-        // A storage failure after upstream acceptance remains retryable with
-        // the original persisted payload, never with freshly derived controls.
         if (receipt.durable) {
           receipt.uncertain = true;
           accepted = this.journal.acknowledge(receipt.durable, accepted);
@@ -1263,9 +1188,6 @@ export class T3 {
         if (!this.closed && this.following && this.watchId === a.threadId) this.scheduleRefresh();
         return op==='thread-action' ? this.threadActionResult(a,receipt.result) : receipt.result;
       } catch (e) {
-        // A fresh helper can fail authentication/connection before opening its
-        // journal. Check only for prior local evidence here; never expose a
-        // cached result or dispatch using an unauthenticated token's claims.
         if (!receipt.uncertain && !receipt.durable && (this.journal || this.config.journalDirectory)) {
           try {
             const journal = this.journal ?? new Journal(this.config.journalDirectory, journalScope(this.config));

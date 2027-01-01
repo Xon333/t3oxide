@@ -1,5 +1,3 @@
-// Independently authored bounded client projection over verified T3 protocol-2
-// handlers. Native T3 owns projects, worktrees, runs, queues and visibility.
 import { LIMIT, NAVIGATION_PIN_TAG, navigationPinned, pullRequests, clip, hash, identifier, isActiveRunStatus, isLiveRunStatus, requireThat, shellRuntime, text } from './core.mjs';
 import { catalog, selection, sameSelection, validateChoice, providerIdentity } from './models.mjs';
 
@@ -9,10 +7,6 @@ const optionalID = value => value == null ? '' : identifier(value);
 export const safePath = value => typeof value === 'string' && value.startsWith('/') &&
   Buffer.byteLength(value) <= 4096 && !/[\x00-\x1f\x7f]/u.test(value);
 
-// Independent JSONC reader for the pinned native t3.json schema. It handles
-// comments/trailing commas without touching quoted URLs or command strings.
-// No script is imported or executed: only a validated workspace default leaves
-// this boundary. Invalid files follow native parseT3ProjectFile's null result.
 export function projectFileDefaults(contents) {
   if(typeof contents!=='string' || Buffer.byteLength(contents)>LIMIT.upstream)return null;
   let plain='',quoted=false,escaped=false;
@@ -53,8 +47,6 @@ export function projectFileDefaults(contents) {
   return data.defaultThreadEnvMode===undefined?{}:{defaultThreadEnvMode:data.defaultThreadEnvMode};
 }
 
-// This release's public MIT protocol-2 contract includes thread.tag.set but
-// its descriptor has no tag capability bit. Unknown releases stay readable.
 export function navigationPinSupported(descriptor) {
   return descriptor?.orchestrationProtocolVersion === 2 &&
     descriptor.serverVersion === '0.1.8-nightly.20261104.4179';
@@ -72,9 +64,6 @@ export function nativeRevision(t) {
     status:t.status ?? null, activityRunStatus:t.activityRunStatus ?? null,
     pendingRuntimeRequest:t.pendingRuntimeRequest ?? null, queuedRunCount:t.queuedRunCount ?? null});
 }
-// A1/A2/S1/S2: shell.updatedAt also advances for token/tool and presentation
-// changes. Only source events qualify unread state; native lifecycle timestamps
-// (including human sends) qualify ordering. No observation time is substituted.
 export function meaningfulActivity(t) {
   const stamp = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) ? value : '';
   const run = optionalID(t.latestRunId), completed = stamp(t.latestRunCompletedAt);
@@ -88,8 +77,6 @@ export function meaningfulActivity(t) {
   if (request?.id && request.kind !== 'auth_refresh')
     events.push({kind:'request',at:stamp(request.createdAt),identity:{id:optionalID(request.id),kind:clip(request.kind,64).text,createdAt:stamp(request.createdAt)}});
   const latest = t.latestVisibleMessage;
-  // The pinned shell may omit messages entirely. While a run is active its
-  // message text can be streaming, so only detail can admit a mid-run reply.
   if (latest?.role === 'assistant' && !isLiveRunStatus(t.activityRunStatus ?? t.status) && latest.id)
     events.push({kind:'reply',at:stamp(latest.updatedAt),identity:{messageId:optionalID(latest.id),content:hash(latest.text ?? '')}});
   events.sort((a,b) => Date.parse(b.at || '1970-01-01') - Date.parse(a.at || '1970-01-01') ||
@@ -102,7 +89,6 @@ export function meaningfulActivity(t) {
     kind:current?.kind ?? null};
 }
 export function inboxMetadata(t, extra = {}, activity) {
-  // Unknown older shells stay readable but cannot offer a revision-bound action.
   if (typeof t.updatedAt !== 'string' || !Number.isFinite(Date.parse(t.updatedAt))) return undefined;
   const latest = t.latestVisibleMessage;
   const message = latest && ['user','assistant','system'].includes(latest.role)
@@ -120,7 +106,6 @@ export function inboxMetadata(t, extra = {}, activity) {
     ...extra, runId:optionalID(t.activeRunId ?? t.latestRunId), activeRunId:optionalID(t.activeRunId),
     pendingReview:extra.pendingReview ?? shellRuntime(t).pendingReview,
     queuedCount:Number.isSafeInteger(t.queuedRunCount) && t.queuedRunCount >= 0 ? t.queuedRunCount : -1,
-    // The shell offers one pending-request summary, not a complete count/form.
     pendingRequestCount:t.pendingRuntimeRequest ? 1 : 0,
     pendingRequestId:optionalID(t.pendingRuntimeRequest?.id),
     pendingRequestType:clip(t.pendingRuntimeRequest?.kind,64).text,
@@ -165,8 +150,6 @@ export function resolveDefaults(shell, config, projectId, projectFile = null, is
   const projectProviders = settings.projectSettingsOverrides?.[p.id]?.providerInstances ?? {};
   const enabled = provider => (projectProviders[provider.instanceId]?.enabled ?? settings.providerInstances?.[provider.instanceId]?.enabled ?? provider.enabled) !== false && provider.availability !== 'unavailable';
   if (selected == null) {
-    // Matches native registry order for an unconfigured new selection. Never
-    // fall back from an existing configured account/model on failure or quota.
     const provider = config.providers.find(p => enabled(p) && p.status === 'ready') ??
       config.providers.find(p => enabled(p) && p.status !== 'error');
     requireThat(provider, 'No native provider default is available; choose it in T3.', 'unavailable');
@@ -188,8 +171,6 @@ export function resolveDefaults(shell, config, projectId, projectFile = null, is
   const inherited = envMode == null;
   if (envMode == null) envMode = projectFile?.defaultThreadEnvMode ?? 'local';
   requireThat(['local','worktree'].includes(envMode), 'Unsupported native workspace default.', 'unsupported');
-  // Native first-thread scaffold exception applies only to the environment
-  // tier; an explicit project/file workspace choice still wins.
   const overridden = Object.hasOwn(settings.projectSettingsOverrides?.[p.id] ?? {}, 'defaultThreadEnvMode') ||
     !settings.projectSettingsFolded && p.defaultThreadEnvMode != null || inherited && projectFile?.defaultThreadEnvMode != null;
   const root = config.newProjectsRoot?.replace(/\/$/u,'');
@@ -201,10 +182,6 @@ export function resolveDefaults(shell, config, projectId, projectFile = null, is
     modelSelection:selected, runtimeMode, interactionMode:'default', workspaceMode:envMode,
     catalog:modelCatalog};
 }
-// The pinned server.updateSettings patch replaces project entries and has no
-// CAS/revision or operation ID. A preflight reread cannot close that race. Keep
-// writes disabled until a versioned native contract supplies both concurrency
-// and exact-operation recovery; never invent such an RPC or copy app storage.
 export const DEFAULTS_WRITE_REASON = 'Native server.updateSettings has no revision/CAS or durable operation ID; concurrent field reset and uncertain-write reconciliation are not safe here. Use native T3 Settings.';
 export function nativeDefaultsReport(shell, config, projectId, scope='project') {
   requireThat(['project','environment'].includes(scope), 'Invalid native defaults scope.');
@@ -250,8 +227,6 @@ export function launchProjectCommand(a, defaults) {
   const title = text(a.title,512), message = text(a.message ?? '');
   requireThat(title.trim().length > 0, 'Title must contain text.');
   const requested = a.modelSelection === undefined ? defaults.modelSelection : selection(a.modelSelection);
-  // Untouched native defaults retain provider-specific options not described by
-  // the UI. Edited options must be in this exact native provider's catalog.
   const next = sameSelection(requested,defaults.modelSelection) ? requested :
     validateChoice(requested,defaults.modelSelection,{...defaults.catalog,requiresNewThreadForModelChange:false});
   requireThat(a.workspaceStrategy && hash(a.workspaceStrategy) === hash(defaults.workspaceStrategy),
@@ -322,13 +297,10 @@ export function reviewResult(t, project, result, {sourcePatchesOnly = false} = {
   const review={threadId:t.id,projectId:t.projectId,revision:nativeRevision(t),workspace,
     branch:clip(t.branch,512).text,diffTruncated:truncated,
     sources:sections,files,pullRequests:pullRequests(t),generatedAt:clip(result.generatedAt,64).text};
-  // Legacy clients need the combined display and its single-source Leaf flag.
   if (!sourcePatchesOnly) {
     review.diff=sections.map(s=>s.diff).join('\n');
     review.completePatch=!truncated && sections.length === 1 && sections[0].completePatch;
   }
-  // JSON escaping can expand a diff sixfold. Bound the actual wire frame too,
-  // leaving space for the versioned reply envelope and exact identities.
   while(Buffer.byteLength(JSON.stringify(review))>LIMIT.frame-8192 && review.diff?.length){
     review.diff=clip(review.diff,Math.floor(Buffer.byteLength(review.diff)*0.75)).text;
     review.diffTruncated=true; review.completePatch=false;

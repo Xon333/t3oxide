@@ -1,6 +1,3 @@
-// Controlled slow-Writable NDJSON boundary, identical for baseline/result.
-// This is the real adapter run/output scheduler with a synthetic backend; no
-// HTTP, terminal renderer, kernel write completion or physical-input claim.
 import {PassThrough, Writable} from 'node:stream';
 import {mkdtemp,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';

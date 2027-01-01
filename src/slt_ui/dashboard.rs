@@ -1,5 +1,3 @@
-//! Launcher overview and source-bound navigation for an unattached pane.
-
 use super::{
     Action, Context, KeyCode, KeyModifiers, SurfaceState, choice_row_content, control, ui,
 };
@@ -83,10 +81,8 @@ impl Section {
     }
 }
 
-// A thread can appear in both a shelf and a live section.
 type Target = (Section, Option<String>);
 
-/// Retains the launcher selection and open shelves across metadata refreshes.
 #[derive(Debug, Default)]
 pub(super) struct State {
     selected: Option<Target>,
@@ -256,7 +252,6 @@ fn panel_heading(entry: Entry<'_>) -> bool {
             ))
 }
 
-/// Closing rules occupy real layout rows so hit testing and scrolling use the same geometry.
 fn frame_column(entries: Vec<Entry<'_>>, page: usize) -> Vec<Entry<'_>> {
     let panels = entries
         .iter()
@@ -330,7 +325,6 @@ fn layout<'a>(
         };
         Some((index, key))
     });
-    // Spend extra height on real queue rows before adding space inside the frames.
     let preview_rows = PREVIEW_ROWS + page.saturating_sub(24) / 5;
     let [hubs, mut pins, active, mut attention] = Section::ALL.map(|section| {
         let index = section as usize;
@@ -398,7 +392,6 @@ fn layout<'a>(
                 content: Content::Empty("Open PRs (0)"),
             });
         }
-        // Preserve the failure search when a failing PR lies outside the authored page.
         let other_failures = queue
             .failures
             .iter()
@@ -565,7 +558,6 @@ fn snooze_countdown(remaining: time::Duration) -> String {
     }
 }
 
-/// Draw the launcher and emit the same source and command intents as Browse.
 pub(super) fn draw(
     ctx: &mut Context,
     view: &ui::View,
@@ -731,7 +723,6 @@ pub(super) fn draw(
                     }
                 }
                 KeyCode::Enter => {
-                    // A refresh may move the selected row. It cannot replace its target.
                     if !resized && (retained.is_some() || !had_selection) {
                         activated = Some(choices[selected].2);
                     }
@@ -874,7 +865,6 @@ pub(super) fn draw(
                     } else {
                         state.pin_page.saturating_sub(1)
                     };
-                    // Move to the first pin on the new page. This also keeps it visible in a short pane.
                     if let Some(first) = groups[Section::Pins as usize]
                         .get(super::PIN_PREVIEW + state.pin_page * PIN_PAGE)
                     {
@@ -1317,7 +1307,6 @@ fn draw_pr_row(
     let number = format!("#{}", pr.number);
     let available = width.saturating_sub(4) as usize;
     let repo = pr.repository.rsplit('/').next().unwrap_or(&pr.repository);
-    // Keep room for the title when a repository name is unusually long.
     let repo_width = (available / 2).saturating_sub(number.width() + 1);
     let identity = if repo_width > 1 {
         format!("{}{number}", super::elide(repo, repo_width))
@@ -1952,7 +1941,6 @@ mod tests {
         settle(&mut backend, &view, &mut state);
         backend.assert_contains("Pin 0");
         backend.assert_contains("0 run · 0 act · – PR · – ON");
-        // Below the folded pin shelf the queue remains reachable by scrolling.
         assert!(backend.find_text("Pin 8").is_none());
 
         let mut actions = Vec::new();

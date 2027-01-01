@@ -67,7 +67,6 @@ def build_profiles(directory):
         rows = native["projections"]
         hub = rows[HUB_THREAD]
         if paths == primary:
-            # Keep the native requests inside the dashboard's relative freshness window.
             for key in ["thread-a", "thread-approval", "thread-question"]:
                 rows[key]["thread"]["updatedAt"] = observed_now
                 request = rows[key]["thread"].get("pendingRuntimeRequest")
@@ -82,10 +81,8 @@ def build_profiles(directory):
                 thread_id = f"shelf-{index:02}"
                 pin["thread"].update(id=thread_id, title=f"Shelf pin {index:02}",
                                      pinOrderKey=f"a{index:02}", lineage={"rootThreadId": thread_id})
-                # Shelf navigation only needs the exact native attach and an empty transcript.
                 pin.update(visibleTurnItems=[], turnItems=[], runs=[])
                 rows[thread_id] = pin
-            # Match the compact native watch receipt: a URL summary and an omitted output body.
             thread = rows["thread-a"]
             item = {"type": "dynamic_tool", "toolName": "watch_pull_request", "id": "watch",
                     "threadId": "thread-a", "runId": "run-thread-a", "status": "completed",
@@ -93,7 +90,6 @@ def build_profiles(directory):
             thread["visibleTurnItems"].append({"sourceThreadId": "thread-a", "sourceItemId": "watch",
                 "visibility": "local", "position": 3, "item": item})
             thread["turnItems"].append(item)
-            # A remote delegate can lack local lineage and a pin.
             rows["remote-delegate"] = deepcopy(rows["thread-a"])
             rows["remote-delegate"]["thread"].update(id="remote-delegate", title="Nested remote worker",
                 delegatedFrom={"environmentId": "fixture-remote", "threadId": HUB_THREAD})
@@ -107,7 +103,6 @@ def build_profiles(directory):
                 activeRunId=None, lineage={"rootThreadId": "thread-a", "parentThreadId": "thread-a",
                                           "relationshipToParent": "subagent"})
             rows["child-question"] = closed
-            # These still carry a native pin, and each has an older pending question.
             for rationale, fields in [
                 ("snoozed", {"snoozedAt": observed_now, "snoozedUntil": (datetime.now(timezone.utc) + timedelta(hours=4)).isoformat()}),
                 ("archived", {"archivedAt": observed_now}),
@@ -242,7 +237,7 @@ def dashboard_queue(binary, primary, secondary, routing):
         for label in [ENABLED, "14:37", "↑↓ scroll"]:
             terminal.wait(label)
         assert "Desk T3 · Desk T3" not in terminal.text
-        terminal.send(b"\x1b[F")  # End reaches the remaining schedule details.
+        terminal.send(b"\x1b[F")
         for label in ["Upcoming sync 4", "Remote T3 · schedules unsupported"]:
             terminal.wait(label)
         assert DISABLED not in terminal.text
@@ -327,7 +322,6 @@ def dashboard_queue(binary, primary, secondary, routing):
         assert FAILING in terminal.text and REVIEW not in terminal.text
         assert terminal.screen.buffer[1][terminal.lines[1].index("PRs waiting")].fg == "white"
 
-        # Force the normal refresh while this process still owns its in-memory cache.
         (root / "gh-offline").touch()
         terminal.send(b"\x12")
         terminal.wait("Review requested cached")
@@ -376,11 +370,11 @@ def transcript_cards(binary, primary, routing):
         click(terminal, "▸")
         terminal.wait("fixture tests passed")
         assert next(line for line in terminal.lines if "⚒" in line).count("▾") == 1
-        terminal.send(b"\x1bOQ")  # F2 opens the full Needs you list.
+        terminal.send(b"\x1bOQ")
         terminal.wait("Question to answer")
         assert "Completed helper question" not in terminal.text and "hidden-snoozed" not in terminal.text
         terminal.send(ESC)
-        terminal.send(b"\x1bOR")  # F3 opens Threads in this conversation.
+        terminal.send(b"\x1bOR")
         click(terminal, "PROJECTS (")
         terminal.wait("Failed fixture")
         for hidden in ["Worker: shard", "Hidden child", "Nested remote", "Completed helper", "Settled work",
@@ -483,7 +477,7 @@ def scratchpad_roundtrip(binary, primary, secondary, routing):
         assert "/backlog" not in scratch.text, scratch.text
         click(scratch, DRAFT)
         scratch.wait("/backlog · /board · /pr · /find · /open")
-        scratch.send(b"\x01")  # Select the restored scratchpad draft.
+        scratch.send(b"\x01")
         scratch.paste(f"/backlog {NOTE}")
         scratch.send(CTRL_ENTER)
         scratch.wait("Review and capture to Backlog")
@@ -600,7 +594,6 @@ def optional_leaf(binary, primary, routing):
         assert args == ["review", "--result", args[2], url]
         terminal.wait("Insert review into draft")
         assert json.loads(primary["state"].read_text())["drafts"][key] == original
-        # The result survives a restart and an unrelated writable conversation.
         terminal.send(ESC)
     finally:
         terminal.close()
@@ -703,7 +696,6 @@ def rex_pr_actions(binary, primary, routing):
 
 
 def rex_wait_reports_child_and_transport_failures(binary, primary, routing, env):
-    # Both processes exit with status 3. Only the child case emits an exit event.
     for mode, notice in [("child-exit", "Leaf exited with exit status: 3"),
                          ("missing-block", "Rex wait failed with exit status: 3")]:
         terminal = start(binary, primary, routing,

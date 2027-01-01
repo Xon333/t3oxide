@@ -1,6 +1,3 @@
-//! Issue #201 regression tests for the run-loop F12 / Shift+F12
-//! keybinding handler. Exercises [`process_run_loop_event`] directly
-//! so we don't need a real crossterm event source.
 use super::*;
 
 use std::io;
@@ -174,7 +171,6 @@ fn plain_f12_toggles_debug_mode() {
 fn shift_f12_cycles_debug_layer_without_toggling_overlay() {
     let mut state = FrameState::default();
     let mut has_resize = false;
-    // Default layer is `All`; debug overlay starts off.
     assert_eq!(state.diagnostics.debug_layer, DebugLayer::All);
     assert!(!state.diagnostics.debug_mode);
 
@@ -184,7 +180,6 @@ fn shift_f12_cycles_debug_layer_without_toggling_overlay() {
         &mut has_resize,
     );
     assert_eq!(state.diagnostics.debug_layer, DebugLayer::TopMost);
-    // Cycling does not flip the on/off state.
     assert!(!state.diagnostics.debug_mode);
 
     process_run_loop_event(
@@ -204,9 +199,6 @@ fn shift_f12_cycles_debug_layer_without_toggling_overlay() {
 
 #[test]
 fn shift_f12_does_not_also_toggle_overlay() {
-    // Regression for the modifier disambiguation: pre-fix, the F12
-    // arm matched `..` modifiers so Shift+F12 would both cycle the
-    // layer AND toggle the overlay on the same press.
     let mut state = FrameState::default();
     let mut has_resize = false;
     let before = state.diagnostics.debug_mode;
@@ -223,8 +215,6 @@ fn shift_f12_does_not_also_toggle_overlay() {
 
 #[test]
 fn plain_f12_does_not_cycle_layer() {
-    // Symmetric guard: pressing plain F12 must not change the active
-    // layer, only the on/off flag.
     let mut state = FrameState::default();
     let mut has_resize = false;
     let before = state.diagnostics.debug_layer;
@@ -360,15 +350,12 @@ async fn async_sender_notifies_on_send_and_last_clone_drop() {
     assert_ne!(wake.generation(), before_drop);
 }
 
-// ── Issue #268: Ctrl+F12 devtools inspector toggle ───────────────────
-
 #[test]
 fn ctrl_f12_toggles_inspector_independently() {
     let mut state = FrameState::default();
     let mut has_resize = false;
     assert!(!state.diagnostics.inspector_mode);
 
-    // Ctrl+F12 flips the inspector without touching debug overlay state.
     process_run_loop_event(
         &key(event::KeyModifiers::CONTROL),
         &mut state,
@@ -385,7 +372,6 @@ fn ctrl_f12_toggles_inspector_independently() {
         "Ctrl+F12 must not cycle the debug layer"
     );
 
-    // A second Ctrl+F12 toggles it back off.
     process_run_loop_event(
         &key(event::KeyModifiers::CONTROL),
         &mut state,
@@ -398,11 +384,9 @@ fn ctrl_f12_toggles_inspector_independently() {
 fn plain_and_shift_f12_do_not_touch_inspector() {
     let mut state = FrameState::default();
     let mut has_resize = false;
-    // Plain F12 (overlay toggle) leaves the inspector alone.
     process_run_loop_event(&key(event::KeyModifiers::NONE), &mut state, &mut has_resize);
     assert!(state.diagnostics.debug_mode);
     assert!(!state.diagnostics.inspector_mode);
-    // Shift+F12 (layer cycle) also leaves the inspector alone.
     process_run_loop_event(
         &key(event::KeyModifiers::SHIFT),
         &mut state,
@@ -410,8 +394,6 @@ fn plain_and_shift_f12_do_not_touch_inspector() {
     );
     assert!(!state.diagnostics.inspector_mode);
 }
-
-// ── Issue #263: RunConfig::handle_suspend ────────────────────────────
 
 #[test]
 fn handle_suspend_defaults_to_true() {
@@ -426,7 +408,6 @@ fn handle_suspend_builder_opts_out() {
 
 #[test]
 fn handle_suspend_builder_is_independent_of_ctrl_c() {
-    // Toggling suspend must not perturb the unrelated Ctrl+C toggle.
     let cfg = RunConfig::default()
         .handle_ctrl_c(false)
         .handle_suspend(false);
@@ -438,19 +419,12 @@ fn handle_suspend_builder_is_independent_of_ctrl_c() {
     assert!(cfg.handle_ctrl_c, "Ctrl+C default preserved");
 }
 
-// ── Resize debounce / coalesce ──────────────────────────────────────
-
 fn resize(w: u32, h: u32) -> Event {
     Event::Resize(w, h)
 }
 
 #[test]
 fn resize_batch_coalesces_to_single_invocation() {
-    // Three resize events in one poll batch must collapse to exactly one
-    // `on_resize` call (the helper that drives the single end-of-batch
-    // call in `poll_events`). The final size is irrelevant to the count —
-    // `handle_resize` re-reads `terminal::size()` — but we feed distinct
-    // sizes to mirror a real drag burst.
     let batch = vec![resize(80, 24), resize(100, 30), resize(120, 40)];
     assert_eq!(
         resize_invocations_for_batch(&batch),
@@ -461,20 +435,13 @@ fn resize_batch_coalesces_to_single_invocation() {
 
 #[test]
 fn resize_batch_without_resize_invokes_zero_times() {
-    // A batch with no resize event must not trigger `on_resize` at all.
     let batch = vec![key(event::KeyModifiers::NONE)];
     assert_eq!(resize_invocations_for_batch(&batch), 0);
-    // Empty batch is likewise a no-op.
     assert_eq!(resize_invocations_for_batch(&[]), 0);
 }
 
 #[test]
 fn resize_coalesce_uses_final_size_via_has_resize_flag() {
-    // The single deferred `on_resize` is gated on `has_resize`, which
-    // `process_run_loop_event` sets to `true` for any resize in the batch.
-    // Feeding three resizes leaves the flag set once (idempotent), and the
-    // coalescing helper agrees — this is exactly the `debug_assert_eq!`
-    // invariant `poll_events` checks before its single `on_resize` call.
     let mut state = FrameState::default();
     let mut has_resize = false;
     let batch = vec![resize(80, 24), resize(100, 30), resize(120, 40)];
@@ -488,38 +455,18 @@ fn resize_coalesce_uses_final_size_via_has_resize_flag() {
     );
 }
 
-/// End-to-end test of the real signal-delivery wiring: install the
-/// handler, deliver a real `SIGCONT` through signal-hook's registry +
-/// background thread, then drop the guard and confirm it closes the
-/// registration and joins the thread without hanging or panicking.
-///
-/// `SIGCONT`'s default disposition is "continue", so it is safe to raise on
-/// the running test process — unlike `SIGTSTP`, which would stop the test
-/// runner. The suspend (`SIGTSTP`) sequence itself is covered hermetically
-/// by the `write_suspend_sequence` unit tests in `terminal`.
 #[cfg(unix)]
 #[test]
 fn suspend_handler_installs_delivers_and_tears_down() {
-    // In constrained sandboxes signal registration can fail; if so the
-    // wiring under test cannot be exercised, so skip rather than flake.
     let Ok(guard) = install_suspend_handler(terminal::test_session_snapshot()) else {
         return;
     };
 
-    // Deliver a real SIGCONT; the background thread must drain it. With no
-    // prior SIGTSTP the handler's `has_terminal` guard makes this a no-op
-    // re-enter (idempotency), which is exactly what we want to verify does
-    // not corrupt state or crash the thread.
     let _ = signal_hook::low_level::raise(signal_hook::consts::SIGCONT);
     std::thread::sleep(Duration::from_millis(50));
 
-    // Dropping the guard closes the registration and joins the thread.
-    // If `Handle::close` failed to wake `Signals::forever`, this hangs and
-    // the test times out — a real regression signal.
     drop(guard);
 }
-
-// ── Mouse reporting mode (issue #444) ──────────────────────────────────
 
 #[test]
 fn mouse_bool_shim_maps_to_hover_and_off() {

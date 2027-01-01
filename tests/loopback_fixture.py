@@ -277,7 +277,6 @@ async def run_fixture(exercise=None, *, idle=False):
                 exact = await request('list', threadId=thread_id, includeThreadId=thread_id,
                                       lifecycle='all', includeChildren=True)
                 expected = browse_rows.get(thread_id)
-                # loadedChildCount describes the requested page, so it can differ.
                 if expected:
                     expected = dict(expected, loadedChildCount=0)
                 assert exact['sourceThread'] == expected
@@ -318,9 +317,6 @@ async def run_fixture(exercise=None, *, idle=False):
             await request('send', id='persistent-send', threadId='thread-a', message='Task', mode='auto')
             assert state['effects'] == 3, 'Restart retry duplicated a durable command'
             await close()
-            # Kill the actual helper at each side of the network/durable ACK
-            # boundaries. Each retry uses an unchanged legacy v1 request and a
-            # fresh helper, after the applied control has become stale.
             for op in ('stop', 'approval', 'question'):
                 for cut in ('before-dispatch', 'before-ack', 'upstream-ack', 'journal-ack'):
                     cid = f'crash-{op}-{cut}'
@@ -361,8 +357,6 @@ async def run_fixture(exercise=None, *, idle=False):
                     assert process.returncode == -9, (cut, (await process.stderr.read()).decode())
                     captured.append(await process.stdout.read())
                     assert state['effects'] == effects_before + (cut != 'before-dispatch')
-                    # An accepted Stop must not affect a different, newer run;
-                    # an accepted answer must not answer a new pending request.
                     if cut != 'before-dispatch':
                         projection['runs'] = [{'id': 'later-run', 'status': 'running'}]
                         projection['runtimeRequests'] = [{'id': 'later-request', 'status': 'pending',
@@ -376,7 +370,6 @@ async def run_fixture(exercise=None, *, idle=False):
                     if cut != 'before-dispatch':
                         assert projection['runs'][0]['status'] == 'running'
                         assert projection['runtimeRequests'][0]['status'] == 'pending'
-                    # Conflicting same-ID retries must fail even in a new helper.
                     await close()
                     await start()
                     conflict = dict(action, threadId='different-thread')

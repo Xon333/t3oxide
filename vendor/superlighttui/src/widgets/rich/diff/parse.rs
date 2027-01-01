@@ -1,18 +1,10 @@
-//! Unified-diff parser and writer for [`super::DiffState`].
-//!
-//! Hand-written, dependency-free and panic-free: every slice uses
-//! `strip_prefix` / `split_once` / `get`, and every count is checked.
-
 use super::{
     DiffFile, DiffFileStatus, DiffHunk, DiffLine, DiffLineKind, DiffParseError, DiffParseErrorKind,
 };
 
-/// Parser bookkeeping for the file currently being filled.
 struct FileBuilder {
     file: DiffFile,
-    /// Started by a `diff --git` header (extended headers may follow).
     git: bool,
-    /// A `---` / `+++` pair was already applied to this file.
     saw_paths: bool,
 }
 
@@ -30,7 +22,6 @@ fn err(line_idx: usize, kind: DiffParseErrorKind) -> DiffParseError {
     DiffParseError::new(line_idx + 1, kind)
 }
 
-/// Parse unified-diff text into files. See [`super::DiffState::from_unified`].
 pub(super) fn parse_unified(input: &str) -> Result<Vec<DiffFile>, DiffParseError> {
     let mut lines: Vec<&str> = input
         .split('\n')
@@ -94,7 +85,6 @@ pub(super) fn parse_unified(input: &str) -> Result<Vec<DiffFile>, DiffParseError
                     builder.file.binary = true;
                 }
             } else {
-                // `diff -r` style notice: a file section of its own.
                 finish(&mut files, current.take());
                 let mut builder = FileBuilder::new(false);
                 builder.file.binary = true;
@@ -115,7 +105,6 @@ pub(super) fn parse_unified(input: &str) -> Result<Vec<DiffFile>, DiffParseError
         if in_git_header && let Some(builder) = current.as_mut() {
             apply_extended_header(&mut builder.file, line);
             if line == "GIT binary patch" {
-                // Skip the base85 literal / delta payload up to the next file.
                 i += 1;
                 while i < lines.len() && !lines[i].starts_with("diff --git ") {
                     i += 1;
@@ -123,7 +112,6 @@ pub(super) fn parse_unified(input: &str) -> Result<Vec<DiffFile>, DiffParseError
                 continue;
             }
         }
-        // Anything else (commit message, `Index:`, trailers) is ignored.
         i += 1;
     }
     finish(&mut files, current.take());
@@ -144,7 +132,6 @@ fn is_binary_notice(line: &str) -> bool {
     line.starts_with("Binary files ") && line.ends_with(" differ")
 }
 
-/// Apply a git extended-header line (`new file mode`, `rename from`, ...).
 fn apply_extended_header(file: &mut DiffFile, line: &str) {
     if line.starts_with("new file mode ") {
         file.status = DiffFileStatus::Added;
@@ -197,7 +184,6 @@ fn set_new_path(file: &mut DiffFile, raw: &str, prefix: &str) {
     }
 }
 
-/// Path part of a `---` / `+++` line: drops a tab-separated timestamp.
 fn header_path(raw: &str) -> &str {
     if raw.starts_with('"') {
         return raw;
@@ -213,7 +199,6 @@ fn strip_prefix_dir(raw: &str, prefix: &str) -> String {
     }
 }
 
-/// Split `a/old b/new` from a `diff --git` header.
 fn split_git_paths(rest: &str) -> Option<(&str, &str)> {
     if rest.starts_with('"') {
         let end = quoted_end(rest)?;
@@ -221,8 +206,6 @@ fn split_git_paths(rest: &str) -> Option<(&str, &str)> {
         let new = rest.get(end..)?.strip_prefix(' ')?;
         return Some((old, new));
     }
-    // Same path on both sides: `a/P b/P` — split exactly in the middle so
-    // paths containing spaces survive.
     let bytes = rest.as_bytes();
     if bytes.len() % 2 == 1 {
         let mid = bytes.len() / 2;
@@ -245,7 +228,6 @@ fn split_git_paths(rest: &str) -> Option<(&str, &str)> {
     rest.rsplit_once(' ')
 }
 
-/// Byte index one past the closing quote of a leading C-style quoted string.
 fn quoted_end(s: &str) -> Option<usize> {
     let mut escaped = false;
     for (idx, ch) in s.char_indices().skip(1) {
@@ -260,8 +242,6 @@ fn quoted_end(s: &str) -> Option<usize> {
     None
 }
 
-/// Undo git's C-style path quoting (`"a/sp\303\244ce"`). Unquoted input is
-/// returned unchanged; malformed escapes are kept literally.
 fn unquote(raw: &str) -> String {
     let Some(inner) = raw
         .strip_prefix('"')
@@ -311,7 +291,6 @@ fn unquote(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Parse `N` or `N,M` (digits only).
 fn parse_range(raw: &str) -> Option<(u32, u32)> {
     fn number(digits: &str) -> Option<u32> {
         if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
@@ -325,7 +304,6 @@ fn parse_range(raw: &str) -> Option<(u32, u32)> {
     }
 }
 
-/// Parse `@@ -a,b +c,d @@ section`.
 fn parse_hunk_header(line: &str) -> Option<(u32, u32, u32, u32, String)> {
     let rest = line.strip_prefix("@@ -")?;
     let (old, rest) = rest.split_once(' ')?;
@@ -344,8 +322,6 @@ fn parse_hunk_header(line: &str) -> Option<(u32, u32, u32, u32, String)> {
     ))
 }
 
-/// Parse one hunk starting at the header on `lines[start]`. Returns the hunk
-/// and the index of the first line after it.
 fn parse_hunk(lines: &[&str], start: usize) -> Result<(DiffHunk, usize), DiffParseError> {
     let (old_start, old_count, new_start, new_count, section) = parse_hunk_header(lines[start])
         .ok_or_else(|| err(start, DiffParseErrorKind::InvalidHunkHeader))?;
@@ -370,8 +346,6 @@ fn parse_hunk(lines: &[&str], start: usize) -> Result<(DiffHunk, usize), DiffPar
             return Err(err(start, DiffParseErrorKind::TruncatedHunk));
         };
         let (kind, text) = match line.as_bytes().first() {
-            // GNU patch treats an empty line as an empty context line (some
-            // editors strip the trailing space).
             None => (DiffLineKind::Context, ""),
             Some(b' ') => (DiffLineKind::Context, &line[1..]),
             Some(b'+') => (DiffLineKind::Added, &line[1..]),
@@ -419,7 +393,6 @@ fn parse_hunk(lines: &[&str], start: usize) -> Result<(DiffHunk, usize), DiffPar
         i += 1;
     }
 
-    // A trailing `\ No newline at end of file` belongs to the last line.
     if let Some(line) = lines.get(i)
         && line.starts_with('\\')
     {
@@ -434,7 +407,6 @@ fn parse_hunk(lines: &[&str], start: usize) -> Result<(DiffHunk, usize), DiffPar
     Ok((hunk, i))
 }
 
-/// Quote a path the way git does when it contains special characters.
 fn quote_path(prefix: &str, path: &str) -> String {
     let needs_quote = path
         .chars()
@@ -462,15 +434,12 @@ fn quote_path(prefix: &str, path: &str) -> String {
     out
 }
 
-/// Write files as a git-style unified diff. See
-/// [`super::DiffState::to_unified`].
 pub(super) fn write_unified(files: &[DiffFile]) -> String {
     use std::fmt::Write as _;
 
     let mut out = String::new();
     for file in files {
         if file.old_path.is_none() && file.new_path.is_none() {
-            // Bare hunks without any file header are written back bare.
             write_hunks(&mut out, &file.hunks);
             continue;
         }

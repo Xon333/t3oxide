@@ -10,12 +10,7 @@ documentation = "https://docs.rs/superlighttui"
 readme = "README.md"
 keywords = ["tui", "terminal", "cli", "ui", "immediate-mode"]
 categories = ["command-line-interface"]
-# let-chains (`if let … && let …`) used across the core were stabilized in
-# Rust 1.88.0; edition 2024 alone (1.85) is not enough. MSRV is therefore 1.88.
 rust-version = "1.88"
-# Keep the published crate to library + docs only. The agent/skill scaffolding,
-# VHS recordings, and dev/CI config are not needed by downstream consumers
-# (they were leaking into 0.21.0's tarball — ~140KB of non-library content).
 exclude = [
     "examples/",
     ".github/",
@@ -33,14 +28,6 @@ exclude = [
     "*.tape",
     ".gitignore",
 ]
-# Disable cargo's `examples/*.rs` auto-discovery: only the binaries listed
-# below as `[[example]]` are exposed via `cargo run --example`. Source
-# demos that compose into a tour (the `widgets_tour` parts, cookbook_*,
-# most demo_*) stay in examples/ but are reached only via
-# `#[path = ...] mod` includes from the tour binaries or tests. Every
-# `examples/*.rs` file must be reachable from one of those targets;
-# `tests/docs_contract.rs` enforces it. See `docs/internals/demo-guide.md` for the
-# archetype rules.
 autoexamples = false
 autotests = false
 autobenches = false
@@ -56,10 +43,6 @@ private_intra_doc_links = "warn"
 name = "slt"
 
 [dependencies]
-# Public dependency: re-exported as `slt::crossterm` and used by
-# `event::from_crossterm`. Default features are off only to drop 0.29's new
-# `derive-more` proc-macro (syn + derive_more) from default builds; the
-# remaining set equals crossterm 0.28's defaults.
 crossterm = { version = "0.29", default-features = false, features = ["bracketed-paste", "events", "windows"], optional = true }
 unicode-width = "0.2"
 unicode-segmentation = "1"
@@ -69,15 +52,10 @@ serde = { version = "1", features = ["derive"], optional = true }
 toml = { version = "1.1", optional = true }
 notify = { version = "8.2", optional = true }
 image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg"] }
-# Public dependency: `Cell::symbol` is a `CompactString`.
 compact_str = { version = "0.10", default-features = false }
 unicode-bidi = { version = "0.3", optional = true }
 flate2 = { version = "1", optional = true }
 qrcode = { version = "0.14", optional = true, default-features = false }
-# Pinned to 0.26: tree-sitter-highlight 0.27 (and tree-sitter-language
-# 0.1.9) declare `rust-version = "1.90"`, above SLT's MSRV of 1.88, and would
-# break every `syntax-*` feature on 1.88. Revisit when the MSRV reaches 1.90
-# (0.27 also changes `Highlighter::highlight` to five arguments; #475).
 tree-sitter-highlight = { version = "0.26", optional = true }
 tree-sitter-rust = { version = "0.24", optional = true }
 tree-sitter-python = { version = "0.25", optional = true }
@@ -94,15 +72,8 @@ tree-sitter-ruby = { version = "0.23", optional = true }
 tree-sitter-css = { version = "0.25", optional = true }
 tree-sitter-html = { version = "0.23", optional = true }
 tree-sitter-yaml = { version = "0.7", optional = true }
-# Render-only ratatui widget bridge (issue #470). `ratatui-core` carries the
-# `Widget` trait and `Buffer`/`Rect`/`Style` types without any backend, so no
-# second crossterm is pulled. Pinned to the ratatui 0.30 line (core 0.1.x).
 ratatui-core = { version = "0.1.2", optional = true, default-features = false, features = ["underline-color"] }
 
-# Unix job-control suspend/resume (Ctrl+Z / `fg`). Safe API only — used to
-# restore the terminal before SIGTSTP stops the process and re-enter it on
-# SIGCONT, preserving `#![forbid(unsafe_code)]` (issue #263). Target-gated so
-# non-unix builds (Windows/WASM) never pull it.
 [target.'cfg(unix)'.dependencies]
 signal-hook = { version = "0.3", optional = true }
 rustix = { version = "1", features = ["event", "fs", "stdio", "termios"], optional = true }
@@ -157,14 +128,7 @@ syntax = [
     "syntax-yaml",
 ]
 kitty-compress = ["dep:flate2"]
-# Dev-only test harness (issue #274): exposes `PtyBackend`/`PtyFrame`, which
-# drive the real `Terminal` flush pipeline into an in-process byte sink for
-# end-to-end escape-code / image-protocol assertions. Off by default; pulls
-# `crossterm` for the SGR/queue! emitters. Not part of `full`.
 pty-test = ["crossterm"]
-# Render ratatui-core `Widget`s inside SLT containers (issue #470). Opt-in and
-# deliberately NOT part of `full`, so default/full dependency trees stay
-# unchanged.
 ratatui = ["dep:ratatui-core"]
 full = ["crossterm", "async", "serde", "theme-watch", "image", "qrcode", "kitty-compress", "bidi"]
 

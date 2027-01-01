@@ -1,6 +1,3 @@
-//! SLT owns active terminal rendering, widget focus and editor input (A1–A5, B1–B3).
-//! Controller actions retain native source identities; a widget never acknowledges a write.
-
 mod dashboard;
 pub(crate) mod files;
 
@@ -36,7 +33,6 @@ const RAIL_BREAKPOINT: u32 =
     TRANSCRIPT_INSET + MESSAGE_INSET + MESSAGE_WIDTH + CARD_RIGHT_PADDING + RAIL_WIDTH;
 const COMPLETION_PANEL: &str = "t3oxide.composer-completion";
 
-/// Source-qualified native question; reports and diagrams are supporting content only.
 #[derive(Clone, Debug, Default)]
 pub struct AttentionItem {
     pub key: String,
@@ -51,7 +47,6 @@ pub struct AttentionItem {
     pub request: Value,
 }
 
-/// UI intent. Only the controller may dispatch or acknowledge native operations.
 #[derive(Clone, Debug)]
 pub enum Action {
     Highlight(Source),
@@ -81,7 +76,6 @@ pub enum Action {
     Snoozed(Vec<(Source, String)>),
 }
 
-/// Presentation state survives mode switches; native and durable state stays elsewhere.
 #[derive(Debug, Default)]
 pub struct SurfaceState {
     pub active_key: String,
@@ -156,7 +150,6 @@ impl SurfaceState {
         }
     }
 
-    /// Open the local keyboard reference without replacing the controller dialog.
     pub(crate) fn show_help(&mut self) {
         self.help.open();
     }
@@ -175,7 +168,6 @@ fn bounded_editor() -> TextareaState {
     TextareaState::new().with_text_limits(MAX_DRAFT_BYTES, MAX_EDITOR_LINES)
 }
 
-/// Render a frame and return source-bound actions without dispatching native writes.
 pub fn draw(
     ctx: &mut Context,
     view: &ui::View,
@@ -235,7 +227,6 @@ pub fn draw(
             .map(|(index, _)| index)
             .collect();
         for index in presses {
-            // Claim the whole draft before textarea's selection-copy handler.
             ctx.consume_event(index);
             ctx.copy_to_clipboard(state.composer.value());
         }
@@ -255,7 +246,6 @@ pub fn draw(
     let conversation_height =
         height.saturating_sub(3 + u32::from(height >= 12) + u32::from(!view.notice.is_empty()));
     let rows = editor_rows(&mut state.composer, conversation_height);
-    // Leave room for both composer borders, the footer and the popup border.
     let completion_bottom = rows + 3 + u32::from(!view.notice.is_empty());
     let completion_limit = height.saturating_sub(completion_bottom + 3).min(4) as usize;
     let geometry = (
@@ -279,7 +269,6 @@ pub fn draw(
         .then(|| state.focused_control.clone())
         .flatten();
     if resized {
-        // Fresh SLT bounds must rebind the controller's follow/manual intent.
         state.controller_scroll = None;
         state.pending_transcript_down = None;
     }
@@ -393,7 +382,6 @@ pub fn draw(
                         ctx.text(&view.notice).dim().truncate();
                     }
                     if state.writable {
-                        // Keep the footer fixed while a full-width notice appears or clears.
                         ctx.row(|ctx| {
                             if state.navigator_shown {
                                 ctx.container().w(sidebar_width(width)).h(1).row(|ctx| {
@@ -584,8 +572,6 @@ fn choice_row(ctx: &mut Context, key: &str, label: &str, width: u32, selected: b
     })
 }
 
-// Adapted selection layout from Codex OSS TUI list_selection_view.rs (Apache-2.0).
-// SLT owns hit testing and paints the full-width terminal-native row.
 fn choice_row_content(
     ctx: &mut Context,
     key: &str,
@@ -611,7 +597,6 @@ fn choice_row_content(
     .clicked
 }
 
-// Adapted from t1code responsiveLayout.ts (MIT). Preserve conversation space first.
 fn sidebar_width(width: u32) -> u32 {
     match width {
         140.. => 34,
@@ -1013,7 +998,6 @@ fn elide(text: &str, width: usize) -> String {
     out
 }
 
-// The focused widget owns this key layer before textarea's editing handler.
 fn composer_keys(
     ctx: &mut Context,
     focused: bool,
@@ -1224,7 +1208,6 @@ pub(crate) mod tests {
         }
     }
 
-    /// The public SLT frame path with a real geometry change and retained focus/layout state.
     pub(crate) struct ResizableBackend {
         cells: Cells,
         state: slt::AppState,

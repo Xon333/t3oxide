@@ -1,4 +1,3 @@
-// Bounded thread navigation, derived only from T3's authoritative lineage.
 import { childRunLive, effectiveSnoozeUntil, clip, identifier, isActiveRunStatus, LIMIT, navigationPinned, requireThat, shellRuntime } from './core.mjs';
 import { lineage, providerIdentity } from './models.mjs';
 import { inboxMetadata, meaningfulActivity, safePath } from './native.mjs';
@@ -20,7 +19,6 @@ function humanRequestKind(request) {
 function childRequestParents(threads, now) {
   const byID=new Map(threads.map(t=>[t.id,t])), pending=new Set();
   for (const t of threads) {
-    // The coordinator owns child questions. Only approvals need the human.
     if (threadType(t)!=='subagent' || humanRequestKind(t.pendingRuntimeRequest) !== 'approval' ||
         t.creationSource==='provider' || !childRunLive(t) || t.settledOverride === 'settled' ||
         effectiveSnoozeUntil(t, false, now)) continue;
@@ -87,7 +85,6 @@ export function livePinParents(shell, refs, environmentId) {
   const ids = new Set(shell.threads.filter(live).map(thread => thread.id));
   return refs.filter(([environment, id]) => environment === environmentId && ids.has(id));
 }
-// T3 Code's sortPinnedThreadsByOrderKey (MIT, see NOTICE) provides shelf order.
 function comparePins(left, right) {
   const leftKey = left.pinOrderKey, rightKey = right.pinOrderKey;
   if (typeof leftKey === 'string' && typeof rightKey === 'string') {
@@ -137,8 +134,6 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
   const rootLimit = scoped ? Number.MAX_SAFE_INTEGER : LIMIT.threads;
   const rowLimit = scoped ? Number.MAX_SAFE_INTEGER : LIMIT.threads;
   const working = t => isActiveRunStatus(t.activityRunStatus ?? t.status) || shellRuntime(t).backgroundHolding;
-  // T3 chooses its own olderSettled boundary and retains linked delegates.
-  // Apply the one-week ceiling before paging, keeping live work and approvals.
   const weekAgo = now - 7 * 24 * 60 * 60 * 1000;
   const omitSettled = t => options.recentOnly && t.settledOverride === 'settled' &&
     Date.parse(t.settledAt) < weekAgo && !working(t) && !t.pendingRuntimeRequest &&
@@ -146,8 +141,6 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
   const available = liveThreads.filter(t => !omitSettled(t) && (!scoped || options.navigationPinsOnly===true ||
     lifecycle === 'all' || lifecycle === 'active' && t.settledOverride !== 'settled' ||
     ['completed','failed'].includes(lifecycle) && (t.activityRunStatus ?? t.status) === lifecycle));
-  // Count working children without loading them into the default navigation
-  // tree. Only an explicit expansion/type selection/search admits those rows.
   const childCounts = new Map();
   const knownCounts = new Map();
   if (scoped) for (const t of available) {
@@ -221,13 +214,10 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
         ? comparePins(left, right) : byActivity(left, right))
     : byActivity;
   const matchesType = t => filter === 'all' || threadType(t) === ({main:'main',subagents:'subagent',forks:'fork'}[filter]);
-  // Filter rows before pagination without losing the lineage used for counts.
   const matches = eligible.filter(t => (matchIds === null || matchIds.has(t.id)) &&
     (!options.threadId || t.id===options.threadId) &&
     (options.navigationPinsOnly!==true || (browse ? pinned(t) : navigationPinned(t) && !snoozeFor(t))) &&
     matchesType(t) && (!q || `${t.title} ${projects.get(t.projectId) ?? ''}`.toLocaleLowerCase().includes(q)));
-  // A sleeping row may be absent from the returned page. Wake clients at its
-  // deadline so it can compete for the first page again.
   let nextSnoozeWakeAt = null;
   let nextWake = Infinity;
   const includeSnoozeWake = browse || options.includeChildren === true;
@@ -240,7 +230,6 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
   const found = new Set(matches.map(t => t.id));
   const grouped = options.grouped === true && filter === 'all';
   const included = new Set(grouped ? matches.sort(order).map(t => t.id) : found);
-  // Search hidden children server-side, adding their known ancestors as context.
   const searchedAncestors = new Set();
   if (grouped && q) for (const t of matches) {
     let next = t;
@@ -254,8 +243,6 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
   const rank = t => ({main:0, fork:1, unknown:2, subagent:3}[threadType(t)]);
   const roots = [...included].map(id => all.get(id)).filter(t => !grouped || threadType(t) !== 'subagent' || !included.has(lineage(t.lineage)?.parentThreadId))
     .sort((a,b) => (grouped ? rank(a)-rank(b) : 0) || order(a,b));
-  // Reserve room for roots before expanding children, preventing a busy
-  // subagent family from crowding primary conversations out of the page.
   const chosenRoots = roots.slice(0, rootLimit), nodes = [], visited = new Set();
   let childBudget = rowLimit - chosenRoots.length;
   let more = roots.length > chosenRoots.length;
@@ -271,8 +258,6 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     }
   }
   for (const t of chosenRoots) add(t, 0);
-  // Classify ancestry once per ID, not once per hidden descendant. This
-  // keeps a deep collapsed family linear rather than quadratic in shell size.
   const reachesCycle = new Map();
   if (grouped) for (const id of included) {
     if (visited.has(id)) continue;
@@ -327,7 +312,6 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     if (bytes+cost > 288*1024) { more = true; break; }
     rows.push(row); bytes += cost;
   }
-  // Project navigation includes empty projects without loading transcript bodies.
   const inventory = []; let inventoryBytes = 0;
   const activeProjects = shell.projects.filter(project => !project.deletedAt);
   const projectIDs = new Set();
@@ -340,7 +324,6 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     if (inventory.length >= 200 || inventoryBytes + cost > 48*1024) break;
     inventory.push(item); inventoryBytes += cost;
   }
-  // Paths are optional so they cannot reduce navigation coverage.
   for (const [index, item] of inventory.entries()) {
     const root = activeProjects[index].workspaceRoot;
     if (!safePath(root)) continue;
@@ -355,8 +338,6 @@ export function threadList(shell, query = '', options = {}, matchIds = null) {
     typeFilter: filter, grouped, matched: matches.length };
 }
 
-// Reuse the complete row projection, not a partial inbox overlay. Exact target
-// filtering happens before pagination; family counts still use the whole shell.
 export function threadSummary(shell, threadId, providerIdentities, pinContext) {
   const page = threadList(shell, '', {threadId,providerIdentities,...pinContext,lifecycle:'all',includeChildren:true,limit:1});
   requireThat(page.threads.length===1 && page.threads[0].id===threadId,

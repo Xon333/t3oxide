@@ -1,4 +1,3 @@
-//! Compact source-qualified conversation and native-question navigation.
 use super::{
     Action, AttentionItem, Border, BorderSides, Context, KeyCode, ListState, ScrollState,
     SurfaceState, choice_row, choice_row_content, control, reports, ui,
@@ -175,7 +174,6 @@ pub(super) fn draw_navigator(
     actions: &mut Vec<Action>,
 ) {
     let theme = *ctx.theme();
-    // Leave a canvas cell between the row and the sidebar's border.
     let row_width = width.saturating_sub(2);
     ctx.container()
         .w(width)
@@ -227,7 +225,6 @@ pub(super) fn draw_navigator(
                         })
                 };
                 if initial_browse {
-                    // Background pages can add the first hubs after another host loads.
                     state.navigation.list = ListState::new(keys.clone());
                 } else {
                     state.navigation.list.set_items(keys.clone());

@@ -1,29 +1,11 @@
-//! The braille `canvas` widget and its fallible / configured variants.
-
 use super::*;
 
 impl Context {
-    /// Render a braille drawing canvas.
-    ///
-    /// The closure receives a [`CanvasContext`] for pixel-level drawing. Each
-    /// terminal cell maps to a 2x4 braille dot matrix, giving `width*2` x
-    /// `height*4` pixel resolution.
-    /// Requested coordinates are retained even inside a smaller parent.
-    ///
-    /// # Panics
-    /// Panics when backing storage exceeds the [`CanvasContext`] budgets or
-    /// allocation fails. Use [`Self::try_canvas`] to handle construction errors.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// ui.canvas(40, 10, |cv| {
-    ///     cv.line(0, 0, cv.width() - 1, cv.height() - 1);
-    ///     cv.circle(40, 20, 15);
-    /// });
-    /// # });
-    /// ```
+    #[doc = " Render a braille drawing canvas."]
+    #[doc = ""]
+    #[doc = " # Panics"]
+    #[doc = " Panics when backing storage exceeds the [`CanvasContext`] budgets or"]
+    #[doc = " allocation fails. Use [`Self::try_canvas`] to handle construction errors."]
     pub fn canvas(
         &mut self,
         width: u32,
@@ -34,15 +16,7 @@ impl Context {
             .expect("canvas allocation failed")
     }
 
-    /// Render a canvas with fallible backing-storage construction.
-    ///
-    /// Zero dimensions return an empty response without invoking `draw`.
-    ///
-    /// # Errors
-    /// Returns [`CanvasError`] when dimensions or initial backing allocation
-    /// fail, before invoking `draw` or recording any layout commands. Within
-    /// `draw`, use [`CanvasContext::try_layer`] and [`CanvasContext::try_print`]
-    /// to handle additional storage requests.
+    #[doc = " Render a canvas with fallible backing-storage construction."]
     pub fn try_canvas(
         &mut self,
         width: u32,
@@ -57,11 +31,7 @@ impl Context {
         Ok(self.render_canvas(&mut canvas, width, height))
     }
 
-    /// Render using caller-owned canvas storage, cleared before each draw.
-    ///
-    /// Retains the requested coordinate space, grids, label slots and scratch
-    /// across frames. Zero dimensions do not invoke `draw`. Drop the canvas to
-    /// release retained storage; construct another to change its dimensions.
+    #[doc = " Render using caller-owned canvas storage, cleared before each draw."]
     pub fn canvas_with(
         &mut self,
         canvas: &mut CanvasContext,

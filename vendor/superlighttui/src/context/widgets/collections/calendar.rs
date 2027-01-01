@@ -1,53 +1,7 @@
-//! The `calendar` date-picker widget: month grid, keyboard day navigation
-//! and month paging.
-
 use super::*;
 
 impl Context {
-    /// Render a calendar date picker with month navigation.
-    ///
-    /// Single-date mode is the default. Opt into range selection with
-    /// [`CalendarState::with_range`] and an optional `HH:MM` time row with
-    /// [`CalendarState::with_time`].
-    ///
-    /// # Keybindings (when focused)
-    ///
-    /// | Key | Action |
-    /// |-----|--------|
-    /// | `Left` / `h` | Previous day |
-    /// | `Right` / `l` | Next day |
-    /// | `Up` | Previous week (−7 days) |
-    /// | `Down` | Next week (+7 days) |
-    /// | `[` | Previous month |
-    /// | `]` | Next month |
-    /// | `Enter` / `Space` | Select cursor day (range: set anchor) |
-    /// | `Shift+Left` / `Shift+H` | Extend range −1 day |
-    /// | `Shift+Right` / `Shift+L` | Extend range +1 day |
-    /// | `Shift+Up` | Extend range −7 days |
-    /// | `Shift+Down` | Extend range +7 days |
-    /// | `Shift+Enter` / `Shift+Space` | Set range extent at cursor |
-    ///
-    /// `h`/`l` follow vim convention (cursor by one day). Use `[`/`]` for
-    /// month navigation. Mouse clicks on the title row navigate months and
-    /// clicks inside the day grid select that day; in range mode a
-    /// `Shift`+left-click sets the range extent endpoint.
-    ///
-    /// # Example
-    ///
-    /// ```no_run
-    /// # slt::run(|ui: &mut slt::Context| {
-    /// # let mut cal = slt::CalendarState::from_ym(2024, 3);
-    /// cal.with_range();
-    /// let resp = ui.calendar(&mut cal);
-    /// if resp.changed {
-    ///     if let Some((start, end)) = cal.selected_range() {
-    ///         ui.text(format!("{}-{:02}-{:02} → {}-{:02}-{:02}",
-    ///             start.year, start.month, start.day,
-    ///             end.year, end.month, end.day));
-    ///     }
-    /// }
-    /// # });
-    /// ```
+    #[doc = " Render a calendar date picker with month navigation."]
     pub fn calendar(&mut self, state: &mut CalendarState) -> Response {
         let focused = self.register_focusable();
         let (interaction_id, mut response) = self.begin_widget_interaction(focused);
@@ -67,7 +21,6 @@ impl Context {
             for (i, key) in self.available_key_presses() {
                 let shift = key.modifiers.contains(KeyModifiers::SHIFT);
                 let range = state.mode == CalendarSelect::Range;
-                // Day delta for cursor-movement keys; `None` for non-movement keys.
                 let movement_delta = match key.code {
                     KeyCode::Left | KeyCode::Char('h') | KeyCode::Char('H') => Some(-1),
                     KeyCode::Right | KeyCode::Char('l') | KeyCode::Char('L') => Some(1),
@@ -79,7 +32,6 @@ impl Context {
                 if let Some(delta) = movement_delta {
                     calendar_move_cursor_by_days(state, delta);
                     if range && shift {
-                        // Shift-extend: move the extent endpoint with the cursor.
                         state.extend_to_cursor();
                     }
                     consumed_indices.push(i);
@@ -98,10 +50,8 @@ impl Context {
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         if range {
                             if shift {
-                                // Set the range extent endpoint at the cursor.
                                 state.extend_to_cursor();
                             } else {
-                                // Set / reset the anchor at the cursor.
                                 state.set_anchor_to_cursor();
                             }
                         } else {
@@ -155,10 +105,8 @@ impl Context {
                 state.cursor_day = day;
                 if state.mode == CalendarSelect::Range {
                     if mouse.modifiers.contains(KeyModifiers::SHIFT) {
-                        // Shift+click sets the range extent endpoint.
                         state.extend_to_cursor();
                     } else {
-                        // Plain click (re)sets the anchor.
                         state.set_anchor_to_cursor();
                     }
                 } else {
@@ -284,12 +232,10 @@ impl Context {
                 };
                 let style = if state.mode == CalendarSelect::Range {
                     if state.is_range_endpoint(cell) {
-                        // Endpoints get the strong selected highlight.
                         Style::new()
                             .bg(self.theme.selected_bg)
                             .fg(self.theme.selected_fg)
                     } else if state.in_range(cell) {
-                        // Interior band: subtler surface fill, distinct from endpoints.
                         Style::new().bg(self.theme.surface).fg(self.theme.text)
                     } else if state.cursor_day == day {
                         Style::new().fg(self.theme.primary).bold()

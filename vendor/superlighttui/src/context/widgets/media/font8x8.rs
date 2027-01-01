@@ -1,5 +1,3 @@
-//! 8x8 bitmap font used by `big_text`.
-
 pub(super) fn glyph_8x8(ch: char) -> [u8; 8] {
     if ch.is_ascii() {
         let code = ch as u8;

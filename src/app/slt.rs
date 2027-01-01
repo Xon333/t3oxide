@@ -1,4 +1,3 @@
-//! SLT owns terminal input, focus, output and lifecycle; workers carry native data only.
 use super::*;
 use crate::{
     rex::Placement,
@@ -96,8 +95,6 @@ impl App {
                 .title("T3oxide")
                 .mouse(mouse)
                 .kitty_keyboard(true)
-                // The reader otherwise exits on Ctrl+C before a focused editor
-                // can consume a selection copy. Explicit Quit remains Ctrl+Q.
                 .handle_ctrl_c(false)
                 .activation_boundaries(true)
                 .idle_redraw(false)
@@ -167,8 +164,6 @@ impl App {
                             ui.quit();
                             return;
                         }
-                        // Keep the draft in the controller between frames so teardown can flush
-                        // the last edit even if the terminal closes without another callback.
                         std::mem::swap(&mut surface.scratchpad.session, &mut app.scratchpad);
                         let launcher = matches!(
                             app.args.rex_view,
@@ -267,8 +262,6 @@ impl App {
                         );
                         app.observe_slt_layout(&surface);
                         if !actions.is_empty() {
-                            // Controller actions change the next frame's widgets,
-                            // focus or editor even when no worker/input wakes us.
                             ui.request_frame();
                         }
                         for action in actions {
@@ -291,8 +284,6 @@ impl App {
                             app.error(error);
                         }
                         if modal.is_none() && app.dialog.is_some() && !surface.attention_mode {
-                            // The modal captures its return focus next frame. Keep
-                            // subsequent typing in this conversation's next draft.
                             ui.focus_by_name("composer");
                         }
                         if let Some(text) = app.clipboard_request.take() {
@@ -313,8 +304,6 @@ impl App {
                     })?;
                 let sender = run.sender();
                 let quit_sender = sender.clone();
-                // Closing this channel releases the bridge when SLT finishes.
-                // A bridge blocked on a full SLT queue also sees the receiver close.
                 let (bridge_stop, stop) = bounded::<()>(0);
                 let bridge = thread::spawn(move || {
                     loop {
@@ -331,8 +320,6 @@ impl App {
                 });
                 let joined = run.join();
                 let result = if let Some(hangup) = hangup.as_mut() {
-                    // Rex closes a PTY with SIGHUP. Use the regular quit path so
-                    // an edit inside the autosave interval can still be flushed.
                     tokio::pin!(joined);
                     tokio::select! {
                         result = &mut joined => result,
@@ -349,7 +336,6 @@ impl App {
                 let _ = bridge.join();
                 result
             });
-            // SLT returns the controller when it drops the frame callback.
             self = match returned.try_recv() {
                 Ok(app) => app,
                 Err(error) => {
@@ -819,7 +805,6 @@ impl App {
                 }
             })
             .collect();
-        // A detailed live offer can arrive before its shell summary refresh.
         if let Some(active) = &self.active {
             if active.navigation.is_none()
                 && active
@@ -885,8 +870,6 @@ impl App {
                 .snapshot()
                 .is_some_and(|snapshot| snapshot.is_live())
         {
-            // Upgrade only the explicitly selected source read. Later changes
-            // retain the reviewed version until the person selects it again.
             let key = surface.loading_question.take();
             if let Some(question) = surface.questions.iter().find(|question| {
                 Some(&question.key) == key.as_ref()
@@ -991,7 +974,6 @@ impl App {
                 PaneView::Conversation,
             )
         } else if self.args.rex_view == PaneView::Scratchpad {
-            // A standalone scratchpad has no Rex tab to open. Attach in this terminal.
             surface.scratchpad.flush(&self.state)?;
             self.args.rex_view = PaneView::Conversation;
             let result = self.open(source.profile, source.thread);
@@ -1021,8 +1003,6 @@ impl App {
         }
         let tx = self.tx.clone();
         self.rex_pool.submit(move || {
-            // A linked environment can have the same absolute path on a different host.
-            // Only a local source may use a process-host file or native opener.
             let result = if path.is_file() {
                 rex::open_local_file(&path)
             } else {

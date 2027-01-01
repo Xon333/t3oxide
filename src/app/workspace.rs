@@ -1,5 +1,3 @@
-//! Local workspace tools. These store presentation and reading coordinates only;
-//! native T3 remains the owner of projects, conversations, requests and work.
 use super::*;
 use sha2::{Digest, Sha256};
 
