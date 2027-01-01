@@ -112,11 +112,6 @@ syntax database in the client.
 | [Herdr T3 layout](https://github.com/JinJieBeWater/herdr-t3/tree/bf05b354f5fc1ed80106a0d3fc7e02f0801d90b6) | `layouts/herdr-t3.json`; Apache-2.0 | Stable sidebar, work surface and focused-agent surface share a layout. Adapt the hierarchy to terminal dimensions with a compact mode and explicit focus. Do not import GPUI, pixel dimensions or the mod system. |
 | [TUIOS](https://github.com/Gaurav-Gosain/tuios/tree/13dbd614969eabb6f57f23bf6799f21c96d80830) | `internal/app/command_palette.go`, `command_palette_nav.go`, `inbox_lifecycle.go`, `master_layout.go`, `frame_render.go`; MIT | One discoverable action catalog with visible current shortcuts; keyboard and mouse address the same actions; explicit pane focus and zoom; per-workspace viewing preferences; attention items that lead directly to their conversation. Stale targets cannot mutate; settle/restore is a reversible client view operation. Avoid its daemon, agent inbox authority, PTY session persistence, Go renderer and process management. Ratatui replaces its cell/ANSI implementation. |
 
-Developer and AgentBox should share selection, conversation, draft, request and
-recovery models. They change which information has visual priority. They must not
-become separate implementations of T3 operations. Tiling and focus are client
-presentation, never new execution sessions.
-
 ## Transport and Rust engineering
 
 | Source | Inspected implementation and license | Decision |

@@ -184,7 +184,24 @@ class Terminal:
     def send(self, data, settle=0.12):
         if isinstance(data, str):
             data = data.encode()
-        os.write(self.master, data)
+        # A paste can exceed the Darwin PTY input queue. Drain output between
+        # short writes so both ends can progress; never discard a partial write.
+        pending = memoryview(data)
+        deadline = time.monotonic() + 8
+        blocking = os.get_blocking(self.master)
+        os.set_blocking(self.master, False)
+        try:
+            while pending:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f"PTY input stalled with {len(pending)} bytes remaining")
+                try:
+                    pending = pending[os.write(self.master, pending[:128]):]
+                except BlockingIOError:
+                    pass
+                if pending:
+                    self.pump(0.01)
+        finally:
+            os.set_blocking(self.master, blocking)
         self.pump(settle)
 
     def paste(self, text):

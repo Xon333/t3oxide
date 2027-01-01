@@ -4,7 +4,7 @@ The reduced Rust terminal client connects to existing T3 Code environments throu
 
 ## Build the client
 
-Use a current stable Rust toolchain on Linux or macOS. `Cargo.toml` declares Rust 1.92; the exact toolchain used for validation is recorded in [verification](docs/rust-verification.md). There is no Go build or runtime requirement.
+Use a current stable Rust toolchain on Linux or macOS. `Cargo.toml` declares Rust 1.92; the repo pins its toolchain in [rust-toolchain.toml](rust-toolchain.toml). There is no Go build or runtime requirement.
 
 ```sh
 cargo build --locked --release
@@ -179,7 +179,7 @@ or reviewed.
 
 Preserve all unresolved client records and `operations-v1/`. Its bounded durable receipts are recovery records, not a disposable cache. Replacing the frontend does not acknowledge or resolve an operation. An HTTP 401 rejects the configured credential; it does not establish expiry. Verify the actual host, endpoint/protocol and credential audience before requesting an authorized repair. Native MCP grants and generic HTTP credentials are separate; never borrow a token across them. Any approved replacement must preserve the intended environment and account, with earlier unknown effects reconciled under their original identities.
 
-Run `doctor` for exact identity and metadata access, then open a conversation and observe a live update. Where writes are enabled, use a disposable native conversation to verify send, Stop and requests under that host's offered capabilities. Those checks require the actual local credential and SSH/terminal environment. The [verification record](docs/rust-verification.md) identifies which results were obtained with fixtures and which remain host-local acceptance checks.
+Run `doctor` for exact identity and metadata access, then open a conversation and observe a live update. Where writes are enabled, use a disposable native conversation to verify send, Stop and requests under that host's offered capabilities. Those checks require the actual local credential and SSH/terminal environment. The [verification guide](docs/rust-verification.md) separates fixture checks from host-local acceptance.
 
 ### If Browse shows an environment as unavailable
 
