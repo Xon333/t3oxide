@@ -2,7 +2,7 @@
 
 ## Delivered scope
 
-Model/effort status, model and reasoning pickers, advertised service tier or fast mode, environment-scoped presets, a one-dispatch composer override, runtime evidence, and lineage-based thread navigation are implemented. Model controls default to **the current thread**. Provider switching, provider installation and global provider configuration are not part of these controls.
+Model/effort status, model and reasoning pickers, advertised service tier or fast mode, a one-dispatch composer override, runtime evidence, and lineage-based thread navigation are implemented. Model controls default to **the current thread**. Provider switching, provider installation and global provider configuration are not part of these controls.
 
 All choices come from the selected environment's existing `server.getConfig` catalog. No universal effort list, fixed model list, new provider session or direct Codex command is introduced. An old adapter still supports its original operations; new controls fail explicitly instead of pretending to work.
 
@@ -12,7 +12,6 @@ All choices come from the selected environment's existing `server.getConfig` cat
 |---|---|
 | `Thread:` header | Authoritative saved `thread.modelSelection`, including explicit effort/tier options. Missing options display as default/unreported, not as measured runtime values. |
 | `/model`, `/effort`, `/speed` | Apply to the current thread through `thread.model-selection.set`. The UI waits for the authoritative view; it does not optimistically rewrite conversation metadata. |
-| `/presets` | Saved model + options for this environment. Revalidated against the current provider catalog before use. The model picker marks favorite model entries. |
 | `/model next`, `/effort next`, `/speed next` | Stage a selection with this environment/thread's composer. Nothing is sent until a message is submitted. |
 | `/override` | Inspect/edit or explicitly clear the staged selection. `NEXT SEND` stays visible while it is staged. |
 | `/runtime` | Separately shows saved selection, run-requested selection, provider-reported native metadata and the session's reported model. Missing telemetry stays unreported. |
@@ -23,9 +22,9 @@ Runtime details report their scope (`active-run`, `last-run`, `provider-thread`,
 
 Supported option controls are driven by descriptors: `reasoningEffort`/`effort`, `serviceTier`, and `fastMode` where actually offered. Other unchanged provider-specific options survive edits on the same model. Switching models retains only compatible, advertised options. Providers that require a new conversation for model changes keep that restriction; compatible same-model effort and speed edits remain available. Unknown or unavailable choices are not silently substituted.
 
-## Additive companion-v1 extension
+## Companion-v1 extension
 
-The NDJSON envelope remains version 1. Original operations, field names, bounds, history semantics, OpenSSH authentication and host-key checking are unchanged. Swift ignores the additive fields and remains intact.
+The NDJSON envelope remains version 1. Original operations, field names, bounds, history semantics, OpenSSH authentication and host-key checking are unchanged.
 
 `hello.result.features` advertises `modelCatalog`, `modelSelection`, `messageModelOverride`, `runtimeDetails` and `threadNavigation`. Write controls also require the existing `writesEnabled` check and upstream server-resolved command context.
 
@@ -60,11 +59,11 @@ Type is derived solely from `lineage.relationshipToParent` and `parentThreadId`:
 | Relationship `fork` | Fork, separate from subagents |
 | Missing, malformed or unknown relationship | Unknown (`?`), not guessed from a title or ID |
 
-All view shows main roots first, with subagents nested under their actual parents and collapsed initially; forks stay separate roots. Space/Right expands, Left collapses. F6 selects All/Main/Subagents/Forks. Alt+Up opens the selected thread's exact parent, even if that parent is outside the current result window. Parent cycles are rejected or rendered as bounded orphan context, never followed indefinitely.
+All view shows main roots first, with subagents nested under their actual parents and collapsed initially; forks stay separate roots. Use `/filter` for All/Main/Subagents/Forks and `/parent` to open the selected thread’s native parent. Parent cycles are rejected or rendered as bounded orphan context, never followed indefinitely.
 
 `list` has optional additive `grouped`, `typeFilter` and `expanded` fields. Classification, filtering and grouping happen before the 200-row limit. The limit reserves space for main/root rows before children so a large subagent family cannot crowd out every main conversation. `more` indicates additional results; use host search or the Subagents filter to reach children outside that window. Expanded/filter choices are remembered per environment during the process lifetime.
 
-Ctrl+F inside the chooser searches on the host, including collapsed descendants; matching children reveal available parents as context. `/` remains the Bubbles filter for the currently loaded chooser rows. Status comes from T3's `activityRunStatus` or shell `status`: running, waiting, completed and failed are shown where reported. Idle is never relabeled completed, and an absent status remains unknown. Reopen/refresh the chooser for a fresh shell list; there is no new periodic polling service.
+Ctrl+F opens Switch. Choose **Search T3** to request native content beyond the loaded rows. Status comes from T3's `activityRunStatus` or shell `status`: running, waiting, completed and failed are shown where reported. Idle is never relabeled completed, and an absent status remains unknown. Reopen/refresh the chooser for a fresh shell list; there is no new periodic polling service.
 
 The selected conversation header and `/runtime` also retain its lineage. Snapshot/delta metadata replacement, revision checks, Earlier/Latest behavior and session-generation rejection are unchanged.
 

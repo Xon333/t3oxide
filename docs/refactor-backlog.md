@@ -1,6 +1,6 @@
 # Refactor optimization pool
 
-See the [completed architecture decisions](refactor-progress.md#issue-18-follow-ups).
+See the [completed refactor (#18)](https://github.com/Xon333/t3oxide/issues/18).
 
 | ID | Priority | Item | Completion evidence |
 | --- | --- | --- | --- |
