@@ -3,7 +3,7 @@
   "scripts": [
     {
       "name": "Rust checks",
-      "command": "if command -v t3-check >/dev/null 2>&1; then t3-check -- bash -ec 'CARGO_TARGET_DIR=\"$TMPDIR/target\" scripts/check-rust.sh'; else scripts/check-rust.sh; fi",
+      "command": "if [ \"$(uname -s)\" = Linux ] && command -v fleet-offload >/dev/null 2>&1; then fleet-offload -- scripts/check-rust.sh; elif command -v t3-check >/dev/null 2>&1; then t3-check -- bash -ec 'CARGO_TARGET_DIR=\"$TMPDIR/target\" scripts/check-rust.sh'; else scripts/check-rust.sh; fi",
       "icon": "test",
       "runOnWorktreeCreate": false,
       "runOnSettle": false
@@ -17,14 +17,14 @@
     },
     {
       "name": "End-to-end verification",
-      "command": "if command -v t3-check >/dev/null 2>&1; then t3-check -- scripts/verify-e2e.sh; else scripts/verify-e2e.sh; fi",
+      "command": "if [ \"$(uname -s)\" = Linux ] && command -v fleet-offload >/dev/null 2>&1; then fleet-offload -- scripts/verify-e2e.sh; elif command -v t3-check >/dev/null 2>&1; then t3-check -- scripts/verify-e2e.sh; else scripts/verify-e2e.sh; fi",
       "icon": "test",
       "runOnWorktreeCreate": false,
       "runOnSettle": false
     },
     {
       "name": "Release benchmark",
-      "command": "if command -v t3-check >/dev/null 2>&1; then t3-check -- scripts/bench-baseline.sh; else scripts/bench-baseline.sh; fi",
+      "command": "if [ \"$(uname -s)\" = Linux ] && command -v fleet-offload >/dev/null 2>&1; then fleet-offload -- scripts/bench-baseline.sh; elif command -v t3-check >/dev/null 2>&1; then t3-check -- scripts/bench-baseline.sh; else scripts/bench-baseline.sh; fi",
       "icon": "test",
       "runOnWorktreeCreate": false,
       "runOnSettle": false
